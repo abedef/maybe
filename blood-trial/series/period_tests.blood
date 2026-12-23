@@ -1,0 +1,61 @@
+namespace series
+
+test "a named period asks the calendar what day it is" {
+    provide { std.sys.Clock.Fixed, balance.Calendar.Utc } {
+        let p = Period.of(.Last7Days)
+        assert p.end().to_str() == "1970-01-01" && p.start().to_str() == "1969-12-25"
+        assert p.key() == Option.Some(Key.Last7Days)
+    }
+}
+
+test "all periods come from one reading of the clock, so they share an end date" {
+    provide { std.sys.Clock.Test, balance.Calendar.Utc } {
+        // Each reading moves this clock on by a nanosecond, so it counts the readings.
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        assert Period.all().len() == Key.ALL.len()
+        assert std.sys.Clock.Test.reading() == 1
+        let _ = Period.from_key("current_year")?
+        assert std.sys.Clock.Test.reading() == 2
+        // An unknown key is refused before anyone asks for the time.
+        assert (try { Period.from_key("nope")?; "" } catch { InvalidKey { key } => key }) == "nope"
+        assert std.sys.Clock.Test.reading() == 2
+    }
+}
+
+test "a refused period lists each problem" {
+    let some = Option.Some(day("2026-12-23")?)
+    assert problems_of(.None, .None) == [.NoStart, .NoEnd, .NoKey]
+    assert problems_of(some, .None) == [.NoEnd, .NoKey]
+    assert problems_of(.None, some) == [.NoStart, .NoKey]
+    assert problems_of(some, .Some(day("2026-12-22")?)) == [.StartAfterEnd]
+    assert problems_of(some, some).is_empty()
+}
+
+priv fn problems_of(start: Option<Day>, end: Option<Day>) -> Vec<InvalidPeriod.Problem> {
+    try { let _ = Period.from_optional(start, end)?; [] } catch { InvalidPeriod { problems } => problems.clone() }
+}
+
+test "periods are equal when they cover the same days, whatever they are called" {
+    let today = day("2026-12-23")?
+    let named = Period.ending(.Last30Days, today)
+    let custom = Period.custom(named.start(), today)?
+    assert named == custom && named.label() != custom.label()
+    // On January 1 a year that has just begun is one day long, and so is the month.
+    let new_year = day("2027-01-01")?
+    assert Period.ending(.CurrentYear, new_year) == Period.ending(.CurrentMonth, new_year)
+}
+
+test "contains takes in both ends and nothing outside them" {
+    let p = Period.custom(day("2026-01-10")?, day("2026-01-12")?)?
+    assert !p.contains(day("2026-01-09")?)
+    assert p.contains(day("2026-01-10")?) && p.contains(day("2026-01-11")?) && p.contains(day("2026-01-12")?)
+    assert !p.contains(day("2026-01-13")?)
+}
+
+test "a day reads and writes only real dates" {
+    for bad in ["2026-02-29", "2026-13-01", "2026-1-1", "2026-01-01 ", ""] {
+        assert (try { Day.parse(bad)?; false } catch { std.Malformed { .. } => true })
+    }
+    assert day("2024-02-29")?.days() == 19_782
+    assert Day.from_days(-1).to_str() == "1969-12-31"
+}

@@ -1,0 +1,27 @@
+namespace series
+
+/// Direction, change and percentage of one money trend.
+pub fn bench_trend(mut b: std.perf.Bencher) -> u64 {
+    let usd = money.DEFAULT_CURRENCY
+    let before = decimal.Decimal.from_i64(1_000)
+    let found: u64 = 0
+    let cents: i64 = 0
+    while b.step() {
+        cents = (cents + 7) % 1_000_000
+        let current = decimal.Decimal.from_i64_scale(cents, 2) ?? before
+        let t = Trend { current: money.Money.new(current, usd), previous: .Some(money.Money.new(before, usd)) }
+        if t.direction() is .Up && (t.percent() ?? .Infinite).is_finite() { found = found.wrapping_add(1) }
+    }
+    found
+}
+
+/// A year of daily values made into a series.
+pub fn bench_year_series(mut b: std.perf.Bencher) -> u64 {
+    let year = [Observation { date: Day.from_days(20_000 + i), value: i * 37 % 101 } for i in 0i64..365]
+    let points: u64 = 0
+    while b.step() {
+        let made = Series.from_raw(year.clone(), .Daily) catch { TooFewValues { .. } => return 0 }
+        points = points.wrapping_add(made.points.len())
+    }
+    points
+}

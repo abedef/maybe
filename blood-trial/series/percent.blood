@@ -1,0 +1,83 @@
+namespace series
+
+/// A relative change in percent, rounded to one decimal place. It is the one floating-point
+/// value here: the Ruby application computes it in doubles, and whether 0.25 becomes 0.2 or 0.3
+/// depends on that. It is for display; amounts never pass through it.
+@derive(Copy, std.Eq, std.Show)
+pub enum Percent {
+    Finite(f64)
+    /// Any change from zero, downwards ones included.
+    Infinite
+}
+
+/// `change` as a percentage of `base`.
+priv fn percent_of(change: f64, base: f64) -> Percent { .Finite(round_tenth(change / base * 100.0)) }
+
+pub fn Percent.is_finite(p: Percent) -> bool { p is .Finite(_) }
+
+/// `12.5%`, or `＋∞` (with a full-width plus sign) for an infinite change.
+pub fn Percent.format(p: Percent) -> str {
+    match p {
+        // Rounding again is what Ruby does. It moves a value only above about 10^14.
+        .Finite(value) => "${float_text(round_tenth(value))}%",
+        .Infinite => "＋∞",
+    }
+}
+
+/// The number alone, as Ruby prints it: `12.5`, `-0.0`, `1.0e+16`, `Infinity`.
+pub fn Percent.to_str(p: Percent) -> str {
+    match p {
+        .Finite(value) => float_text(value),
+        .Infinite => "Infinity",
+    }
+}
+
+/// `x` rounded to one decimal place as Ruby's `Float#round(1)` does it: halves away from zero,
+/// judged on `x * 10`, then corrected when the next half still does not exceed `x`. Values
+/// between -1/256 and 1/256 become a plain zero; larger ones that round to zero keep their sign,
+/// and so does a zero (no change from a negative value is `-0.0`).
+priv fn round_tenth(x: f64) -> f64 {
+    let size = x.abs()
+    if size == 0.0 || size >= LARGEST_ROUNDED { return x }
+    if size < SMALLEST_ROUNDED { return 0.0 }
+    let tenths = (size * 10.0).round()
+    let settled = if (tenths + 0.5) / 10.0 <= size { tenths + 1.0 } else { tenths }
+    (settled / 10.0).copysign(x)
+}
+
+/// 2^-8 and 2^63, the powers of two between which Ruby rounds at all.
+priv const SMALLEST_ROUNDED: f64 = 0.00390625
+priv const LARGEST_ROUNDED: f64 = 9223372036854775808.0
+
+/// From here on Ruby writes a float with no fraction in scientific notation.
+priv const SCIENTIFIC_FROM: f64 = 1000000000000000.0
+
+/// The shortest text that reads back as `x`, spelled as Ruby's `Float#to_s` spells it. For
+/// values that are zero or at least 0.1, which is all that rounding to a tenth leaves.
+priv fn float_text(x: f64) -> str {
+    let plain = ""
+    std.text.push_f64_shortest(mut plain, x)
+    if x.abs() < SCIENTIFIC_FROM || x != x.trunc() { return plain }
+    // `plain` is `1500000000000000.0` or `1.5e16`; Ruby writes `1.5e+15` and `1.5e+16`.
+    let digits = ""
+    let written: u64 = 0
+    let exponent: u64 = 0
+    let bytes: [u8] = plain
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c == '.' {
+            exponent = written - 1
+        } else if c == 'e' {
+            exponent = std.num.parse_u64(plain[i + 1..]) ?? exponent
+            break
+        } else if c >= '0' && c <= '9' {
+            std.text.push_ascii(mut digits, c)
+            written += 1
+        }
+    }
+    let last = digits.len()
+    while last > 2 && digits.byte(last - 1) == '0' { last -= 1 }
+    if last == 1 { digits.push("0"); last = 2 }
+    let sign = if x < 0.0 { "-" } else { "" }
+    "$sign${digits[..1]}.${digits[1..last]}e+$exponent"
+}

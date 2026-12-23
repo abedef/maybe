@@ -1,0 +1,76 @@
+namespace series
+
+/// Something a chart can plot and a trend can compare: a Money, an exact decimal or a count.
+pub trait Quantity {
+    fn is_zero(x: Self) -> bool;
+
+    /// How `x` compares with `y`, or with zero for `.None`.
+    fn against(x: Self, y: Option<Self>) -> Ordering;
+
+    fn minus(x: Self, y: Self) -> Self fails { std.Overflow };
+
+    /// The nearest double. For ratios only; no amount is ever computed from it.
+    fn to_f64(x: Self) -> f64;
+
+    /// `x` as one of the forms JSON knows. A trait operation cannot use a service, and showing
+    /// money takes the currency table, so writing it out is left to `write_figure`.
+    fn to_figure(x: Self) -> Figure;
+}
+
+/// Compares by amount, then by currency code. Nothing is converted.
+impl Quantity for money.Money {
+    fn is_zero(x: Self) -> bool { x.amount.is_zero() }
+    fn against(x: Self, y: Option<Self>) -> Ordering {
+        if y is .Some(other) { std.Ord.cmp(x, other) } else { x.amount.cmp(decimal.Decimal.ZERO) }
+    }
+    fn minus(x: Self, y: Self) -> Self fails { std.Overflow } { x.sub(y)? }
+    fn to_f64(x: Self) -> f64 { x.amount.to_f64() }
+    fn to_figure(x: Self) -> Figure { .Amount(x) }
+}
+
+impl Quantity for decimal.Decimal {
+    fn is_zero(x: Self) -> bool { x.is_zero() }
+    fn against(x: Self, y: Option<Self>) -> Ordering { x.cmp(y ?? decimal.Decimal.ZERO) }
+    fn minus(x: Self, y: Self) -> Self fails { std.Overflow } { x.checked_sub(y)? }
+    fn to_f64(x: Self) -> f64 { x.to_f64() }
+    fn to_figure(x: Self) -> Figure { .Number(x) }
+}
+
+impl Quantity for i64 {
+    fn is_zero(x: Self) -> bool { x == 0 }
+    fn against(x: Self, y: Option<Self>) -> Ordering { x.cmp(y ?? 0) }
+    fn minus(x: Self, y: Self) -> Self fails { std.Overflow } { x.checked_sub(y)? }
+    fn to_f64(x: Self) -> f64 { x.to_f64() }
+    fn to_figure(x: Self) -> Figure { .Count(x) }
+}
+
+/// A quantity whose type is only known at run time.
+@derive(Copy)
+pub enum Figure {
+    Count(i64)
+    Number(decimal.Decimal)
+    Amount(money.Money)
+}
+
+/// Appends `figure` as the chart's JavaScript expects it: a count as a number, a decimal as text
+/// so that no digit is lost to a double, and money as an object with its display text.
+priv fn write_figure(mut w: std.json.Writer, figure: Figure) needs { money.Currencies } fails { money.UnknownCurrency, std.Overflow } {
+    match figure {
+        .Count(n) => w.i64(n),
+        .Number(d) => w.str(point_text(d)),
+        .Amount(m) => {
+            let formatted = m.format(money.DEFAULT_LOCALE)?
+            w.begin_object()
+            w.field_str("amount", point_text(m.amount))
+            w.field_str("currency", m.currency.to_str())
+            w.field_str("formatted", formatted)
+            w.end_object()
+        },
+    }
+}
+
+/// `d` without trailing zeros but always with a decimal point: `100.0`, `0.25`.
+priv fn point_text(d: decimal.Decimal) -> str {
+    let text = d.normalize().to_str()
+    if text.contains(".") { text } else { "$text.0" }
+}

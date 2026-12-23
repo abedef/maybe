@@ -1,0 +1,73 @@
+namespace series
+
+/// A calendar day, held as a count of days from 1970-01-01: the day
+/// numbering `balance.Calendar` and `balance.Row.date` use. Unlike `std.time.Date` it compares.
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Day { priv number: i64 }
+
+/// The day `number` days after 1970-01-01.
+pub fn Day.from_days(number: i64) -> Day
+    requires number >= std.time.CIVIL_MIN_DAY && number <= std.time.CIVIL_MAX_DAY
+{
+    Day { number }
+}
+
+pub fn Day.from_date(date: std.time.Date) -> Day { Day { number: std.time.days_from_civil(date) } }
+
+/// Reads `YYYY-MM-DD`; fails when there is no such day.
+pub fn Day.parse(text: str) -> Day fails { std.Malformed } { Day.from_date(std.time.parse_date(text)?) }
+
+/// Days since 1970-01-01.
+pub fn Day.days(d: Day) -> i64 { d.number }
+
+pub fn Day.date(d: Day) -> std.time.Date { std.time.civil_from_days(d.number) }
+
+/// The day `n` days later, or earlier when `n` is negative.
+pub fn Day.plus(d: Day, n: i64) -> Day { Day.from_days(d.number + n) }
+
+/// The same day of the year `years` years earlier; February 29 becomes February 28 in a year
+/// that has none.
+pub fn Day.years_before(d: Day, years: i64) -> Day { Day.from_date(std.time.add_months(d.date(), -12 * years)) }
+
+/// The Monday on or before `d`.
+pub fn Day.week_start(d: Day) -> Day
+    ensures { r => r <= d && r.days() > d.days() - 7 }
+{
+    let past_monday: i64 = match std.time.weekday(d.date()) {
+        .Mon => 0,
+        .Tue => 1,
+        .Wed => 2,
+        .Thu => 3,
+        .Fri => 4,
+        .Sat => 5,
+        .Sun => 6,
+    }
+    d.plus(-past_monday)
+}
+
+/// The first day of `d`'s month.
+pub fn Day.month_start(d: Day) -> Day
+    ensures { r => r <= d }
+{
+    Day.from_date(std.time.Date { day: 1, ..d.date() })
+}
+
+/// January 1 of `d`'s year.
+pub fn Day.year_start(d: Day) -> Day
+    ensures { r => r <= d }
+{
+    Day.from_date(std.time.Date { month: 1, day: 1, ..d.date() })
+}
+
+/// `d` in a `std.time.push_civil` template, such as `%b %d, %Y`. Month names are English.
+pub fn Day.format(d: Day, template: str) -> str {
+    let midnight = std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 }
+    std.time.format_civil(std.time.DateTime { date: d.date(), time: midnight }, template)
+}
+
+/// `YYYY-MM-DD`.
+pub fn Day.to_str(d: Day) -> str { std.time.format_date(d.date()) }
+
+impl std.Show for Day {
+    fn show(x: Self, mut s: str) { std.time.push_date(mut s, x.date()) }
+}

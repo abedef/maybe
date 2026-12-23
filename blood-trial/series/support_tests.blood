@@ -1,0 +1,16 @@
+namespace series
+
+// Builders the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv fn day(s: str) -> Day fails { std.Malformed } { Day.parse(s)? }
+
+// Three currencies that differ in symbol and precision; no file is read.
+priv const SMALL_TABLE: str = r#"{"currencies": {
+  "usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2},
+  "eur": {"iso_code": "EUR", "name": "Euro", "symbol": "€", "priority": 2, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ",", "delimiter": ".", "default_format": "%u%n", "default_precision": 2},
+  "jpy": {"iso_code": "JPY", "name": "Japanese Yen", "symbol": "¥", "priority": 6, "minor_unit": null, "minor_unit_conversion": 1, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 0}
+}}"#
+
+priv fn small_table() -> money.CurrencyTable fails { money.InvalidTable } { money.CurrencyTable.from_json(SMALL_TABLE)? }

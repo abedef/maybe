@@ -1,0 +1,62 @@
+namespace series
+
+test "a trend that no i64 or decimal can hold fails instead of wrapping" {
+    let wide = Trend { current: std.i64.MAX, previous: .Some(-1i64) }
+    assert (try { wide.value()?; false } catch { std.Overflow { .. } => true })
+    assert (try { wide.percent()?; false } catch { std.Overflow { .. } => true })
+    // Direction, color and icon need no subtraction.
+    assert wide.direction() is .Up && wide.icon() == "arrow-up"
+    let most = Trend { current: decimal.Decimal.MAX, previous: .Some(decimal.Decimal.MIN) }
+    assert (try { most.percent()?; false } catch { std.Overflow { .. } => true })
+}
+
+test "the defaults are no previous value and up is good" {
+    let t = Trend { current: 3i64 }
+    assert t.previous.is_none() && t.favorable is .Up
+    assert t.tone() is .Good && t.value()? == 3 && t.percent()? is .Infinite
+}
+
+test "an exact decimal keeps digits a double would lose" {
+    let t = Trend { current: dec("123456789012345678.0002")?, previous: .Some(dec("123456789012345678.0001")?) }
+    assert t.direction() is .Up
+    assert t.value()? == dec("0.0001")?
+    assert t.percent()? == Percent.Finite(0.0)
+}
+
+test "JSON for money needs its currency in the table, and other kinds need no currency" {
+    let table = small_table()?
+    provide { money.Currencies.Memory(move table) } {
+        let yen = money.Money.parse("1234.5", .Some("JPY"))?
+        let json = Trend { current: yen }.to_json()?
+        assert json.contains(r#""current":{"amount":"1234.5","currency":"JPY","formatted":"¥1,235"}"#)
+        assert json.contains(r#""previous":0,"#)
+    }
+    let empty = money.CurrencyTable.from_json(r#"{"currencies": {}}"#)?
+    provide { money.Currencies.Memory(move empty) } {
+        let dollars = money.Money.new(dec("1")?, money.DEFAULT_CURRENCY)
+        assert (try { Trend { current: dollars }.to_json()?; "" } catch { money.UnknownCurrency { code } => code, _ => ? }) == "USD"
+        assert Trend { current: 1i64 }.to_json()?.starts_with(r#"{"value":1,"percent":null,"percent_formatted":"＋∞""#)
+    }
+}
+
+test "percent text matches Ruby where it turns scientific" {
+    // Each value and its text come from Float#to_s on the reference Ruby.
+    assert Percent.Finite(100000000000000.0).to_str() == "100000000000000.0"
+    assert Percent.Finite(1000000000000000.0).to_str() == "1.0e+15"
+    assert Percent.Finite(-15000000000000000.0).to_str() == "-1.5e+16"
+    assert Percent.Finite(12345678901234568.0).to_str() == "1.2345678901234568e+16"
+    assert Percent.Finite(1000000000000000.4).to_str() == "1000000000000000.4"
+    assert Percent.Infinite.to_str() == "Infinity" && !Percent.Infinite.is_finite()
+    assert Percent.Finite(-0.0).format() == "-0.0%"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn compare_off_the_heap(t: Trend<money.Money>) -> bool fails { std.Overflow } {
+    t.direction() is .Up && t.tone() is .Good && t.value()?.is_positive() && t.percent()?.is_finite()
+}
+
+test "comparing two amounts allocates nothing" {
+    let usd = money.DEFAULT_CURRENCY
+    let t = Trend { current: money.Money.new(dec("150.25")?, usd), previous: .Some(money.Money.new(dec("100")?, usd)) }
+    assert compare_off_the_heap(t)?
+}
