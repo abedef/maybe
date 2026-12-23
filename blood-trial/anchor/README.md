@@ -71,7 +71,7 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/anchor.rb    # re
 - **Laws** (`laws_tests.blood`, 600 ledgers each): setting the balance does what its strategy says and touches one entry at most; setting it again changes no entry; a new or dated opening anchor comes before every other entry, and is refused exactly when the date is not; a preview tells what the reconciliation then does, and what is not cash stays the same; the order of entries does not matter; amounts are stored with 4 places. One more test checks that the generated ledgers reach each situation.
 - **By hand** (`anchor_tests.blood`): the exact list and order of changes, what is left when nothing needs saving, the two half-saved failures, what is blank, overflow of `Decimal`, unknown ids, `Calendar.Utc`.
 - **Mutation check** (by a second agent, who audited the port). 138 one-line breaks, one at a time; all fail a test. Two survived at first: one was a branch no caller could reach, now removed, the other a loan whose balance is too large while its initial balance fits, now an oracle case.
-- **Fresh cases.** The audit added the last 238 oracle cases. 42 of them failed: the port did not check an entry's name and currency when changing it, and took only ASCII spaces for blank. Both are fixed.
+- **Fresh cases.** The audit added the last 238 oracle cases. 41 of them failed: the port did not check an entry's name and currency when changing it, and took only ASCII spaces for blank. Both are fixed.
 - **Larger comparison** (not kept): 4,000 more generated ledgers from other seeds, after those fixes, agreed with Rails.
 
 ## Differences from Ruby
