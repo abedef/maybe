@@ -32,12 +32,14 @@ pub fn NumberFormat.from_name(name: str) -> NumberFormat fails { UnknownNumberFo
 ///
 /// Every format but `SpaceComma` first drops all characters that are not digits, minus signs or
 /// the format's own two marks, so `$5` is `5`, `(5)` is also `5`, and `1e5` is `15`.
-/// `SpaceComma` drops only ASCII spaces. A decimal mark needs a digit before it.
+/// `SpaceComma` drops only ASCII spaces, and NULs at the ends. A decimal mark needs a digit
+/// before it.
 pub fn NumberFormat.clean(format: NumberFormat, cell: str) -> str
     ensures { r => r.is_empty() || is_plain_number(r) }
 {
     let out = ""
-    let bytes: [u8] = cell
+    let trimmed = strip(cell)
+    let bytes: [u8] = trimmed
     for c in bytes {
         match format {
             .CommaDot => if is_number_byte(c) || c == '.' { push_byte(mut out, c) },
@@ -70,9 +72,22 @@ priv fn digits_end(bytes: [u8], from: u64) -> u64 {
     std.num.max(from, bytes.len())
 }
 
-/// A number with more digits than a `decimal.Decimal` holds (about 28).
+/// A number a `decimal.Decimal` cannot hold: one with more than about 28 digits, or one of the
+/// words `NaN`, `Infinity`, `+Infinity` and `-Infinity`, which Ruby reads as such.
 @derive(Eq, Show)
 pub struct NumberTooLong { pub text: str }
+
+// Ruby's `String#to_d` knows these words, alone between spaces and in this letter case only.
+priv const NO_DECIMAL: [str; 4] = ["NaN", "Infinity", "+Infinity", "-Infinity"]
+
+/// The word of `NO_DECIMAL` that `text` is, if it is one.
+priv fn no_decimal(text: str) -> Option<str> {
+    let trimmed = strip(text)
+    for word in NO_DECIMAL {
+        if word == trimmed { return .Some(trimmed) }
+    }
+    .None
+}
 
 /// The number at the start of a text, found the way Ruby's `String#to_d` finds it.
 priv struct Loose {
@@ -161,6 +176,7 @@ priv fn Loose.magnitude(n: Loose) -> decimal.Decimal fails { NumberTooLong } {
 
 /// The number at the start of `text`, or zero (`String#to_d` in Ruby): `"12 USD"` is 12.
 priv fn loose_decimal(text: str) -> decimal.Decimal fails { NumberTooLong } {
+    if no_decimal(text) is .Some(word) { fail NumberTooLong { text: word } }
     let n = read_loose(text)
     let magnitude = n.magnitude()?
     if n.negative { magnitude.neg() } else { magnitude }
@@ -172,8 +188,13 @@ priv fn is_number(text: str) -> bool { read_loose(text).whole_text }
 
 /// The amount text the Ruby app writes for a Mint row: the number at the start of the cell with
 /// at least one decimal place, negated when `negate`. The number format plays no part, so
-/// `"1,234.56"` is `1.0`, and an empty cell is zero.
+/// `"1,234.56"` is `1.0`, and an empty cell is zero. `NaN` and `Infinity` stay words, so that
+/// `Row.problems` refuses them.
 priv fn mint_amount(cell: str, negate: bool) -> str fails { NumberTooLong } {
+    if no_decimal(cell) is .Some(word) {
+        if word == "NaN" { return word }
+        return if word.starts_with("-") != negate { "-Infinity" } else { "Infinity" }
+    }
     let n = read_loose(cell)
     let digits = n.magnitude()?.normalize().to_str()
     let sign = if n.negative != negate { "-" } else { "" }

@@ -15,10 +15,14 @@ priv struct Skip { name: str, reason: str }
 
 // Cases that are deliberately not run, by name, each with its reason.
 priv fn skip_list() -> Vec<Skip> {
-    let reason = "the row's type is NULL and equals an inflow value of NULL; a Row has no NULL, and no row read from a file has a NULL type while a type column is in use"
+    let reason = "the row's type is NULL and equals an inflow value of NULL; a Row has no NULL, and only a Mint row read from a file has a NULL type, where the app offers no type column"
     [
         Skip { name: "type column nil, inflow value nil, signage \"inflows_positive\"", reason: reason.clone() },
         Skip { name: "type column nil, inflow value nil, signage nil", reason: reason.clone() },
+        Skip {
+            name: "text \" 0x1A\"",
+            reason: "only an edit can put a space before a hexadecimal amount; Rails then takes it for a number and imports 0, and here the row is refused",
+        },
     ]
 }
 
@@ -101,22 +105,24 @@ priv fn config_of(input: std.json.Value) -> Config
     let default_currency = text_at(input, "family_currency") ?? "USD"
     let kind = Kind.from_name(text_at(input, "type") ?? "TransactionImport")?
     let config = if kind is .Mint { Config.mint(default_currency) } else { Config { kind, default_currency } }
-    if has(input, "columns") && !(kind is .Mint) {
+    if has(input, "columns") {
+        // A field left out keeps what the kind starts with: nothing, or Mint's own column.
         let c = member(input, "columns")?
+        let start = config.columns.clone()
         config.columns = Columns {
-            account: text_at(c, "account"),
-            date: text_at(c, "date"),
-            qty: text_at(c, "qty"),
-            ticker: text_at(c, "ticker"),
-            exchange_operating_mic: text_at(c, "exchange_operating_mic"),
-            price: text_at(c, "price"),
-            amount: text_at(c, "amount"),
-            currency: text_at(c, "currency"),
-            name: text_at(c, "name"),
-            category: text_at(c, "category"),
-            tags: text_at(c, "tags"),
-            entity_type: text_at(c, "entity_type"),
-            notes: text_at(c, "notes"),
+            account: label_of(c, "account", start.account),
+            date: label_of(c, "date", start.date),
+            qty: label_of(c, "qty", start.qty),
+            ticker: label_of(c, "ticker", start.ticker),
+            exchange_operating_mic: label_of(c, "exchange_operating_mic", start.exchange_operating_mic),
+            price: label_of(c, "price", start.price),
+            amount: label_of(c, "amount", start.amount),
+            currency: label_of(c, "currency", start.currency),
+            name: label_of(c, "name", start.name),
+            category: label_of(c, "category", start.category),
+            tags: label_of(c, "tags", start.tags),
+            entity_type: label_of(c, "entity_type", start.entity_type),
+            notes: label_of(c, "notes", start.notes),
         }
     }
     config.separator = separator_of(input)
@@ -131,6 +137,10 @@ priv fn config_of(input: std.json.Value) -> Config
     }
     if text_at(input, "account") is .Some(name) { config.account = .Some(resource_named(resources(input, "accounts")?, name)?) }
     config
+}
+
+priv fn label_of(columns: std.json.Value, key: str, start: Option<str>) -> Option<str> {
+    if has(columns, key) { text_at(columns, key) } else { start.clone() }
 }
 
 priv fn separator_of(input: std.json.Value) -> Separator {
@@ -172,6 +182,25 @@ priv fn expect_number(mut n: u64, label: str, got: decimal.Decimal, want: str) n
     if got != number(want)? { std.test.fail_msg("$label: got $got, want $want") }
 }
 
+// Ruby's NaN and infinities, which a `Decimal` does not have.
+priv fn is_no_decimal(want: str) -> bool { want == "NaN" || want.ends_with("Infinity") }
+
+// Where Ruby computes with NaN or an infinity the port must fail with `NumberTooLong`.
+priv fn has_no_amount(row: Row, config: Config) -> bool {
+    let _ = row.signed_amount(config) catch {
+        NumberTooLong { .. } => return true,
+        std.Overflow { .. } => return false,
+    }
+    false
+}
+
+// Ruby prints dates of any year; `Row.day` holds none outside the years 1583 to 9999.
+priv fn expect_day(mut n: u64, label: str, got: Option<i64>, want: Option<str>) needs { std.test.Asserts } {
+    let iso: Option<str> = if got is .Some(day) { .Some(iso_date(day)) } else { .None }
+    let is_held = want is .Some(date) && date.len() == 10 && date >= "1583"
+    expect(mut n, label, iso, if is_held { want.clone() } else { .None })
+}
+
 // Compares when `want` has the member.
 priv fn expect_flag(mut n: u64, id: str, want: std.json.Value, key: str, got: bool) needs { std.test.Asserts } {
     if has(want, key) { expect(mut n, "$id $key", got, flag_at(want, key)) }
@@ -209,21 +238,21 @@ priv fn check_row(mut n: u64, id: str, row: Row, config: Config, want: std.json.
         let problems = row.problems(config)
         let errors = items_at(want, "errors")?
         expect(mut n, "$id error count", problems.len(), errors.len())
-        let has_date_error = false
         for i in 0..std.num.min(problems.len(), errors.len()) {
             let error = errors[i].clone()
             expect_text(mut n, "$id error $i field", problems[i].field.to_str(), text_at(error, "attribute") ?? "")
             expect_text(mut n, "$id error $i", problems[i].message(), text_at(error, "message") ?? "")
             expect_text(mut n, "$id error $i sentence", problems[i].full_message(), text_at(error, "full_message") ?? "")
-            if problems[i].field is .Date { has_date_error = true }
         }
-        // Ruby can print dates of any year; `Row.day` holds those an import can accept.
-        if !has_date_error {
-            let iso: Option<str> = if row.day(config) is .Some(day) { .Some(iso_date(day)) } else { .None }
-            expect(mut n, "$id date_iso", iso, text_at(want, "date_iso"))
+        expect_day(mut n, "$id date_iso", row.day(config), text_at(want, "date_iso"))
+    }
+    if text_at(want, "signed_amount") is .Some(amount) {
+        if is_no_decimal(amount) {
+            expect(mut n, "$id signed_amount is refused", has_no_amount(row, config), true)
+        } else {
+            expect_number(mut n, "$id signed_amount", row.signed_amount(config)?, amount)?
         }
     }
-    if text_at(want, "signed_amount") is .Some(amount) { expect_number(mut n, "$id signed_amount", row.signed_amount(config)?, amount)? }
     if has(want, "tags_list") {
         expect(mut n, "$id tags_list", [Option.Some(tag.clone()) for tag in row.tags_list()], texts(member(want, "tags_list")?)?)
     }
@@ -343,8 +372,8 @@ priv fn run_import(mut n: u64, id: str, config: Config, input: std.json.Value, w
     let mappings = find_mappings(config, rows, catalog)
     let choices = items_at(input, "choices")?
     for choice in choices { choose(mut mappings, choice, catalog)? }
-    // An edit moves a row in the Ruby app's table, and with it the order of the values.
-    if has(want, "mappings") { check_mappings(mut n, id, config, mappings, member(want, "mappings")?, choices.is_empty() && edits.is_empty())? }
+    // A choice can add a value the rows do not have.
+    if has(want, "mappings") { check_mappings(mut n, id, config, mappings, member(want, "mappings")?, choices.is_empty())? }
     if has(want, "dry_run") { check_dry_run(mut n, id, dry_run(config, rows, mappings), member(want, "dry_run")?) }
 
     let cleaned = !rows.is_empty() && rows.all({ r => r.problems(config).is_empty() })
@@ -428,19 +457,39 @@ priv fn new_names(plan: Plan, kind: Mapping.Kind, known: Vec<Resource>) -> Vec<O
     [Option.Some(name.clone()) for name in names]
 }
 
+// Words of the Ruby message that name the same cause.
+priv fn cause_in_ruby(reason: RowRefused.Reason) -> str {
+    match reason {
+        .NoAccount => "undefined method 'entries' for nil",
+        .NoAccountType => "undefined method 'constantize' for nil",
+        .NumberTooLarge => "numeric field overflow",
+        .BlankName => "Name can't be blank",
+        .DateTooOld => "Date must be greater than",
+    }
+}
+
 priv fn check_plan(mut n: u64, id: str, config: Config, rows: Vec<Row>, mappings: Vec<Mapping>, catalog: Catalog, want: std.json.Value)
     needs { std.test.Asserts, balance.Calendar, money.Currencies }
     fails { BadFixture, balance.UnknownAccountKind }
 {
     expect_known("$id publish", want, ["error", "message", "created", "transactions", "trades", "accounts"])
     let error = ""
+    let refusal: Option<RowRefused> = .None
     let made = Plan { creates: [], records: .Accounts([]) }
     try { made = plan(config, rows, mappings)? } catch {
         TooManyRows { .. } => { error = "too_many_rows" },
         NotPublishable { .. } => { error = "not_publishable" },
-        RowRefused { .. } => { error = "import_failed" },
+        RowRefused { row, reason } => {
+            error = "import_failed"
+            refusal = .Some(RowRefused { row, reason })
+        },
     }
     expect_text(mut n, "$id publish error", error, text_at(want, "error") ?? "")
+    if refusal is .Some(r) {
+        let message = text_at(want, "message") ?? ""
+        n += 1
+        if !message.contains(cause_in_ruby(r.reason)) { std.test.fail_msg("$id refused for $r, but Ruby said `$message`") }
+    }
     if !error.is_empty() || has(want, "error") { return }
 
     if has(want, "created") {
@@ -502,7 +551,7 @@ priv fn check_trade(mut n: u64, id: str, d: TradeDraft, want: std.json.Value) ne
     expect_amount(mut n, id, want, "qty", d.qty)?
     expect_amount(mut n, id, want, "price", d.price)?
     // Ruby's security resolver upper-cases the ticker.
-    expect_member(mut n, id, want, "ticker", .Some(std.text.ascii_upper_str(d.ticker)))
+    expect_member(mut n, id, want, "ticker", .Some(std.text.upper(d.ticker)))
     expect_member(mut n, id, want, "exchange_operating_mic", d.exchange_operating_mic)
 }
 
@@ -537,17 +586,19 @@ priv fn run_case(mut n: u64, id: str, op: str, input: std.json.Value, want: std.
                 let row = Row { amount: amount.clone(), date: "01/01/2024", currency: "USD" }
                 let is_refused = row.problems(config_of(input)?).any({ p => p.rule is .NotANumber })
                 expect_flag(mut n, id, want, "is_number", !is_refused)
-                expect_number(mut n, "$id to_d", loose_decimal(amount)?, text_at(want, "to_d") ?? "")?
+                let to_d = text_at(want, "to_d") ?? ""
+                if is_no_decimal(to_d) {
+                    expect(mut n, "$id to_d is refused", has_no_amount(row, config_of(input)?), true)
+                } else {
+                    expect_number(mut n, "$id to_d", loose_decimal(amount)?, to_d)?
+                }
             },
             "date" => {
                 let config = config_of(input)?
                 let row = Row { amount: "1", date: text_at(input, "text") ?? "", currency: "USD" }
                 let messages = [Option.Some(p.message()) for p in row.problems(config) if p.field is .Date]
                 let errors = texts(member(want, "errors")?)?
-                if errors.is_empty() {
-                    let iso: Option<str> = if row.day(config) is .Some(day) { .Some(iso_date(day)) } else { .None }
-                    expect(mut n, "$id iso", iso, text_at(want, "iso"))
-                }
+                expect_day(mut n, "$id iso", row.day(config), text_at(want, "iso"))
                 expect(mut n, id, messages, errors)
             },
             "row" => check_row(mut n, id, row_of(member(input, "row")?, Row {}), config_of(input)?, want)?,
@@ -593,12 +644,12 @@ priv fn case_count(layer_name: str) -> u64 needs { std.sys.Fs } fails { BadFixtu
     declared
 }
 
-test "fixture: the two layers hold 20 and 1262 cases" {
+test "fixture: the two layers hold 20 and 1586 cases" {
     provide { std.sys.SystemFs } {
         assert case_count(TEST_LAYER)? == 20
-        // 1260 run in the tests below and 2 are on the skip list.
-        assert case_count(ORACLE_LAYER)? == 322 + 332 + 201 + 229 + 89 + 8 + 81
-        assert skip_list().len() == 2
+        // 1583 run in the tests below and 3 are on the skip list.
+        assert case_count(ORACLE_LAYER)? == 336 + 420 + 231 + 295 + 178 + 8 + 118
+        assert skip_list().len() == 3
     }
 }
 
@@ -619,35 +670,35 @@ test "fixture: the Ruby tests' column cases" {
 test "fixture: parsing" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "parse")?
-        assert t.executed == 322 && t.skipped == 0 && t.compared == 1032
+        assert t.executed == 336 && t.skipped == 0 && t.compared == 1084
     }
 }
 
 test "fixture: cleaning numbers" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "sanitize")?
-        assert t.executed == 332 && t.skipped == 0 && t.compared == 332
+        assert t.executed == 420 && t.skipped == 0 && t.compared == 420
     }
 }
 
 test "fixture: amount text" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "amount_text")?
-        assert t.executed == 201 && t.skipped == 0 && t.compared == 402
+        assert t.executed == 230 && t.skipped == 1 && t.compared == 460
     }
 }
 
 test "fixture: dates" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "date")?
-        assert t.executed == 229 && t.skipped == 0 && t.compared == 300
+        assert t.executed == 295 && t.skipped == 0 && t.compared == 590
     }
 }
 
 test "fixture: rows" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "row")?
-        assert t.executed == 87 && t.skipped == 2 && t.compared == 1582
+        assert t.executed == 176 && t.skipped == 2 && t.compared == 3166
     }
 }
 
@@ -661,6 +712,6 @@ test "fixture: columns" {
 test "fixture: whole imports" {
     provide { std.sys.SystemFs } {
         let t = run_op(ORACLE_LAYER, "import")?
-        assert t.executed == 81 && t.skipped == 0 && t.compared == 8749
+        assert t.executed == 118 && t.skipped == 0 && t.compared == 12790
     }
 }

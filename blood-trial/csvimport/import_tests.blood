@@ -160,5 +160,9 @@ test "a trade amount is rounded once, from the exact product" {
     provide { balance.Calendar.Fixed(TODAY), SampleCodes } {
         let .Trades(drafts) = plan(into_checking(.Trades), [row.clone()], [])?.records else { fail BadFixture { why: "not trades" } }
         assert drafts[0].qty == dec("0.3334")? && drafts[0].price == dec("10")? && drafts[0].amount == dec("3.3335")?
+        // The product has 32 digits, more than a decimal holds. Rails stores these same values.
+        let long = Row { ticker: "X", qty: "1.2345649999999999", price: "10.0000000000001", ..good_row() }
+        let .Trades(more) = plan(into_checking(.Trades), [long.clone()], [])?.records else { fail BadFixture { why: "not trades" } }
+        assert more[0].qty == dec("1.2346")? && more[0].price == dec("10")? && more[0].amount == dec("12.3457")?
     }
 }

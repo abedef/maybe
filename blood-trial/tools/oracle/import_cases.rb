@@ -22,7 +22,7 @@ module ImportOracleCases
   }
 
   def all
-    parse_cases + sanitize_cases + amount_text_cases + date_cases + row_cases + column_cases + import_cases + publish_cases
+    parse_cases + sanitize_cases + amount_text_cases + date_cases + row_cases + column_cases + import_cases + publish_cases + second_cases
   end
 
   def group(prefix, op, list)
@@ -334,5 +334,142 @@ module ImportOracleCases
     cases << [ "a trade amount too large to store", trade.merge("csv" => "date,ticker,qty,price,account\n01/05/2024,X,100000000,100000000,Checking") ]
     cases << [ "a balance too large to store", account.merge("csv" => "type,name,amount\na,Big,1000000000000000", "choices" => [ pick.("account_type", "a", value: "Depository") ]) ]
     group("publish", "import", cases)
+  end
+
+  # A second set, chosen by a reviewer to reach what the first left out.
+  def second_cases
+    second_parse_cases + second_sanitize_cases + second_amount_text_cases + second_date_cases + second_row_cases + second_import_cases + second_publish_cases
+  end
+
+  def second_parse_cases
+    group("parse2", "parse", {
+      "the first line end is past the first 1024 characters" => "#{"h" * 1023}\r\n1\r\n2", "a line end that is split by a read of 1024" => "#{"h" * 1023}\r\n1\n2",
+      "a quoted cell across a read of 8192" => "a,b\n#{"x" * 8180},\"one\"\"two\"\n3,4", "a long quoted cell with line ends" => "a,b\n\"#{"line\n" * 900}\",2",
+      "a tab is not a separator" => "a\tb\n1\t2", "a quote at the very end" => "a,b\n1,2\"", "a lone quote" => "\"", "two quotes" => "\"\"", "a quoted line end alone" => "a\n\"\n\"",
+      "a broken quoted cell with a line end inside" => "a,b\n\"x\ny\"z,2", "quoted nulls and spaces" => "a\n\"\u0000 1 \u0000\"", "a column of nothing" => ",\n,", "a line separator character" => "a\u2028b\n1",
+      "one header and wider rows" => "a\n1,2\n1,2,3"
+    }.map { |name, csv| [ name, { "csv" => csv, "col_sep" => "," } ] })
+  end
+
+  def second_sanitize_cases
+    values = [ "\u00005,5\u0000", "\u0000", "5\u00006", "\v5\f", "5\v000", "1\r\n000", "0.0", "-0,00", "-", "--", ".", ",", "-.", "00.00", "1.", "1..2", "1,.2", "\uFF11\uFF12", "1/2", "+5", "5%", "\u20B91,00,000.50" ]
+    group("sanitize2", "sanitize", values.flat_map { |v| NUMBER_FORMATS.map { |f| [ "#{v.inspect} in #{f}", { "number_format" => f, "value" => v } ] } })
+  end
+
+  def second_amount_text_cases
+    texts = [
+      "NaN", "Infinity", "-Infinity", "+Infinity", " NaN ", "\tInfinity\n", "NaNx", "NaN5", "-NaN", "nan", "infinity", "Inf", "Infinity 5", "INFINITY",
+      "1e+0", "1e-0", "0e5", "-0e5", "1e-10", "9e15", "0.99999999999999999999", "9999999999999999999999999999", "0.0000000000000000000000000001", "00012.50", "+.5", "1.0e1", "1d-3", "1D2", "0x", " 0x1A"
+    ]
+    group("amount2", "amount_text", texts.map { |t| [ "text #{t.inspect}", { "text" => t } ] })
+  end
+
+  def second_date_cases
+    cases = []
+    [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 ].each do |month|
+      last = Date.new(2023, month, -1).day
+      [ last, last + 1 ].each { |day| cases << [ "2023-#{month}-#{day} at a month's end", { "date_format" => "%Y-%m-%d", "text" => format("2023-%02d-%02d", month, day) } ] }
+    end
+    [
+      [ "2024-03-30", %w[1994-03-30 1994-03-29 1994-02-28] ], [ "2025-02-28", %w[1995-02-28 1995-02-27 2025-02-28 2025-03-01 2025-02-29] ], [ "2025-03-01", %w[1995-03-01 1995-02-28] ],
+      [ "2028-02-29", %w[1998-02-28 1998-02-27 2028-02-29 2028-03-01] ], [ "2030-01-31", %w[2000-01-31 2000-01-30 2000-02-29 2000-02-30] ], [ "2024-01-01", %w[1994-01-01 1993-12-31 2024-01-01 2024-01-02] ],
+      [ "2100-03-01", %w[2100-02-28 2100-02-29 2070-03-01 2070-02-28] ]
+    ].each do |today, dates|
+      dates.each { |d| cases << [ "#{d} when it is #{today}", { "date_format" => "%Y-%m-%d", "text" => d, "today" => today } ] }
+    end
+    %w[10/05/1582 10/14/1582 10/03/1582].each { |d| cases << [ "#{d} at the change of calendar", { "date_format" => "%m/%d/%Y", "text" => d } ] }
+    [
+      [ "%Y0%m%d", "202400205" ], [ "%Y0%m%d", "20240205" ], [ "%Y%Y-%m-%d", "20242023-01-05" ], [ "%d/%m/%Y/%d", "05/01/2024/31" ], [ "%m-%Y%d", "01-202405" ], [ "%Y%%%m-%d", "2024%01-05" ],
+      [ "%d %m %Y", "5\t1\v2024" ], [ "%d.%m.%Y", "5,1,2024" ], [ "%e/%m/%Y", " 5/1/2024" ], [ "%e/%m/%Y", "  5/1/2024" ], [ "%m/%d/%Y", "1/5/-0001" ], [ "%Y-%m-%d", "+2024-01-05" ], [ "%Y-%m-%d", "2024-1-5 23:59" ]
+    ].each { |f, t| cases << [ "#{t.inspect} read as #{f.inspect}", { "date_format" => f, "text" => t } ] }
+    group("date2", "date", cases)
+  end
+
+  def second_row_cases
+    ok = { "date" => "01/05/2024", "amount" => "12.5", "currency" => "USD", "name" => "Lunch" }
+    trade = { "date" => "01/05/2024", "ticker" => "AAPL", "qty" => "3", "price" => "10.25", "currency" => "USD" }
+    cases = []
+    [ "NaN", "Infinity", "-Infinity", "-0", "-0.0", "1e3", "-1_000.5", "5 USD", "0.00000000000000000001", "-999999999999999.99995", "1e15" ].each do |amount|
+      [ "inflows_positive", "inflows_negative" ].each { |sign| cases << [ "amount #{amount.inspect} and #{sign}", { "signage_convention" => sign, "row" => ok.merge("amount" => amount) } ] }
+    end
+    [ [ "NaN", "1" ], [ "1", "Infinity" ], [ "0", "-5" ], [ "-0", "5" ], [ "0.00000001", "0.00000001" ], [ "123456789.12345678", "98765.4321" ], [ "-1.5", "-2.5" ], [ "3 shares", "2.00 USD" ], [ "1e3", "1e-3" ] ].each do |qty, price|
+      [ "inflows_positive", "inflows_negative" ].each { |sign| cases << [ "trade of #{qty} at #{price} and #{sign}", { "type" => "TradeImport", "signage_convention" => sign, "row" => trade.merge("qty" => qty, "price" => price) } ] }
+    end
+    cases << [ "a trade ignores the type column", { "type" => "TradeImport", "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "in", "signage_convention" => "inflows_positive", "row" => trade.merge("entity_type" => "in") } ]
+    [ " credit", "credit ", "CREDIT", "\u00A0", "0" ].each do |type|
+      cases << [ "type #{type.inspect} is not credit", { "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "credit", "row" => ok.merge("entity_type" => type) } ]
+    end
+    cases << [ "a zero with an inflow type", { "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "credit", "row" => ok.merge("entity_type" => "credit", "amount" => "0.00") } ]
+    [ "KWD", "jpy", "CLF", "XAU", "USDT", "usd\n", "BGN", "0", "ZZZ", "eUR" ].each { |c| cases << [ "currency #{c.inspect} again", { "row" => ok.merge("currency" => c) } ] }
+    [ "date", "amount", "name", "ticker", "qty", "price" ].each do |field|
+      %w[TransactionImport TradeImport AccountImport MintImport].each { |type| cases << [ "#{type} with #{field} of a tab", { "type" => type, "row" => ok.merge(trade).merge(field => "\t") } ] }
+    end
+    [ "\u2003", "a|\u00A0", "\u00A0|", "|||a", "a|b|a|b", "a |b| ", "é|É", "a||" ].each { |tags| cases << [ "tags #{tags.inspect} again", { "row" => ok.merge("tags" => tags) } ] }
+    group("row2", "row", cases)
+  end
+
+  def second_import_cases
+    mint = { "type" => "MintImport", "catalog" => CATALOG }
+    head = "Date,Description,Amount,Transaction Type,Category,Account Name,Labels,Currency,Notes"
+    file = "#{head}\n05/01/2023,A,78.32,debit,Food,Checking,work,EUR,n\n05/02/2023,B,-5,credit,Gas,Card,x,,\n05/03/2023,C,0,credit,,,,,"
+    cases = []
+    cases << [ "Mint cells that are not numbers", mint.merge("csv" => "#{head}\n05/01/2023,A,NaN,debit,,Checking\n05/01/2023,A,Infinity,credit,,Checking\n05/01/2023,A,-Infinity,debit,,Checking\n05/01/2023,A,NaN USD,debit,,Checking") ]
+    cases << [ "Mint with inflows negative", mint.merge("csv" => file, "signage_convention" => "inflows_negative") ]
+    cases << [ "Mint with another date format", mint.merge("csv" => file.gsub("05/0", "2023-05-0").gsub("/2023", ""), "date_format" => "%Y-%m-%d") ]
+    cases << [ "Mint with other columns", mint.merge("csv" => "When,Sum,What,Transaction Type,Amount\n05/01/2023,7.5,X,credit,1\n05/02/2023,8,Y,debit,2", "columns" => { "date" => "When", "amount" => "Sum", "name" => "What" }) ]
+    cases << [ "Mint with columns taken away", mint.merge("csv" => "#{file}\n05/04/2023,D,1,debit,,Card,,,,extra", "columns" => { "currency" => nil, "category" => nil }) ]
+    cases << [ "Mint with its type column renamed", mint.merge("csv" => "Date,Amount,Kind\n05/01/2023,7.5,credit", "columns" => { "entity_type" => "Kind" }) ]
+
+    base = { "columns" => LABELS, "catalog" => CATALOG }
+    cases << [ "two rows corrected, the later first", base.merge("csv" => "date,amount,category,tags\nx,1,a,p\n01/05/2024,2,b,q\ny,3,c,p", "row_edits" => [ { "row" => 2, "set" => { "date" => "01/06/2024", "category" => "z" } }, { "row" => 0, "set" => { "date" => "01/07/2024", "tags" => "q|r" } } ]) ]
+    cases << [ "a correction leaves a value unused", base.merge("csv" => "date,amount,category\n01/05/2024,1,Typo\n01/05/2024,2,Food", "row_edits" => [ { "row" => 0, "set" => { "category" => "Food" } } ]) ]
+    cases << [ "values that differ in one letter's case or accent", base.merge("csv" => "date,amount,category,account\n01/05/2024,1,Cafe,checking\n01/05/2024,1,Café,CHECKING\n01/05/2024,1,CAFE,Checking\n01/05/2024,1,Cafe,checking") ]
+    cases << [ "a file of many currencies", base.merge("family_currency" => "JPY", "csv" => "date,amount,currency\n01/05/2024,1,USD\n01/05/2024,2,\n01/05/2024,3,kwd\n01/05/2024,4,ZZZ\n01/05/2024,5,€") ]
+    cases << [ "a type column with inflow and other values", base.merge("csv" => "date,amount,type\n01/05/2024,-1,in\n01/05/2024,1,in\n01/05/2024,-1,out\n01/05/2024,1,\n01/05/2024,0,in", "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "in", "signage_convention" => "inflows_negative") ]
+    cases << [ "an inflow value and no type column", base.merge("columns" => LABELS.except("entity_type"), "csv" => "date,amount\n01/05/2024,1", "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "") ]
+    group("import2", "import", cases)
+  end
+
+  def second_publish_cases
+    pick = ->(step, key, **how) { { "step" => step, "key" => key }.merge(how.transform_keys(&:to_s)) }
+    base = { "columns" => LABELS, "catalog" => CATALOG, "publish" => true }
+    into = base.merge("account" => "Checking")
+    rows = ->(amounts) { "date,amount\n" + amounts.map { |a| "01/05/2024,#{a}" }.join("\n") }
+    ties = %w[0.00005 -0.00005 0.00004999999999 0.00015 0.00025 -0.00025 2.00005 -2.99995 12.345649999999999999 0.0001 -0.0001 0.00000001 0 -0]
+    cases = []
+    [ "inflows_positive", "inflows_negative" ].each { |sign| cases << [ "ties and tiny amounts, #{sign}", into.merge("csv" => rows[ties], "signage_convention" => sign) ] }
+    cases << [ "the largest amounts of each sign", into.merge("csv" => rows[%w[999999999999999.9999 -999999999999999.9999 999999999999999.99994]]) ]
+    cases << [ "the smallest amount too large to store", into.merge("csv" => rows[%w[5 -1000000000000000]]) ]
+    cases << [ "a type column decides the sign and rounds alike", into.merge("csv" => "date,amount,type\n01/05/2024,1.00005,in\n01/05/2024,1.00005,out\n01/05/2024,-1.00005,in", "amount_type_strategy" => "custom_column", "amount_type_inflow_value" => "in") ]
+    cases << [ "every limit of dates on 29 February", into.merge("today" => "2024-02-29", "csv" => "date,amount\n02/28/1994,1\n03/01/1994,2\n02/29/2024,3") ]
+    cases << [ "several currencies into one account", into.merge("csv" => "date,amount,currency\n01/05/2024,1,EUR\n01/05/2024,1,kwd\n01/05/2024,1,", "family_currency" => "GBP") ]
+    cases << [ "a blank category and tag set to create", into.merge("csv" => "date,amount\n01/05/2024,1", "choices" => [ pick.("category", "", create: true), pick.("tag", "", create: true) ]) ]
+    cases << [ "an account of a no-break space set to create", base.merge("csv" => "date,amount,account\n01/05/2024,1,\u00A0", "choices" => [ pick.("account", "\u00A0", create: true) ]) ]
+    cases << [ "a value the rows no longer have is still created", into.merge("csv" => "date,amount\n01/05/2024,1", "choices" => [ pick.("category", "Old", create: true), pick.("tag", "older", create: true) ]) ]
+    cases << [ "a category and a tag of one name", into.merge("csv" => "date,amount,category,tags\n01/05/2024,1,Same,Same|same") ]
+
+    trade = { "type" => "TradeImport", "columns" => TRADE_LABELS, "catalog" => CATALOG, "publish" => true, "account" => "Checking" }
+    deals = "date,ticker,qty,price,currency\n01/05/2024,A,0.00005,1,USD\n01/05/2024,A,-0.00005,1,EUR\n01/05/2024,B,0.5,0.0001,\n01/05/2024,B,2,0.00005,jpy\n01/05/2024,B,0,7,\n01/05/2024,B,1.2345649999,10.0000001,\n01/05/2024,B,0.0000499999,1,"
+    [ "inflows_positive", "inflows_negative" ].each { |sign| cases << [ "trades with ties, #{sign}", trade.merge("csv" => deals, "signage_convention" => sign) ] }
+    cases << [ "a quantity too large to store and an amount that is not", trade.merge("csv" => "date,ticker,qty,price\n01/05/2024,A,1000000000000000,0.001") ]
+    cases << [ "a price too large to store and an amount that is not", trade.merge("csv" => "date,ticker,qty,price\n01/05/2024,A,0.001,1000000000000000") ]
+    cases << [ "a quantity edited to Infinity", trade.merge("csv" => "date,ticker,qty,price\n01/05/2024,A,1,1", "row_edits" => [ { "row" => 0, "set" => { "qty" => "Infinity" } } ]) ]
+    cases << [ "a trade on the oldest day with an empty name", trade.merge("csv" => "date,ticker,qty,price,name,mic\n06/15/1995,é,1,1,\"\",\u00A0") ]
+
+    kinds = %w[Depository CreditCard Loan Investment Crypto Property Vehicle OtherAsset OtherLiability]
+    account = { "type" => "AccountImport", "columns" => ACCOUNT_LABELS, "publish" => true }
+    cases << [ "one account of every type", account.merge("csv" => "type,name,amount,currency\n" + kinds.map.with_index { |k, i| "#{k.downcase},#{k},#{i - 4}.00005,#{%w[USD EUR JPY][i % 3]}" }.join("\n"), "choices" => kinds.map { |k| pick.("account_type", k.downcase, value: k) }) ]
+    cases << [ "accounts with one name and no name", account.merge("csv" => "type,name,amount\na,Same,1\na,Same,2\na,,-0", "choices" => [ pick.("account_type", "a", value: "Depository") ]) ]
+
+    mint = { "type" => "MintImport", "catalog" => CATALOG, "publish" => true }
+    [ "inflows_positive", "inflows_negative" ].each do |sign|
+      cases << [ "Mint ties, #{sign}", mint.merge("signage_convention" => sign, "csv" => "Date,Amount,Transaction Type,Account Name\n05/01/2023,1.00005,debit,Checking\n05/01/2023,1.00005,credit,Checking\n05/01/2023,-1.00005,debit,New\n05/01/2023,,debit,New") ]
+    end
+    cases << [ "Mint with an amount too large to store", mint.merge("csv" => "Date,Amount,Transaction Type,Account Name\n05/01/2023,1,debit,Checking\n05/01/2023,1e15,debit,Checking") ]
+    [ "02/28/1994", "03/01/1994" ].each do |date|
+      cases << [ "Mint with a date of #{date} on 29 February", mint.merge("today" => "2024-02-29", "csv" => "Date,Amount,Transaction Type,Account Name\n#{date},1,debit,Checking") ]
+    end
+    cases << [ "Mint with NaN", mint.merge("csv" => "Date,Amount,Transaction Type,Account Name\n05/01/2023,NaN,debit,Checking") ]
+    group("publish2", "import", cases)
   end
 end

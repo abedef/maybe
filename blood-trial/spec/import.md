@@ -2,7 +2,7 @@
 
 Source: `app/models/import.rb`, `app/models/import/row.rb`, `app/models/import/*_mapping.rb`, `app/models/{transaction,trade,account,mint}_import.rb` at Ruby 3.4.13, csv 3.3.5, date 3.4.1, bigdecimal 3.2.2, Rails 7.2.2.1.
 
-Every statement below without a file reference was observed by running those models (`tools/oracle/import.rb`). Cases: `fixtures/import_tests.json` (20, transcribed from the Ruby tests) and `fixtures/import.json` (1262, recorded).
+Every statement below without a file reference was observed by running those models (`tools/oracle/import.rb`). Cases: `fixtures/import_tests.json` (20, transcribed from the Ruby tests) and `fixtures/import.json` (1586, recorded).
 
 ## Regenerating the fixtures
 
@@ -11,7 +11,7 @@ bin/dx oracle test/models/account_import_test.rb      # creates the test schema,
 bin/dx rails sh -c 'RAILS_ENV=test bin/rails runner blood-trial/tools/oracle/import.rb'
 ```
 
-The tool first runs the 20 transcribed cases and stops if the app disagrees with one, then rewrites `import.json` from the inputs in `tools/oracle/import_cases.rb`. Each case runs in a transaction that is rolled back, with time stopped at the case's `today`; the tool checks that the row counts of nine tables are unchanged. One thing is replaced: `Security::Resolver#resolve`, which calls a price provider.
+The tool first runs the 20 transcribed cases and stops if the app disagrees with one, then rewrites `import.json` from the inputs in `tools/oracle/import_cases.rb`. Each case runs in a transaction that is rolled back, with time stopped at the case's `today`; the tool checks that the row counts of nine tables are unchanged. One thing is replaced: `Security::Resolver#resolve`, which calls a price provider. Rows are loaded in file order, by the ids their insert returned, so running the tool again gives the same file.
 
 ## Stages
 
@@ -23,7 +23,7 @@ The tool first runs the 20 transcribed cases and stops if the app disagrees with
 
 ## Parsing
 
-- Text is stripped at both ends of ASCII whitespace and NUL. A byte order mark is not removed and becomes part of the first label.
+- Text is stripped at both ends of ASCII whitespace and NUL. (A file with a NUL never gets this far in the app: storing the upload fails with an `ArgumentError`.) A byte order mark is not removed and becomes part of the first label.
 - Separator: `,` or `;`. Quote: `"`.
 - The line ending is decided by the first `\n`, `\r\n` or `\r` in the text, even one inside quotes. Any other line ending outside quotes makes the file malformed. Inside quotes all are kept.
 - An unclosed quote makes the file malformed.
@@ -57,9 +57,9 @@ Consequences, all recorded: `(45.99)` is `45.99`; `1e5` is `15`; `.5` is `""`; `
 
 ### Mint
 
-Labels, date format (`%m/%d/%Y`) and `inflows_positive` are set when the import is created. The amount is `to_d` of the raw cell, negated unless the `Transaction Type` cell is exactly `credit`, written with at least one decimal place. The number format is not used. qty, ticker, price, exchange_operating_mic and entity_type stay NULL.
+Labels, date format (`%m/%d/%Y`) and `inflows_positive` are set when the import is created. The configuration form lets the user change the labels, the date format and the signage; the `Transaction Type` column is read under that name whatever the type label says. The amount is `to_d` of the raw cell, negated unless the `Transaction Type` cell is exactly `credit`, written with at least one decimal place. The number format is not used. qty, ticker, price, exchange_operating_mic and entity_type stay NULL.
 
-`to_d` reads the number at the start of the text and ignores the rest: `1,234.56` is 1, `$5.00` is 0, an empty cell is 0 (written `-0.0` or `0.0`, so it counts as present).
+`to_d` reads the number at the start of the text and ignores the rest: `1,234.56` is 1, `$5.00` is 0, an empty cell is 0 (written `-0.0` or `0.0`, so it counts as present). The words `NaN`, `Infinity`, `+Infinity` and `-Infinity`, alone and in this letter case, are read as such and written as `NaN`, `Infinity` or `-Infinity`; the row is then not valid, because `Float()` does not know them.
 
 ### Tags
 
@@ -69,7 +69,7 @@ Blank tags are one empty tag. Otherwise the text is split at `|`, trailing empty
 
 In this order, each as (field, message):
 
-1. amount, unless blank, must be a number by Ruby's `Float()` rules (`1_000`, ` 5 `, `1.`, `5e2` pass; `0x1A`, `1,000` do not): `is not a number`
+1. amount, unless blank, must be a number by Ruby's `Float()` rules (`1_000`, ` 5 `, `1.`, `5e2` pass; `0x1A`, `1,000` do not): `is not a number`. Hexadecimal is refused only at the very start of the text: ` 0x1A` passes, and counts as 0
 2. currency must not be blank: `can't be blank`
 3. date, unless blank:
    - must match the format and exist: `must exactly match the format: <format>`
@@ -99,7 +99,7 @@ Transaction and trade imports with an account chosen for the whole file have no 
 - Trade: `price.to_d * qty.to_d`, negated unless `inflows_positive`. The stored quantity keeps the file's sign either way.
 - Account: the balance is `amount.to_d`; no sign rule applies.
 - A nil signage convention behaves as `inflows_negative`.
-- qty and price are only required, not checked to be numbers. After an edit, `ten` passes and counts as 0.
+- qty and price are only required, not checked to be numbers. After an edit, `ten` passes and counts as 0, `NaN` passes and is stored as NaN, and `Infinity` passes and is refused by Postgres.
 
 ## Mappings
 
@@ -143,7 +143,7 @@ What `import!` does with valid rows and mappings, in one transaction:
 
 ## Left undefined by Ruby
 
-- **Row order.** Rows have random uuid keys and one shared timestamp. `rows` is read with no ORDER BY, and `Import::Row.ordered` sorts by the random id, so the cleaning screen shows rows shuffled. The fixtures use the table's physical order. An edited row moves to the end of it.
+- **Row order.** Rows have random uuid keys and one shared timestamp. `rows` is read with no ORDER BY, and `Import::Row.ordered` sorts by the random id, so the cleaning screen shows rows shuffled. Postgres often gives them in insertion order, but an edited row moves. The fixtures use file order throughout.
 - **Mapping order** follows from row order.
 - **Two records with one name** (accounts allow it): the last one the database returns is used.
 - **Which day it is** near midnight: validity is worked out again at each step and can change between them.

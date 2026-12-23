@@ -132,7 +132,7 @@ pub struct Columns {
     pub notes: Option<str> = Option.None,
 }
 
-/// The fixed columns of a Mint export.
+/// The columns a Mint import starts with: those of a Mint export. The user can change them.
 pub fn Columns.mint() -> Columns {
     Columns {
         account: .Some("Account Name"),
@@ -169,7 +169,8 @@ pub struct Config {
     pub account: Option<Resource> = Option.None,
 }
 
-/// The configuration of a Mint export: its columns, dates and signs are fixed.
+/// The configuration a Mint import starts with. The user can change its columns, date format and
+/// signage; the column of `MINT_TYPE_LABEL` is always the one that says which way an amount goes.
 pub fn Config.mint(default_currency: str) -> Config {
     Config { kind: .Mint, default_currency: default_currency.clone(), columns: Columns.mint() }
 }

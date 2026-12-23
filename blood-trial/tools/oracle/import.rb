@@ -27,6 +27,10 @@ class Security::Resolver
   end
 end
 
+# Ids of the accounts and entries saved one by one, in order: neither has a column that tells.
+SAVED = []
+[ Account, Entry ].each { |model| model.after_create { SAVED << id } }
+
 module ImportOracle
   extend ActiveSupport::Testing::TimeHelpers
 
@@ -101,18 +105,14 @@ module ImportOracle
     rescue CSV::MalformedCSVError
       return { "error" => "malformed_csv" }
     end
-    import.generate_rows_from_csv
-    import = Import.find(import.id)
-    rows = in_insert_order(import)
-    file_order = rows.map(&:id)
-    (input["row_edits"] || []).each { |e| rows[e["row"]].assign_attributes(e["set"]); rows[e["row"]].save!(validate: false) }
-    import = Import.find(import.id)
-    import.sync_mappings
+    file_order = import.generate_rows_from_csv.map { |inserted| inserted["id"] }
+    import = in_file_order(import, file_order)
+    (input["row_edits"] || []).each { |e| row = import.rows[e["row"]]; row.assign_attributes(e["set"]); row.save!(validate: false) }
+    in_file_order(import, file_order).sync_mappings
     apply_choices(import, input["choices"] || [])
-    import = Import.find(import.id)
+    import = in_file_order(import, file_order)
 
-    # Postgres moves an edited row to the end of the table; report rows in file order anyway.
-    out["rows"] = import.rows.sort_by { |r| file_order.index(r.id) }.map { |r| describe_row(r) }
+    out["rows"] = import.rows.map { |r| describe_row(r) }
     out["mappings"] = import.mapping_steps.to_h { |step| [ STEPS.key(step), describe_mappings(import, step) ] }
     out["dry_run"] = import.dry_run.transform_keys(&:to_s)
     out["cleaned"] = import.cleaned?
@@ -148,10 +148,15 @@ module ImportOracle
     @family.accounts.create!(name: name, balance: 0, currency: @family.currency, accountable: Depository.new)
   end
 
-  # The rows have random uuid keys and one shared created_at, so the table's physical order is
-  # the only trace of file order. The app itself reads them with no ORDER BY.
-  def in_insert_order(import)
-    import.rows.order(Arel.sql("import_rows.ctid")).to_a
+  # The import read again, with its rows loaded in the order the file has them. The rows have
+  # random uuid keys and one shared created_at, and the app reads them with no ORDER BY: Postgres
+  # may give them in any order, and moves an edited row. The ids the insert returned are the one
+  # sure trace of file order.
+  def in_file_order(import, file_order)
+    import = Import.find(import.id)
+    rows = import.rows.to_a.sort_by { |r| file_order.index(r.id) }
+    import.association(:rows).target = rows
+    import
   end
 
   def iso(row)
@@ -207,8 +212,10 @@ module ImportOracle
     return { "error" => "too_many_rows" } if import.send(:row_count_exceeded?)
     return { "error" => "not_publishable" } unless import.publishable?
     before = names
+    SAVED.clear
+    result = nil
     begin
-      ActiveRecord::Base.transaction(requires_new: true) { import.send(:import!) }
+      ActiveRecord::Base.transaction(requires_new: true) { result = import.send(:import!) }
     rescue => e
       return { "error" => "import_failed", "message" => e.message }
     end
@@ -216,11 +223,13 @@ module ImportOracle
     out = { "created" => names.to_h { |k, v| [ k, (v - before[k]).sort ] } }
     if import.is_a?(AccountImport)
       out["created"]["accounts"] = []
-      out["accounts"] = import.accounts.order(Arel.sql("ctid")).map do |a|
+      out["accounts"] = import.accounts.sort_by { |a| SAVED.index(a.id) }.map do |a|
         { "name" => a.name, "balance" => a.balance.to_s, "currency" => a.currency, "type" => a.accountable_type }
       end
     else
-      entries = Entry.where(import_id: import.id).order(Arel.sql("ctid")).to_a
+      entries = Entry.where(import_id: import.id).to_a
+      # A bulk insert returns the ids of the transactions or trades; Mint saves entries one by one.
+      entries.sort_by! { |e| result.respond_to?(:ids) ? result.ids.index(e.entryable_id) : SAVED.index(e.id) }
       out[import.is_a?(TradeImport) ? "trades" : "transactions"] = entries.map { |e| describe_entry(e) }
     end
     out

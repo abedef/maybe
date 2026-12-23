@@ -43,7 +43,7 @@ provide { balance.Calendar.Utc, money.Currencies.File("currencies.json") } {
 - `find_mappings(config, rows, catalog) -> Vec<Mapping>`. `Mapping { kind, key, uses, target }`; the target is `Nothing`, `Create`, `Existing(Resource)` or `Type(balance.AccountKind)`. `is_complete(config)`, `creates_record()`, `has_unassigned_account(mappings)`.
 - `dry_run(config, rows, mappings) -> DryRun`.
 - `plan(config, rows, mappings) -> Plan needs { balance.Calendar, money.Currencies } fails { TooManyRows, NotPublishable, RowRefused }`. `Plan { creates, records }`: first make `creates`, then write `records` (`TransactionDraft`, `TradeDraft` or `AccountDraft`). A `Link` in a draft is an existing record or the name of one in `creates`.
-- `Config.mint(currency)` is the fixed Mint configuration. `Kind.from_name`, `NumberFormat.from_name` and `DateFormat.from_pattern` read what the Ruby app stores and fail with the name they do not know. `kind.required_fields()`, `kind.fields(into_one_account)`, `kind.mapping_kinds(into_one_account)`, `kind.max_rows()`.
+- `Config.mint(currency)` is what a Mint import starts with; the app lets the user change its columns, date format and signage. `Kind.from_name`, `NumberFormat.from_name` and `DateFormat.from_pattern` read what the Ruby app stores and fail with the name they do not know. `kind.required_fields()`, `kind.fields(into_one_account)`, `kind.mapping_kinds(into_one_account)`, `kind.max_rows()`.
 
 Dates are day numbers from 1970-01-01, as in `balance`.
 
@@ -58,13 +58,15 @@ blood bench -k csvimport
 
 ## Tests
 
-- `fixture_tests.blood` runs both layers: 20 of 20 and 1260 of 1262 cases. It pins the number of cases per operation and the number of values compared (12,501 in all), and fails on a member of an expected row, mapping, plan or record it does not know. Two cases are on the skip list: a row type of NULL equal to an inflow value of NULL. A `Row` has no NULL, and no row read from a file has a NULL type while a type column is in use.
-- Not compared: the text of the message when a write fails (Postgres or Rails wording), and Ruby's ISO text for dates that are out of range.
+- `fixture_tests.blood` runs both layers: 20 of 20 and 1583 of 1586 cases. It pins the number of cases per operation and the number of values compared (18,614 in all), and fails on a member of an expected row, mapping, plan or record it does not know. Three cases are on the skip list. In two a row type of NULL equals an inflow value of NULL: a `Row` has no NULL, and only a Mint row read from a file has a NULL type, where the app offers no type column. The third is a hexadecimal amount after a space (difference 12).
+- When a write fails, the reason in `RowRefused` is checked against the cause Ruby's message names; the rest of the wording is not. Ruby's ISO text is not compared for years outside 1583 to 9999, which `Row.day` does not hold.
 - `import_tests.blood` covers what fixtures cannot: error lines and kinds, numbers too long for a decimal, the 10,000-row limit, orders Ruby leaves to the database, stale mappings.
 - `laws_tests.blood`: a number written in a format reads back; cleaning gives a number or nothing; a file written by the `csv` package reads back cell for cell; a day in any offered format reads back and passes exactly when in range; turning the signage around negates every amount; every value has exactly one mapping and the uses add up; a plan has one record per row and creates what its links need.
-- 37 single-line breaks of the implementation were tried. Four passed at first (the width of a space-padded day, `%%` after a year, a no-break space as an account, the rounding mode of a trade amount). Oracle cases were added for them and all 37 are now caught.
+- Two rounds of single-line breaks of the implementation were tried, 37 by the author and 122 by a reviewer. Four passed at first in each round: the width of a space-padded day, `%%` after a year, a no-break space as an account and the rounding mode of a trade amount; then the first and last of the days dropped in 1582, a trade amount rounded twice, and a fixed clock in `plan`. Oracle cases were added and all are now caught. Each contract, service and law was also shown to fail when the code behind it is broken.
+- Every expected value of the oracle layer was altered once, one at a time (about 18,500), to see that the tests notice. They do, except for members with no meaning here: the type of a mapping that is no account type, and the create flag of one that is.
+- About 140,000 generated inputs were run through Rails and this package. What they found is fixed or is difference 12.
 
-What the tools said: `blood lint` 0 findings. `blood test --guard` and `--asan` pass the 24 native tests and refuse the 7 tape tests ("tape, search and trace require VM execution"). `blood lint --dead` lists only the benchmarks and their helpers, and 131 definitions that only tests use, because no program calls this library yet. `blood map --smells`: the most branches in one function are 20, in `read_civil`. The slowest test takes 0.5 s.
+What the tools said: `blood lint` 0 findings. `blood test --guard` and `--asan` pass the 24 native tests and refuse the 7 tape tests ("tape, search and trace require VM execution"). `blood lint --dead` lists only the benchmarks and their helpers, and 133 definitions that only tests use, because no program calls this library yet. `blood map --smells`: the most branches in one function are 20, in `read_civil`. The slowest test takes 0.5 s.
 
 `blood bench`, 10,000 rows of six columns, -O3, median: parse 2.6 ms, map to fields 1.2 ms, check 1.0 ms, find mappings 1.4 ms.
 
@@ -72,7 +74,7 @@ What the tools said: `blood lint` 0 findings. `blood test --guard` and `--asan` 
 
 1. **State is the caller's.** Ruby stores rows and mappings in tables; here they are values. The status machine, templates, revert and the UI's option lists are not ported.
 2. **No NULL in a row.** Fields Ruby leaves NULL (five of them in a Mint row) are `""`.
-3. **Number range.** A `Decimal` holds about 28 digits. A longer number fails `NumberTooLong` (`RowRefused` in `plan`) and is never rounded silently. For Mint this fails in `read_rows`, so one such cell stops the file. The exact product in `signed_amount` can be rounded by the decimal package beyond 28 digits; `plan` rounds once, from the operands.
+3. **Number range.** A `Decimal` holds about 28 digits. A longer number fails `NumberTooLong` (`RowRefused` in `plan`) and is never rounded silently. For Mint this fails in `read_rows`, so one such cell stops the file. `NaN` and `Infinity` fail the same way where Ruby computes with them; as a Mint amount they stay text, and the row is refused as `is not a number`, as in Ruby. The exact product in `signed_amount` can be rounded by the decimal package beyond 28 digits; `plan` rounds once, from the operands.
 4. **Date patterns** may use `%Y %m %d %e %%` and plain text, and must name year, month and day. That covers the nine formats the app offers. Ruby accepts any `strptime` pattern a request sends, and fills in missing parts from today.
 5. **Failures are typed and earlier.** What Ruby finds out while writing (no account, a number of 10^15 or more, and for Mint a blank name or the oldest day) is `RowRefused { row, reason }` from `plan`. The outcome is the same: nothing is imported.
 6. **Order is defined**: rows in file order, values in order of appearance. Ruby leaves both to the database.
@@ -81,6 +83,9 @@ What the tools said: `blood lint` 0 findings. `blood test --guard` and `--asan` 
 9. **Currency codes** are compared in ASCII. Ruby lower-cases Unicode, so a code spelled with the Kelvin sign for K passes there.
 10. **An account import's create flag** is not kept. Ruby sets it and nothing reads it.
 11. **`TradeDraft.ticker`** is as the file has it. Ruby's security resolver upper-cases it.
+12. **A hexadecimal amount after a space** (` 0x1A`, possible only by an edit) is `is not a number`. Rails looks for `0x` at the very start only, so it lets this one through and imports 0.
+13. **A trade quantity or price edited to `NaN`** is refused by `plan`. Ruby stores a trade of NaN shares; Postgres accepts it.
+14. **A NUL character** in a file is accepted (`Table.parse` strips it at the ends). In the app such a file cannot be uploaded: Postgres text cannot hold it, and the request fails with an `ArgumentError`. Whoever stores these rows must expect that.
 
 ## Findings in the Ruby code
 
@@ -98,6 +103,8 @@ Reproduced here unless noted. All were seen in a run, not only read.
 10. **Rows are shown in random order**: `ordered` sorts by a random uuid.
 11. **qty and price are never checked to be numbers.** An edited `ten` is imported as 0.
 12. **Lower-case currencies are stored as typed** (`eur`).
+13. **A trade can be stored with a quantity, price and amount of NaN** by editing a row (see difference 13).
+14. **An amount of ` 0x1A` passes the number check and is imported as 0** (see difference 12).
 
 ## Blood features used and why
 

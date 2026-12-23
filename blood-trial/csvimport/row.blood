@@ -113,7 +113,8 @@ pub fn Row.day(r: Row, config: Config) -> Option<i64> {
 /// amount leaves the account and a positive trade amount buys shares.
 ///
 /// A field that is not a number counts as the number it starts with, or zero. Fails when a
-/// number or the product does not fit a decimal.
+/// number does not fit a decimal or the product is too large for one. A product of more than 28
+/// digits is rounded to fit; `plan` does not use it but rounds once, from the exact product.
 pub fn Row.signed_amount(r: Row, config: Config) -> decimal.Decimal fails { NumberTooLong, std.Overflow } {
     if config.kind is .Trades {
         return loose_decimal(r.price)?.checked_mul(signed_quantity(r, config)?)?
