@@ -1,0 +1,146 @@
+namespace holding
+
+/// Where a price in a `PriceBook` comes from. A book asked for any source answers with the first
+/// of these it has.
+@derive(Copy, Eq, Show)
+pub enum Source {
+    /// `SecurityPrices`.
+    Market,
+    /// The price paid in one of the account's trades.
+    Trade,
+    /// The price of a holding already on record: what a provider reported, or an earlier
+    /// calculation.
+    Holding,
+}
+
+/// A security that appears in none of the trades or holdings a book was loaded from.
+@derive(Eq, Show)
+pub struct UnknownSecurity {
+    pub security: str,
+}
+
+/// One security's prices on one day, in the account currency.
+priv struct DayPrices {
+    market: Option<decimal.Decimal> = .None,
+    trade: Option<decimal.Decimal> = .None,
+    holding: Option<decimal.Decimal> = .None,
+}
+
+/// Records a price unless the source already has one that day.
+priv fn DayPrices.offer(mut day: DayPrices, source: Source, price: decimal.Decimal) {
+    match source {
+        .Market => { day.market = .Some(day.market ?? price) },
+        .Trade => { day.trade = .Some(day.trade ?? price) },
+        .Holding => { day.holding = .Some(day.holding ?? price) },
+    }
+}
+
+priv fn DayPrices.pick(day: DayPrices, source: Option<Source>) -> Option<decimal.Decimal> {
+    match source {
+        .Some(.Market) => day.market,
+        .Some(.Trade) => day.trade,
+        .Some(.Holding) => day.holding,
+        .None => {
+            if day.market.is_some() { return day.market }
+            if day.trade.is_some() { return day.trade }
+            day.holding
+        },
+    }
+}
+
+/// Converts into one currency at one day's rates, asking `money.Rates` once per currency.
+priv struct Converter {
+    to: money.Code,
+    date: std.time.Date,
+    known: Vec<(money.Code, money.Rate)> = [],
+}
+
+/// `price` in the converter's currency, as the ledger stores it. A missing rate counts as 1.
+priv fn Converter.convert(mut c: Converter, price: money.Money) -> decimal.Decimal needs { money.Rates } fails { std.Overflow } {
+    if !price.needs_rate(c.to) { return stored(price.amount)? }
+    for (currency, rate) in c.known {
+        if currency == price.currency { return product(price.amount, rate.value())? }
+    }
+    let rate = money.Rates.find(price.currency, c.to, c.date) ?? money.Rate.ONE
+    c.known.push((price.currency, rate))
+    product(price.amount, rate.value())?
+}
+
+/// Every price known for an account's securities, in the account currency
+/// (`Holding::PortfolioCache` in the Ruby app).
+pub struct PriceBook {
+    priv currency: money.Code,
+    /// Each security's place in `days`, in the order the securities were met.
+    priv places: Map<str, u64>,
+    priv days: Vec<Map<i64, DayPrices>>,
+}
+
+/// Collects the prices of every security in `trades` and `held`: market prices from the
+/// account's first day to `today`, and the prices of the trades and holdings themselves.
+///
+/// Whatever its date, a price is converted at the rate for `today`; a missing rate counts as 1.
+/// Pass no `held` to leave recorded holdings out.
+pub fn PriceBook.load(account: Account, trades: [Trade], held: [Row], today: i64) -> PriceBook
+    needs { SecurityPrices, money.Rates }
+    fails { std.Overflow }
+{
+    let book = PriceBook { currency: account.currency, places: Map.new(), days: [] }
+    let converter = Converter { to: account.currency, date: std.time.civil_from_days(today) }
+    let trade_dates = [t.date for t in trades]
+    for i in chronological(trade_dates) {
+        let price = converter.convert(trades[i].price)?
+        book.record(trades[i].security, trades[i].date, .Trade, price)
+    }
+    let held_dates = [h.date for h in held]
+    for i in chronological(held_dates) {
+        let price = converter.convert(money.Money.new(held[i].price, held[i].currency))?
+        book.record(held[i].security, held[i].date, .Holding, price)
+    }
+    let first = account.first_day(trades, today)
+    if first > today { return book }
+    let place: u64 = 0
+    for security in book.places.keys_view() {
+        for quote in SecurityPrices.between(security, first, today) {
+            let price = converter.convert(quote.value)?
+            offer_on(mut book.days[place], quote.date, .Market, price)
+        }
+        place += 1
+    }
+    book
+}
+
+priv fn PriceBook.record(mut b: PriceBook, security: str, date: i64, source: Source, price: decimal.Decimal) {
+    let place = b.places.ensure_str(security, b.days.len())
+    if place == b.days.len() { b.days.push(Map.new()) }
+    offer_on(mut b.days[place], date, source, price)
+}
+
+priv fn offer_on(mut days: Map<i64, DayPrices>, date: i64, source: Source, price: decimal.Decimal) {
+    let day = days.get_cloned(date) ?? DayPrices {}
+    day.offer(source, price)
+    days.insert(date, day)
+}
+
+/// The securities in the book: by first trade, then by first holding.
+pub fn PriceBook.securities(b: PriceBook) -> [str] {
+    b.places.keys_view()
+}
+
+/// The price of `security` on exactly `date`, from `source` or, for `.None`, from the first
+/// source that has one. `.None` when there is no such price.
+pub fn PriceBook.price(b: PriceBook, security: str, date: i64, source: Option<Source>) -> Option<money.Money> fails { UnknownSecurity } {
+    let .Some(price) = price_at(b, place_of(b, security)?, date, source) else { return .None }
+    .Some(money.Money.new(price, b.currency))
+}
+
+/// Where a security is in the book.
+priv fn place_of(b: PriceBook, security: str) -> u64 fails { UnknownSecurity } {
+    let .Some(place) = b.places.index_of_str_opt(security) else { fail UnknownSecurity { security: security.clone() } }
+    place
+}
+
+/// `PriceBook.price` for the security at `place`, as a plain number.
+priv fn price_at(b: PriceBook, place: u64, date: i64, source: Option<Source>) -> Option<decimal.Decimal> {
+    let .Some(day) = b.days[place].get_view(date) else { return .None }
+    day.pick(source)
+}

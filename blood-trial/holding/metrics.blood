@@ -1,0 +1,110 @@
+namespace holding
+
+/// The share of the account's `balance` this holding makes up, as a percentage. Zero for a
+/// holding worth nothing. For an account with a zero balance the answer is 1, as in the Ruby
+/// app.
+pub fn Row.weight(r: Row, balance: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    if r.amount.is_zero() { return decimal.Decimal.ZERO }
+    r.amount.checked_mul(decimal.Decimal.ONE_HUNDRED)?.checked_div(balance) catch {
+        std.DivByZero { .. } => decimal.Decimal.ONE,
+        _ => ?,
+    }
+}
+
+/// What a share cost on average: the mean price of the account's buys of this security up to
+/// the row's date, or the row's own price when there are none.
+///
+/// It is a rough figure. Each buy counts once however many shares it was for, and sales are
+/// ignored. Each price is converted into `account_currency` at the rate for the day of the
+/// trade, 1 when there is none. The result is labelled with the row's currency, as in the Ruby
+/// app; calculated rows are always in the account currency.
+pub fn Row.avg_cost(r: Row, trades: [Trade], account_currency: money.Code) -> money.Money needs { money.Rates } fails { std.Overflow } {
+    let total = decimal.Decimal.ZERO
+    let buys: u64 = 0
+    for t in trades {
+        if t.security != r.security || t.date > r.date || !t.qty.is_positive() { continue }
+        let rate = money.Rates.find(t.price.currency, account_currency, std.time.civil_from_days(t.date)) ?? money.Rate.ONE
+        total = total.checked_add(t.price.amount.checked_mul(rate.value())?)?
+        buys += 1
+    }
+    if buys == 0 { return money.Money.new(r.price, r.currency) }
+    money.Money.new(mean(total, buys)?, r.currency)
+}
+
+/// `total / count`, to as many places as PostgreSQL's `avg` gives a `numeric`: at least 16
+/// significant digits, and never fewer places than `total` has.
+priv fn mean(total: decimal.Decimal, count: u64) -> decimal.Decimal fails { std.Overflow } {
+    let divisor = decimal.Decimal.from_u64(count)
+    let (total_group, total_lead) = leading_group(total)?
+    let (count_group, count_lead) = leading_group(divisor)?
+    // The group the quotient's first digit is expected in.
+    let group = total_group - count_group - (if total_lead <= count_lead { 1 } else { 0 })
+    let places = std.num.clamp(16 - 4 * group, total.scale().to_i64(), decimal.Decimal.MAX_SCALE.to_i64())
+    try { total.div_rounded(divisor, places.to_u8(), .HalfAwayFromZero)? } catch {
+        std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// PostgreSQL stores a `numeric` in groups of four decimal digits. The place of the first group
+/// that is not zero (0 is the group just before the decimal point) and its value.
+priv fn leading_group(x: decimal.Decimal) -> (i64, u64) fails { std.Overflow } {
+    let base = decimal.Decimal.from_u64(10_000)
+    let rest = x.abs()
+    let group: i64 = 0
+    if rest.is_zero() { return (0, 0) }
+    while rest.ge(base) {
+        rest = try { rest.div_rounded(base, 0, .TowardZero)? } catch {
+            std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
+            _ => ?,
+        }
+        group += 1
+    }
+    while rest.lt(decimal.Decimal.ONE) {
+        rest = rest.checked_mul(base)?
+        group -= 1
+    }
+    (group, rest.to_u64_trunc()?)
+}
+
+/// Which way a value moved.
+@derive(Copy, Eq, Show)
+pub enum Direction { Up, Down, Flat }
+
+/// A value now against what it was. Both are in the same currency.
+@derive(Copy, Eq, Show)
+pub struct Trend {
+    pub current: money.Money,
+    pub previous: money.Money,
+}
+
+/// What the holding is worth against what it cost at `avg_cost` a share.
+pub fn Row.trend(r: Row, avg_cost: money.Money) -> Trend fails { std.Overflow } {
+    Trend { current: money.Money.new(r.amount, r.currency), previous: avg_cost.mul(r.qty)? }
+}
+
+/// How much was gained, or lost when it is negative.
+pub fn Trend.value(t: Trend) -> money.Money fails { std.Overflow } {
+    t.current.sub(t.previous)?
+}
+
+pub fn Trend.direction(t: Trend) -> Direction {
+    match t.current.amount.cmp(t.previous.amount) {
+        .Greater => .Up,
+        .Less => .Down,
+        .Equal => .Flat,
+    }
+}
+
+/// The change as a percentage of the previous value, to one decimal place, half away from zero.
+/// `.None` when something came from nothing: the change is infinite.
+pub fn Trend.percent(t: Trend) -> Option<decimal.Decimal> fails { std.Overflow } {
+    if t.previous.is_zero() {
+        return if t.current.is_zero() { .Some(decimal.Decimal.ZERO) } else { .None }
+    }
+    let change = t.value()?.amount.checked_mul(decimal.Decimal.ONE_HUNDRED)?
+    try { .Some(change.div_rounded(t.previous.amount, 1, .HalfAwayFromZero)?) } catch {
+        std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}

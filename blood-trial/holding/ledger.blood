@@ -1,0 +1,54 @@
+namespace holding
+
+/// The part of an investment account the calculators read.
+@derive(Copy)
+pub struct Account {
+    /// Every calculated price and amount is in this currency.
+    pub currency: money.Code,
+    /// The date of the account's earliest entry of any kind (a valuation or a transaction counts
+    /// too). `.None` when it has no entries but trades: trades are always counted.
+    pub first_entry: Option<i64> = .None,
+}
+
+/// A buy (`qty` more than zero) or a sale (`qty` less than zero).
+@derive(Eq, Show)
+pub struct Trade {
+    pub security: str,
+    pub date: i64,
+    pub qty: decimal.Decimal,
+    /// What one share cost.
+    pub price: money.Money,
+}
+
+/// The first day the calculators cover: the day before the earliest entry, or yesterday when
+/// there are no entries (`Account#start_date` in the Ruby app). It is after `today` when every
+/// entry is more than a day ahead, and then there are no days to calculate.
+pub fn Account.first_day(a: Account, trades: [Trade], today: i64) -> i64 {
+    let first = a.first_entry
+    for t in trades {
+        if (first ?? t.date) >= t.date { first = .Some(t.date) }
+    }
+    (first ?? today) - 1
+}
+
+/// Positions in `dates`, earliest date first. Equal dates keep their order.
+priv fn chronological(dates: [i64]) -> Vec<u64> {
+    let order = [i for i in 0..dates.len()]
+    order.sort_by { a, b => if dates[a] != dates[b] { dates[a].cmp(dates[b]) } else { a.cmp(b) } }
+    order
+}
+
+/// A number as the ledger stores it (`decimal(19,4)` columns in the Ruby app): `balance.SCALE`
+/// places, half away from zero.
+priv fn stored(x: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    x.round_dp_with(balance.SCALE, .HalfAwayFromZero)?
+}
+
+/// `a * b` as the ledger stores it, with one rounding.
+priv fn product(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    try { a.mul_rounded(b, balance.SCALE, .HalfAwayFromZero)? } catch {
+        // `balance.Scale` admits only scales `Decimal` accepts, so this arm never runs.
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}

@@ -1,0 +1,254 @@
+namespace holding
+
+// Laws of the calculators over generated ledgers. The runner tries seeds 0..7 (more with
+// `blood test --seeds 0:200`), shrinks a failing ledger and prints a token for `--replay`.
+//
+// Tape tests run on the VM engine, which refuses a layer that holds a `Vec` or a slice, so
+// market prices and rates come from layers whose only state is a number.
+
+/// Market prices made up from the security, the date and `salt`: none on about `gaps` days in
+/// four, otherwise some four-place number in USD or EUR.
+pub layer SecurityPrices.Made(salt: u64, gaps: i64): SecurityPrices {
+    fn between(security: str, from: i64, to: i64) -> Vec<Price> {
+        let prices: Vec<Price> = []
+        for date in from..=to {
+            let mix = ((date * 7919 + security.byte(0).to_i64() * 104_729 + salt.to_i64() * 31) % 100_003 + 100_003) % 100_003
+            if mix % 4 < gaps { continue }
+            let amount = decimal.Decimal.from_i64_scale(mix * 37 + 1, 4) ?? decimal.Decimal.ONE
+            let currency = if mix % 5 == 0 { code_of("EUR") ?? money.DEFAULT_CURRENCY } else { money.DEFAULT_CURRENCY }
+            prices.push(Price { date, value: money.Money.new(amount, currency) })
+        }
+        prices
+    }
+}
+
+priv const SECURITIES: [str; 4] = ["A", "B", "C", "D"]
+
+/// One generated account.
+priv struct Case {
+    account: Account,
+    trades: Vec<Trade>,
+    today: i64,
+    salt: u64,
+    rate: money.Rate,
+}
+
+priv fn Case.forward(c: Case, gaps: i64) -> Vec<Row> fails { std.Overflow } {
+    provide { balance.Calendar.Fixed(c.today), SecurityPrices.Made(c.salt, gaps), money.Rates.Fixed(c.rate) } {
+        forward(c.account, c.trades)?
+    }
+}
+
+priv fn Case.reverse(c: Case, held: [Row], portfolio: [Position], gaps: i64) -> Vec<Row> fails { std.Overflow, UnknownSecurity } {
+    provide { balance.Calendar.Fixed(c.today), SecurityPrices.Made(c.salt, gaps), money.Rates.Fixed(c.rate) } {
+        reverse_from(c.account, c.trades, held, portfolio)?
+    }
+}
+
+/// A number with four places. Half of them are multiples of 0.5, so that products often fall
+/// halfway between two stored amounts.
+priv fn draw_number(mut t: std.Tape, low: i64, high: i64) -> decimal.Decimal {
+    let n = t.int_span(low, high)
+    let mantissa = if t.pick(2) == 0 { n * 5000 } else { n * 10_000 + t.int_span(0, 9999) }
+    decimal.Decimal.from_i64_scale(mantissa, 4) ?? decimal.Decimal.ONE
+}
+
+priv fn draw_trade(mut t: std.Tape, today: i64, eur: money.Code) -> Trade {
+    let currency = if t.pick(3) == 0 { eur } else { money.DEFAULT_CURRENCY }
+    Trade {
+        security: SECURITIES[t.pick(4)].clone(),
+        date: today + t.int_span(-8, 2),
+        qty: draw_number(mut t, -20, 40),
+        price: money.Money.new(draw_number(mut t, 0, 300), currency),
+    }
+}
+
+priv fn draw_case(mut t: std.Tape) -> Case fails { money.UnknownCurrency, money.NegativeRate } {
+    let today = t.int_span(-3000, 30_000)
+    let eur = code_of("EUR")?
+    let first_entry: Option<i64> = if t.pick(3) == 0 { .Some(today - t.int_span(0, 12)) } else { .None }
+    Case {
+        account: Account { currency: money.DEFAULT_CURRENCY, first_entry },
+        trades: t.vec<Trade>(9) { mut t => draw_trade(mut t, today, eur) },
+        today,
+        salt: t.pick(1000),
+        rate: money.Rate.new(draw_number(mut t, 0, 3))?,
+    }
+}
+
+/// What the trades up to and including `date` leave of `security`.
+priv fn quantity_on(trades: [Trade], security: str, date: i64) -> decimal.Decimal fails { std.Overflow } {
+    let total = decimal.Decimal.ZERO
+    for t in trades {
+        if t.security == security && t.date <= date { total = total.checked_add(t.qty)? }
+    }
+    total
+}
+
+/// The day's own price as the specification defines it, found without a `PriceBook`.
+priv fn has_price_on(c: Case, security: str, date: i64, gaps: i64) -> bool {
+    for t in c.trades {
+        if t.security == security && t.date == date { return true }
+    }
+    provide { SecurityPrices.Made(c.salt, gaps) } { !SecurityPrices.between(security, date, date).is_empty() }
+}
+
+test "every series runs without a gap from its first price to today" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let rows = c.forward(2)?
+    let first = c.account.first_day(c.trades, c.today)
+    for security in SECURITIES {
+        let traded = c.trades.any({ t => t.security == security })
+        let next: Option<i64> = .None
+        for date in first..=c.today {
+            if next.is_none() && traded && has_price_on(c, security, date, 2) { next = .Some(date) }
+        }
+        // `next` is the first priced day; walk the security's rows from there.
+        let expected = next
+        for r in rows {
+            if r.security != security { continue }
+            assert expected == Option.Some(r.date)
+            expected = .Some(r.date + 1)
+        }
+        assert expected == (if next.is_some() { Option.Some(c.today + 1) } else { Option<i64>.None })
+    }
+}
+
+test "on a priced day the quantity is the sum of the trades so far; on any other the row repeats" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let rows = c.forward(2)?
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if has_price_on(c, r.security, r.date, 2) {
+            assert r.qty == quantity_on(c.trades, r.security, r.date)?
+        } else {
+            assert r == Row { date: r.date, security: r.security.clone(), ..rows[i - 1] }
+        }
+    }
+}
+
+test "an amount is quantity times price, rounded once, in the account currency" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    for r in c.forward(1)? {
+        let exact = r.qty.checked_mul(r.price)?
+        assert r.amount == exact.round_dp_with(4, .HalfAwayFromZero)?
+        assert r.price.scale() <= 4 && r.currency == c.account.currency
+    }
+}
+
+test "reverse from where forward ends retraces forward" (seed: u64, mut t: std.Tape) {
+    // With a market price every day nothing is carried, and with today's rows as the provider's
+    // holdings the two directions must agree on every row. A rate of 1 keeps the holdings'
+    // prices, already converted, comparable.
+    let drawn = draw_case(mut t)?
+    let c = Case { rate: money.Rate.ONE, account: drawn.account, trades: drawn.trades.clone(), today: drawn.today, salt: drawn.salt }
+    let rows = c.forward(0)?
+    let held = [r.clone() for r in rows if r.date == c.today]
+    let portfolio = [Position { security: r.security.clone(), qty: r.qty } for r in held]
+    assert c.reverse(held, portfolio, 0)? == rows
+}
+
+test "going back, a day's quantity is today's less every trade since" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let held: Vec<Row> = []
+    let portfolio: Vec<Position> = []
+    for security in SECURITIES {
+        let qty = draw_number(mut t, 0, 50)
+        held.push(Row { security: security.clone(), date: c.today, qty, price: decimal.Decimal.TEN, amount: product(qty, decimal.Decimal.TEN)?, currency: c.account.currency })
+        portfolio.push(Position { security: security.clone(), qty })
+    }
+    let rows = c.reverse(held, portfolio, 0)?
+    for r in rows {
+        let now = portfolio[(r.security.byte(0) - 'A').to_u64()].qty
+        let since = quantity_on(c.trades, r.security, c.today)?.checked_sub(quantity_on(c.trades, r.security, r.date)?)?
+        assert r.qty == now.checked_sub(since)?
+        if r.date == c.today { assert r.price == decimal.Decimal.TEN }
+    }
+}
+
+test "the order of trades on different days does not matter" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    // A stable shuffle by day: whole days move, trades within a day keep their order.
+    let shuffled: Vec<Trade> = []
+    let days = [day for day in c.today - 8..=c.today + 2]
+    for i in 1..days.len() {
+        days.swap(days.len() - i, t.pick(days.len() - i + 1))
+    }
+    for day in days {
+        for trade in c.trades {
+            if trade.date == day { shuffled.push(trade.clone()) }
+        }
+    }
+    let other = Case { trades: shuffled, account: c.account, today: c.today, salt: c.salt, rate: c.rate }
+    assert other.forward(2)? == c.forward(2)?
+}
+
+test "splitting a trade in two at the same price changes nothing" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let split: Vec<Trade> = []
+    for trade in c.trades {
+        let part = draw_number(mut t, -5, 5)
+        split.push(Trade { security: trade.security.clone(), qty: part, ..trade })
+        split.push(Trade { security: trade.security.clone(), qty: trade.qty.checked_sub(part)?, ..trade })
+    }
+    let other = Case { trades: split, account: c.account, today: c.today, salt: c.salt, rate: c.rate }
+    assert other.forward(2)? == c.forward(2)?
+}
+
+test "with a market price every day, what was paid does not matter" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let free = [Trade { security: x.security.clone(), price: money.Money.new(decimal.Decimal.ZERO, x.price.currency), ..x } for x in c.trades]
+    let other = Case { trades: free, account: c.account, today: c.today, salt: c.salt, rate: c.rate }
+    assert other.forward(0)? == c.forward(0)?
+}
+
+test "filling the gaps twice is filling them once" (seed: u64, mut t: std.Tape) {
+    let today = t.int_span(-50, 50)
+    let rows = t.vec<Row>(12) { mut t =>
+        Row {
+            security: SECURITIES[t.pick(4)].clone(),
+            date: today + t.int_span(-9, 2),
+            qty: draw_number(mut t, -5, 5),
+            price: draw_number(mut t, 0, 5),
+            amount: decimal.Decimal.ONE,
+            currency: money.DEFAULT_CURRENCY,
+        }
+    }
+    let once = gapfill(rows, today)
+    assert gapfill(once, today) == once
+    for r in once { assert r.date <= today }
+}
+
+test "a rate of 1 is the same as no rate" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let at_par = Case { rate: money.Rate.ONE, account: c.account, trades: c.trades.clone(), today: c.today, salt: c.salt }.forward(1)?
+    let unknown = provide { balance.Calendar.Fixed(c.today), SecurityPrices.Made(c.salt, 1), money.Rates.Empty } { forward(c.account, c.trades)? }
+    assert at_par == unknown
+}
+
+test "weights of an account's holdings add up to 100 when they are all it has" (seed: u64, mut t: std.Tape) {
+    let rows = t.vec<Row>(6) { mut t =>
+        let amount = draw_number(mut t, 1, 500)
+        Row { security: "A", date: 0, qty: decimal.Decimal.ONE, price: amount, amount, currency: money.DEFAULT_CURRENCY }
+    }
+    t.assume(!rows.is_empty())
+    let balance = decimal.Decimal.ZERO
+    for r in rows { balance = balance.checked_add(r.amount)? }
+    let total = decimal.Decimal.ZERO
+    for r in rows { total = total.checked_add(r.weight(balance)?)? }
+    assert total.round_dp_with(20, .HalfAwayFromZero)? == decimal.Decimal.ONE_HUNDRED
+}
+
+test "an average cost lies between the cheapest and the dearest buy" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)?
+    let r = Row { security: "A", date: c.today, qty: decimal.Decimal.ONE, price: decimal.Decimal.TEN, amount: decimal.Decimal.TEN, currency: c.account.currency }
+    let cost = provide { money.Rates.Empty } { r.avg_cost(c.trades, c.account.currency)?.amount }
+    let low: Option<decimal.Decimal> = .None
+    let high: Option<decimal.Decimal> = .None
+    for x in c.trades {
+        if x.security != "A" || x.date > c.today || !x.qty.is_positive() { continue }
+        low = .Some((low ?? x.price.amount).min(x.price.amount))
+        high = .Some((high ?? x.price.amount).max(x.price.amount))
+    }
+    assert cost.ge(low ?? r.price) && cost.le(high ?? r.price)
+}
