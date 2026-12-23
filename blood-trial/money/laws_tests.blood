@@ -1,0 +1,199 @@
+namespace money
+
+// Laws that hold for every amount, checked on amounts drawn from the test's tape. `blood test`
+// runs each for seeds 0..7 (more with `--seeds N`, a search with `--fuzz N`), shrinks a failing
+// tape and prints a `bt1_` token that `--replay` runs again. Tape tests run on the VM engine,
+// which refuses a layer that owns heap state, so these call the pure core (`Money.new`,
+// `format_with`, `parse_amount`) with currencies from `sample_table()`; the fixture tests
+// cover the same operations through the `Currencies` service.
+
+priv const DRAWS: u64 = 64
+
+priv const POWERS_OF_TEN: [i64; 6] = [1, 9, 999, 99_999, 9_999_999, 999_999_999_999]
+
+priv const CODE_ALPHABET: [str; 8] = ["A", "D", "E", "S", "U", "Z", "0", "9"]
+
+// Up to 12 digits with up to 8 of them decimal places: sums, differences and products of
+// two of these fit a 96-bit decimal exactly, so the laws hold without a rounding caveat.
+// The digit count is drawn first so that amounts below one cent are as common as large ones.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limit = POWERS_OF_TEN[t.pick(POWERS_OF_TEN.len())]
+    let places = t.uint_span(0, 8).to_u8()
+    decimal.Decimal.from_i64_scale(t.int_span(-limit, limit), places) ?? decimal.Decimal.ZERO
+}
+
+// One time in four, `like` itself written with one more decimal place: the same value in
+// other digits. Two independent draws are equal about once in 170, which leaves ties and
+// equality across scales almost untried; this makes them a quarter of every run.
+priv fn draw_amount_tied_to(mut t: std.Tape, like: decimal.Decimal) -> decimal.Decimal {
+    if t.pick(4) != 0 { return draw_amount(mut t) }
+    like.rescale_exact(like.scale() + 1) ?? like
+}
+
+priv fn draw_code(mut t: std.Tape) -> Code {
+    parse_code(SAMPLE_CODES[t.pick(SAMPLE_CODES.len())]) ?? DEFAULT_CURRENCY
+}
+
+priv fn draw_money(mut t: std.Tape) -> Money { Money.new(draw_amount(mut t), draw_code(mut t)) }
+
+priv fn reversed(o: Ordering) -> Ordering {
+    match o {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    }
+}
+
+test "law: subtracting what was added gives the amount back" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let a = draw_money(mut t)
+        let b = draw_money(mut t)
+        assert a.add(b)?.sub(b)? == a
+        assert a.sub(b)?.add(b)? == a
+        assert a.add(b)?.amount == b.add(a)?.amount
+        assert a.sub(a)?.is_zero()
+    }
+}
+
+test "law: negating twice gives the amount back" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let m = draw_money(mut t)
+        assert m.neg().neg() == m
+        assert m.add(m.neg())?.is_zero()
+        assert m.abs() == m.neg().abs()
+        assert !m.abs().is_negative()
+    }
+}
+
+test "law: multiplying by one changes nothing" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let m = draw_money(mut t)
+        assert m.mul(decimal.Decimal.ONE)? == m
+        assert m.div(decimal.Decimal.ONE)? == m
+        assert m.mul(decimal.Decimal.ZERO)?.is_zero()
+        assert m.mul(decimal.Decimal.NEG_ONE)? == m.neg()
+    }
+}
+
+test "law: comparison is a total order within a currency" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let code = draw_code(mut t)
+        let a = Money.new(draw_amount(mut t), code)
+        let b = Money.new(draw_amount_tied_to(mut t, a.amount), code)
+        let c = Money.new(draw_amount_tied_to(mut t, b.amount), code)
+        let ab = std.Ord.cmp(a, b)
+        // Exactly one of <, ==, > holds, and swapping the sides reverses it.
+        assert ab == reversed(std.Ord.cmp(b, a))
+        assert (ab is .Equal) == (a == b)
+        assert (a < b) == (ab is .Less)
+        assert (a > b) == (ab is .Greater)
+        assert std.Ord.cmp(a, a) is .Equal
+        // Transitive.
+        if a <= b && b <= c { assert a <= c }
+        // The strict comparison and the dynamic one agree with the operators.
+        assert a.cmp_strict(b)? == ab
+        assert Operand.Amount(a).cmp(.Amount(b))? == ab
+    }
+}
+
+test "law: across currencies the amount decides and the code breaks ties" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let a = draw_money(mut t)
+        let b = Money.new(draw_amount_tied_to(mut t, a.amount), draw_code(mut t))
+        let by_amount = a.amount.cmp(b.amount)
+        let want = if by_amount is .Equal { std.text.cmp(a.currency.to_str(), b.currency.to_str()) } else { by_amount }
+        assert std.Ord.cmp(a, b) == want
+        assert (a == b) == (a.amount == b.amount && a.currency.to_str() == b.currency.to_str())
+    }
+}
+
+test "law: format shows a minus sign exactly when the rounded amount is below zero" (seed: u64, mut t: std.Tape) {
+    let table = sample_table()?
+    for _ in 0..DRAWS {
+        let m = draw_money(mut t)
+        let options = table.get(m.currency)?.format_options(DEFAULT_LOCALE)
+        let rounded = m.amount.round_dp_with(options.precision, .HalfAwayFromZero)?
+        let text = m.format_with(options)?
+        assert text.starts_with("-") == rounded.is_negative()
+        // The sign is the only difference between an amount and its negation.
+        if rounded.is_negative() { assert text == "-${m.neg().format_with(options)?}" }
+        assert !m.abs().format_with(options)?.contains("-")
+    }
+}
+
+test "law: format without grouping is the rounded decimal text" (seed: u64, mut t: std.Tape) {
+    let table = sample_table()?
+    for _ in 0..DRAWS {
+        let m = draw_money(mut t)
+        let precision = table.get(m.currency)?.default_precision
+        let plain = FormatOptions { unit: "", precision, delimiter: "", separator: ".", format: "%n" }
+        let plain_text = m.format_with(plain)?
+        assert dec(plain_text)? == m.amount.rescale(precision, .HalfAwayFromZero)?
+        // Grouping only inserts delimiters: taking them out gives the same digits.
+        let grouped_text = m.format_with(FormatOptions { delimiter: "_", ..plain })?
+        assert grouped_text.replace("_", "") == plain_text
+        assert !grouped_text.starts_with("_") && !grouped_text.starts_with("-_") && !grouped_text.contains("__")
+    }
+}
+
+// The other format laws take their expected value from the decimal package's own rounding,
+// and a drawn amount lands exactly halfway between two displayed values about once in 250.
+// Here every amount is such a half, and the expected text is built without rounding anything.
+test "law: format rounds an exact half away from zero" (seed: u64, mut t: std.Tape) {
+    let table = sample_table()?
+    for _ in 0..DRAWS {
+        let code = draw_code(mut t)
+        let precision = table.get(code)?.default_precision
+        let units = t.int_span(0, 999_999)
+        let half = decimal.Decimal.from_i64_scale(units * 10 + 5, precision + 1)?
+        let next = decimal.Decimal.from_i64_scale(units + 1, precision)?
+        let plain = FormatOptions { unit: "", precision, delimiter: "", separator: ".", format: "%n" }
+        assert Money.new(half, code).format_with(plain)? == next.to_str()
+        assert Money.new(half.neg(), code).format_with(plain)? == "-${next.to_str()}"
+    }
+}
+
+test "law: exchanging at a rate of one keeps the amount" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.Clock.Fixed } {
+        for _ in 0..DRAWS {
+            let m = draw_money(mut t)
+            let to = draw_code(mut t)
+            let moved = provide { Rates.Fixed(Rate.ONE) } { m.exchange_to(to, .None)? }
+            assert moved.amount == m.amount
+            assert moved.currency == to
+            // With no stored rate the fallback is used the same way.
+            assert provide { Rates.Empty } { m.exchange_to(to, .Some(Rate.ONE))? } == moved
+            // The same currency never consults the store, so an empty one is enough.
+            assert provide { Rates.Empty } { m.exchange_to(m.currency, .None)? } == m
+        }
+    }
+}
+
+test "law: parsing an amount's decimal text gives the amount back" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let m = draw_money(mut t)
+        let again = Money.new(parse_amount(m.amount.to_str())?, m.currency)
+        assert again == m
+        // Not just equal in value: the same digits, trailing zeros included.
+        assert again.amount.exact_eq(m.amount)
+        assert again.amount.to_str() == m.amount.to_str()
+    }
+}
+
+test "law: a code's text spells the same code in any letter case" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let text = ""
+        for _ in 0..t.uint_span(1, Code.MAX_LEN) {
+            text.push(CODE_ALPHABET[t.pick(CODE_ALPHABET.len())])
+        }
+        let .Some(code) = parse_code(text) else {
+            assert false
+            return
+        }
+        assert code.to_str() == text
+        assert parse_code(std.text.ascii_lower_str(text)) == Option.Some(code)
+        // Codes order the way their text does.
+        let other = parse_code(SAMPLE_CODES[t.pick(SAMPLE_CODES.len())]) ?? code
+        assert std.Ord.cmp(code, other) == std.text.cmp(code.to_str(), other.to_str())
+    }
+}

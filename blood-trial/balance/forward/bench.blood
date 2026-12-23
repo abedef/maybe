@@ -1,0 +1,35 @@
+namespace balance
+
+/// An investment account over `days` days: an opening anchor, then each day two transactions
+/// (one in EUR, so it is looked up and converted), a trade and a holding.
+priv fn bench_ledger(days: i64) -> (Vec<Entry>, Vec<Holding>) {
+    let entries: Vec<Entry> = [Entry { kind: .OpeningAnchor, date: 0, amount: decimal.Decimal.from_i64(10_000), currency: "USD" }]
+    let holdings: Vec<Holding> = []
+    for date in 1..=days {
+        entries.push(Entry { kind: .Transaction, date, amount: decimal.Decimal.from_i64(-25), currency: "USD" })
+        entries.push(Entry { kind: .Transaction, date, amount: decimal.Decimal.from_i64(7), currency: "EUR" })
+        entries.push(Entry { kind: .Trade, date, amount: decimal.Decimal.from_i64(10), currency: "USD" })
+        holdings.push(Holding { date, amount: decimal.Decimal.from_i64(10 * date), currency: "USD" })
+    }
+    (entries, holdings)
+}
+
+priv fn bench_forward(mut b: std.perf.Bencher, days: i64) -> u64 {
+    let account = Account { kind: .Investment, currency: "USD" }
+    let (entries, holdings) = bench_ledger(days)
+    let rows: u64 = 0
+    while b.step() {
+        rows += (forward_at(account, entries, holdings, [], 0) ?? []).len()
+    }
+    rows
+}
+
+/// One year of daily activity: 1,096 entries and 365 holdings into 366 rows.
+pub fn bench_forward_year(mut b: std.perf.Bencher) -> u64 {
+    bench_forward(mut b, 365)
+}
+
+/// Ten years. The work should grow with the ledger, not with ledger times days.
+pub fn bench_forward_decade(mut b: std.perf.Bencher) -> u64 {
+    bench_forward(mut b, 3650)
+}

@@ -1,0 +1,157 @@
+namespace money
+
+// The services: the currency table, the rate store and the clock, each swapped for an
+// in-memory or fixed layer. Nothing in this file reads a file.
+
+priv fn on(day: str) -> std.time.Date fails { std.Malformed } { std.time.parse_date(day)? }
+
+priv fn rate(text: str) -> Rate fails { std.Malformed, std.Overflow, NegativeRate } { Rate.new(dec(text)?)? }
+
+test "today is the clock's date" {
+    provide { Clock.OnToday } {
+        assert std.time.format_date(today()) == TODAY
+    }
+    provide { std.sys.Clock.Fixed } {
+        assert std.time.format_date(today()) == "1970-01-01"
+    }
+}
+
+test "a table in memory serves the currencies" {
+    let table = sample_table()?
+    provide { Currencies.Memory(move table) } {
+        assert Currencies.len() == 4
+        assert Code.of("eur")?.to_str() == "EUR"
+        assert Code.of("USD")? == DEFAULT_CURRENCY
+        assert Money.parse("12.5", .None)?.currency == DEFAULT_CURRENCY
+        assert Money.parse("1234.5", .Some("jpy"))?.format(DEFAULT_LOCALE)? == "¥1,235"
+        assert [c.code.to_str() for c in Currency.popular(2)] == ["USD", "EUR"]
+        assert [c.code.to_str() for c in Currencies.all() if c.default_precision != 2] == ["JPY", "BTC"]
+    }
+}
+
+test "text that is not a code names no currency" {
+    let table = sample_table()?
+    provide { Currencies.Memory(move table) } {
+        // Well-formed but not in this table, then four shapes no table could hold.
+        for text in ["SEK", "", "us d", "US$", "ABCDEFGHI"] {
+            assert !Code.is_known(text)
+            let asked = try { Code.of(text)?; "found" } catch { UnknownCurrency { code } => code }
+            assert asked == text
+            assert (try { Money.parse("1", .Some(text.clone()))?; false } catch { UnknownCurrency { .. } => true, _ => ? })
+        }
+    }
+}
+
+test "a table whose default currency is missing gives no default money" {
+    let table = CurrencyTable.from_json(r#"{"currencies": {}}"#)?
+    provide { Currencies.Memory(move table) } {
+        let asked = try { Money.parse("1", .None)?; "" } catch { UnknownCurrency { code } => code, _ => ? }
+        assert asked == "USD"
+    }
+}
+
+test "a table entry must agree with its key and fit a decimal" {
+    let reason = try { CurrencyTable.from_json(SAMPLE_TABLE.replace("\"iso_code\": \"EUR\"", "\"iso_code\": \"ECU\""))?; "" } catch {
+        InvalidTable { reason } => reason,
+    }
+    assert reason == "eur: iso_code `ECU` does not match its key"
+    let too_fine = try { CurrencyTable.from_json(SAMPLE_TABLE.replace("\"default_precision\": 8", "\"default_precision\": 29"))?; "" } catch {
+        InvalidTable { reason } => reason,
+    }
+    assert too_fine == "btc: default_precision 29 is above 28"
+}
+
+test "the rate store is asked for the pair and the date" {
+    let usd = DEFAULT_CURRENCY
+    let .Some(eur) = parse_code("EUR") else {
+        assert false
+        return
+    }
+    let quotes: Vec<Quote> = [
+        Quote { from: usd, to: eur, date: on("2025-01-15")?, rate: rate("0.5")? },
+        Quote { from: usd, to: eur, date: on(TODAY)?, rate: rate("1.2")? },
+    ]
+    let thousand = Money.new(dec("1000")?, usd)
+    provide { Rates.Memory(move quotes), Clock.OnToday } {
+        assert thousand.exchange_on(eur, on("2025-01-15")?, .None)? == Money.new(dec("500")?, eur)
+        // No date means today, read from the clock.
+        assert thousand.exchange_to(eur, .None)? == Money.new(dec("1200")?, eur)
+        // The stored rate wins over the fallback; the fallback covers a day with no rate.
+        assert thousand.exchange_to(eur, .Some(rate("9")?))?.amount == dec("1200")?
+        assert thousand.exchange_on(eur, on("2025-01-16")?, .Some(rate("9")?))?.amount == dec("9000")?
+        // A rate is for one direction only.
+        let back = Money.new(dec("1000")?, eur)
+        let missing = try { back.exchange_to(usd, .None)?; "" } catch {
+            ConversionError { from, to, date } => "$from>$to@${std.time.format_date(date)}",
+            _ => ?,
+        }
+        assert missing == "EUR>USD@$TODAY"
+    }
+}
+
+test "a stored rate answers only for its own pair" {
+    let table = sample_table()?
+    provide { Currencies.Memory(move table) } {
+        let usd = Code.of("usd")?
+        let eur = Code.of("eur")?
+        let jpy = Code.of("jpy")?
+        let day = on("2025-01-15")?
+        // Two quotes share a source and two share a target, so neither alone picks a rate.
+        let quotes: Vec<Quote> = [
+            Quote { from: usd, to: eur, date: day, rate: rate("0.9")? },
+            Quote { from: usd, to: jpy, date: day, rate: rate("150")? },
+            Quote { from: eur, to: jpy, date: day, rate: rate("160")? },
+        ]
+        provide { Rates.Memory(move quotes) } {
+            assert Money.new(dec("10")?, usd).exchange_on(eur, day, .None)? == Money.new(dec("9")?, eur)
+            assert Money.new(dec("10")?, usd).exchange_on(jpy, day, .None)? == Money.new(dec("1500")?, jpy)
+            assert Money.new(dec("10")?, eur).exchange_on(jpy, day, .None)? == Money.new(dec("1600")?, jpy)
+        }
+    }
+}
+
+test "an unknown currency is reported as the caller wrote it" {
+    let table = sample_table()?
+    provide { Currencies.Memory(move table) } {
+        // A well-formed code the table lacks keeps its letter case; so does text that is no code.
+        for text in ["sek", "Zzz", "us d"] {
+            let looked_up = try { Currency.find(text)?; "found" } catch { UnknownCurrency { code } => code }
+            assert looked_up == text
+            let made = try { Money.parse("1", .Some(text.clone()))?; "made" } catch { UnknownCurrency { code } => code, _ => ? }
+            assert made == text
+        }
+    }
+}
+
+test "money keys a set by value, whatever the amount's scale" {
+    let seen: Set<Money> = []
+    seen.insert(Money.new(dec("1000")?, DEFAULT_CURRENCY))
+    assert seen.contains(Money.new(dec("1000.00")?, DEFAULT_CURRENCY))
+    assert !seen.contains(Money.new(dec("1000.01")?, DEFAULT_CURRENCY))
+    assert !seen.contains(Money.new(dec("1000")?, EURO))
+    assert EURO.to_str() == "EUR"
+    assert DEFAULT_CURRENCY.to_str() == "USD"
+}
+
+test "a rate cannot be negative" {
+    assert Rate.new(decimal.Decimal.ZERO)?.value().is_zero()
+    assert rate("1")? == Rate.ONE
+    let refused = try { Rate.new(dec("-0.01")?)?; "" } catch { NegativeRate { value } => "$value", _ => ? }
+    assert refused == "-0.01"
+}
+
+// Money is sixteen bytes of decimal and one word of code: arithmetic, comparison and the
+// dynamic operators must not reach the heap. The budget traps on the first allocation.
+@budget(max_heap_allocs: 0)
+priv fn arithmetic_off_the_heap(a: Money, b: Money) -> bool fails { std.Overflow, std.DivByZero, CurrencyMismatch, TypeMismatch } {
+    let sum = a.add(b)?.sub(b)?.mul(decimal.Decimal.TWO)?.div(decimal.Decimal.TWO)?
+    let ordered = a.neg().abs() >= a && a.cmp_strict(b)? is .Less
+    let dynamic = Operand.Amount(a).add(.Scalar(decimal.Decimal.ONE))?.cmp(.Amount(b))? is .Less
+    sum == a && ordered && dynamic && !a.needs_rate(b.currency)
+}
+
+test "arithmetic and comparison allocate nothing" {
+    let a = Money.new(dec("1234.56")?, DEFAULT_CURRENCY)
+    let b = Money.new(dec("98765.4321")?, DEFAULT_CURRENCY)
+    assert arithmetic_off_the_heap(a, b)?
+}

@@ -1,8 +1,8 @@
 namespace balance
 
 /// One day's balance: what the Ruby calculator builds as an unsaved `Balance` record.
+@derive(Eq, Show)
 pub struct Row {
-    /// Day number, in the same numbering as the input dates.
     pub date: i64,
     /// The account currency. Every amount in the row is in it.
     pub currency: str,
@@ -19,13 +19,12 @@ pub struct Row {
     pub net_market_flows: decimal.Decimal,
     pub cash_adjustments: decimal.Decimal,
     pub non_cash_adjustments: decimal.Decimal,
-    /// `1` for an asset account, `-1` for a liability.
-    pub flows_factor: i64,
+    pub flows_factor: FlowsFactor,
 }
 
-/// `(inflows - outflows) * flows_factor`.
-priv fn net_flows(inflows: decimal.Decimal, outflows: decimal.Decimal, flows_factor: i64) -> decimal.Decimal fails { std.Overflow } {
-    inflows.checked_sub(outflows)?.checked_mul(decimal.Decimal.from_i64(flows_factor))?
+/// `(inflows - outflows) * factor`: what a day's flows add to a balance.
+priv fn net_flows(inflows: decimal.Decimal, outflows: decimal.Decimal, factor: FlowsFactor) -> decimal.Decimal fails { std.Overflow } {
+    inflows.checked_sub(outflows)?.checked_mul(decimal.Decimal.from_i64(factor))?
 }
 
 /// The `start_balance` generated column: `start_cash_balance + start_non_cash_balance`.
@@ -51,4 +50,12 @@ pub fn Row.end_non_cash_balance(r: Row) -> decimal.Decimal fails { std.Overflow 
 /// The `end_balance` generated column: `end_cash_balance + end_non_cash_balance`.
 pub fn Row.end_balance(r: Row) -> decimal.Decimal fails { std.Overflow } {
     r.end_cash_balance()?.checked_add(r.end_non_cash_balance()?)?
+}
+
+/// Whether each row is dated the day after the one before it.
+priv fn is_daily(rows: [Row]) -> bool {
+    for i in 1..rows.len() {
+        if rows[i].date != rows[i - 1].date + 1 { return false }
+    }
+    true
 }

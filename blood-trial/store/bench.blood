@@ -1,0 +1,30 @@
+namespace store
+
+// `blood bench store`: what one cell costs on the way in and out. Every Postgres value crosses
+// `sql.pg` as text, so each amount is formatted to a string for the wire and parsed back.
+
+/// Parses the text of one `numeric(19,4)` cell, as `@derive(sql.Row)` does for every amount it reads.
+pub fn bench_numeric_decode(mut b: std.perf.Bencher) -> u64 {
+    let cells: Vec<str> = ["-999999999999999.9999", "1234.5678", "0.0000", "-0.0001"]
+    let digits: u64 = 0
+    let i: u64 = 0
+    while b.step() {
+        // The index is hidden from the optimiser, or it parses the literals at compile time.
+        let cell = cells[(i % 4).black_box()]
+        let amount = Numeric.parse(cell) ?? Numeric { value: decimal.Decimal.ZERO }
+        digits += amount.value.scale().to_u64()
+        i += 1
+    }
+    digits
+}
+
+/// Encodes one amount as a typed text parameter, as every bound `Numeric` does.
+pub fn bench_numeric_encode(mut b: std.perf.Bencher) -> u64 {
+    let amount = Numeric { value: decimal.Decimal.MAX }
+    let bytes: u64 = 0
+    while b.step() {
+        let cell = sql.ToVal.to_val(amount) ?? sql.null()
+        if cell is .Ext { bytes: text, .. } { bytes += text.len() }
+    }
+    bytes
+}

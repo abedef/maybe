@@ -1,0 +1,177 @@
+namespace store
+
+/// A row of `balances`. The last four amounts are generated columns: Postgres computes them from
+/// the others, and they cannot be written.
+@derive(sql.Row, Eq, Show)
+pub struct Balance {
+    pub id: Uuid
+    pub account_id: Uuid
+    pub date: Date
+    pub currency: str
+    pub balance: Numeric
+    pub cash_balance: Option<Numeric>
+    pub start_cash_balance: Numeric
+    pub start_non_cash_balance: Numeric
+    pub cash_inflows: Numeric
+    pub cash_outflows: Numeric
+    pub non_cash_inflows: Numeric
+    pub non_cash_outflows: Numeric
+    pub net_market_flows: Numeric
+    pub cash_adjustments: Numeric
+    pub non_cash_adjustments: Numeric
+    pub flows_factor: i32
+    pub start_balance: Numeric
+    pub end_cash_balance: Numeric
+    pub end_non_cash_balance: Numeric
+    pub end_balance: Numeric
+    pub created_at: Timestamp
+    pub updated_at: Timestamp
+}
+
+/// What `materialize` did.
+@derive(Copy, Eq, Show)
+pub struct Materialized {
+    /// Rows inserted or updated.
+    pub upserted: i64
+    /// Rows deleted because their date fell outside the calculated range.
+    pub purged: i64
+}
+
+/// An account's balances in one currency, oldest first.
+pub fn Balance.for_account(account_id: Uuid, currency: str) -> Vec<Balance> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, account_id, date, currency, balance, cash_balance,
+               start_cash_balance, start_non_cash_balance, cash_inflows, cash_outflows,
+               non_cash_inflows, non_cash_outflows, net_market_flows, cash_adjustments,
+               non_cash_adjustments, flows_factor,
+               start_balance, end_cash_balance, end_non_cash_balance, end_balance,
+               created_at, updated_at
+        FROM balances WHERE account_id = $account_id AND currency = $currency
+        ORDER BY date
+        """.query_as<Balance>()?
+}
+
+/// The statement Rails builds for `upsert_all(..., unique_by: %i[account_id date currency])`:
+/// insert the row, or on a clash with the unique index overwrite every amount and `updated_at`,
+/// keeping `id` and `created_at`.
+priv fn upsert_one(account_id: Uuid, row: balance.Row, now: Timestamp) -> sql.Query fails { sql.Error } {
+    let date = Date.from_days(row.date)?
+    let total = Numeric { value: row.balance }
+    let cash = Numeric { value: row.cash_balance }
+    let start_cash = Numeric { value: row.start_cash_balance }
+    let start_non_cash = Numeric { value: row.start_non_cash_balance }
+    let cash_in = Numeric { value: row.cash_inflows }
+    let cash_out = Numeric { value: row.cash_outflows }
+    let non_cash_in = Numeric { value: row.non_cash_inflows }
+    let non_cash_out = Numeric { value: row.non_cash_outflows }
+    let market = Numeric { value: row.net_market_flows }
+    let cash_adjust = Numeric { value: row.cash_adjustments }
+    let non_cash_adjust = Numeric { value: row.non_cash_adjustments }
+    let flows_factor: i64 = row.flows_factor
+    sql"""
+        INSERT INTO balances (account_id, date, balance, cash_balance, currency,
+                              start_cash_balance, start_non_cash_balance, cash_inflows, cash_outflows,
+                              non_cash_inflows, non_cash_outflows, net_market_flows,
+                              cash_adjustments, non_cash_adjustments, flows_factor,
+                              created_at, updated_at)
+        VALUES ($account_id, $date, $total, $cash, ${row.currency},
+                $start_cash, $start_non_cash, $cash_in, $cash_out,
+                $non_cash_in, $non_cash_out, $market,
+                $cash_adjust, $non_cash_adjust, $flows_factor,
+                $now, $now)
+        ON CONFLICT (account_id, date, currency) DO UPDATE SET
+            balance = excluded.balance,
+            cash_balance = excluded.cash_balance,
+            start_cash_balance = excluded.start_cash_balance,
+            start_non_cash_balance = excluded.start_non_cash_balance,
+            cash_inflows = excluded.cash_inflows,
+            cash_outflows = excluded.cash_outflows,
+            non_cash_inflows = excluded.non_cash_inflows,
+            non_cash_outflows = excluded.non_cash_outflows,
+            net_market_flows = excluded.net_market_flows,
+            cash_adjustments = excluded.cash_adjustments,
+            non_cash_adjustments = excluded.non_cash_adjustments,
+            flows_factor = excluded.flows_factor,
+            updated_at = excluded.updated_at
+        """
+}
+
+/// Writes one balance per calculated row, in a single round trip. A row whose
+/// (account, date, currency) already exists is overwritten. Returns how many rows were written.
+///
+/// The batch is all or nothing even outside a transaction: if one row is refused, none is stored.
+/// Two rows for the same date and currency are both applied, the later one last, and both are
+/// counted; Rails' single-statement `upsert_all` refuses that input instead.
+pub fn Balance.upsert_all(account_id: Uuid, rows: [balance.Row], now: Timestamp) -> i64 needs { sql.Db } fails { sql.Error } {
+    // Every statement is built before the batch exists: a `sql.Batch` is linear, so nothing
+    // that can fail may sit between creating it and running it.
+    let statements: Vec<sql.Query> = Vec.with_capacity(rows.len())
+    for row in rows {
+        statements.push(upsert_one(account_id, row, now)?)
+    }
+    let batch = sql.Batch.with_capacity(statements.len())
+    let slots: Vec<sql.ExecSlot> = Vec.with_capacity(statements.len())
+    for statement in statements {
+        slots.push(batch.exec(statement))
+    }
+    let results = sql.Batch.run(move batch)?
+    let written: i64 = 0
+    for slot in slots {
+        written += results.exec(slot)?
+    }
+    written
+}
+
+/// Deletes the account's balances dated before `oldest` or after `newest`.
+pub fn Balance.purge_outside(account_id: Uuid, oldest: Date, newest: Date) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM balances WHERE account_id = $account_id AND (date < $oldest OR date > $newest)".exec()?
+}
+
+/// Copies the newest balance's Postgres-computed `end_balance` and `end_cash_balance` onto the
+/// account, or zero if it has no balance in its own currency. Like `account.update!` in Rails,
+/// it writes nothing, and leaves `updated_at` alone, when both amounts are already right.
+priv fn update_account_info(account_id: Uuid, now: Timestamp) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        UPDATE accounts SET
+            balance = COALESCE(latest.end_balance, 0),
+            cash_balance = COALESCE(latest.end_cash_balance, 0),
+            updated_at = $now
+        FROM (SELECT $account_id AS id) AS target
+        LEFT JOIN LATERAL (
+            SELECT b.end_balance, b.end_cash_balance
+            FROM balances b JOIN accounts a ON a.id = b.account_id
+            WHERE b.account_id = target.id AND b.currency = a.currency
+            ORDER BY b.date DESC LIMIT 1
+        ) AS latest ON true
+        WHERE accounts.id = target.id
+          AND (accounts.balance IS DISTINCT FROM COALESCE(latest.end_balance, 0)
+               OR accounts.cash_balance IS DISTINCT FROM COALESCE(latest.end_cash_balance, 0))
+        """.exec()?
+}
+
+/// `Balance::Materializer#materialize_balances` for the forward strategy, minus holdings: in one
+/// transaction, upsert the calculated rows, delete balances outside their date range, and copy
+/// the newest end balances onto the account. Any failure rolls all three back.
+pub fn materialize(account_id: Uuid, rows: [balance.Row], now: Timestamp) -> Materialized needs { sql.Db } fails { sql.Error } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let upserted = Balance.upsert_all(account_id, rows, now)?
+            let purged = purge_stale(account_id, rows)?
+            update_account_info(account_id, now)?
+            Materialized { upserted, purged }
+        }
+    }?
+}
+
+/// Purges around the calculated rows' date range. With no rows there is no range, and nothing
+/// is deleted. Ruby compares `date < NULL OR date > NULL` there, which matches no row either.
+priv fn purge_stale(account_id: Uuid, rows: [balance.Row]) -> i64 needs { sql.Db } fails { sql.Error } {
+    if rows.len() == 0 { return 0 }
+    let oldest = rows[0].date
+    let newest = rows[0].date
+    for row in rows {
+        oldest = std.num.min(oldest, row.date)
+        newest = std.num.max(newest, row.date)
+    }
+    Balance.purge_outside(account_id, Date.from_days(oldest)?, Date.from_days(newest)?)?
+}

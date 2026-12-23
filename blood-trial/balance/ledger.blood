@@ -1,0 +1,58 @@
+namespace balance
+
+/// A number of decimal places `decimal.Decimal` can hold.
+pub type Scale = u8 where self <= decimal.Decimal.MAX_SCALE
+
+/// The number of decimal places the ledger keeps (`decimal(19,4)` columns in the Ruby app).
+pub const SCALE: Scale = 4
+
+/// What an entry is. The first three are valuations: their amount is the account's balance.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum EntryKind { OpeningAnchor, CurrentAnchor, Reconciliation, Transaction, Trade }
+
+/// An entry type name the calculator doesn't know.
+@derive(Eq, Show)
+pub struct UnknownEntryKind {
+    pub name: str,
+}
+
+/// Reads an entry kind from `"opening_anchor"`, `"current_anchor"`, `"reconciliation"`,
+/// `"transaction"` or `"trade"`.
+pub fn EntryKind.from_name(name: str) -> EntryKind fails { UnknownEntryKind } {
+    match name {
+        "opening_anchor" => .OpeningAnchor,
+        "current_anchor" => .CurrentAnchor,
+        "reconciliation" => .Reconciliation,
+        "transaction" => .Transaction,
+        "trade" => .Trade,
+        _ => fail UnknownEntryKind { name: name.clone() },
+    }
+}
+
+pub fn EntryKind.is_valuation(k: EntryKind) -> bool {
+    k is .OpeningAnchor | .CurrentAnchor | .Reconciliation
+}
+
+/// A ledger entry. A valuation's amount is the balance on that day; a transaction's amount is
+/// positive for money leaving the account; a trade's amount is quantity times price (a buy is
+/// positive).
+@derive(Show)
+pub struct Entry {
+    pub kind: EntryKind,
+    pub date: i64,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+}
+
+/// The value of one holding at the end of a day.
+@derive(Show)
+pub struct Holding {
+    pub date: i64,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+}
+
+/// An amount as the ledger stores it: `SCALE` places, half away from zero.
+priv fn stored(amount: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    amount.round_dp_with(SCALE, .HalfAwayFromZero)?
+}

@@ -55,7 +55,7 @@ Every checkout (the main one and each worktree, including ones Claude creates) g
 
 ### Rules for the port
 - The pinned toolchain version is `blood-trial/.blood-version`; the Docker image and CI install exactly that
-- `blood lint` exits 0 even with findings; `ci.sh` fails on any finding. Do not bypass it
+- `blood lint` exits 0 even with findings; `ci.sh` fails on any finding in our packages. Do not bypass it. It lints members by name because some Blood packages (`verify`, `tls`) fail a bare `blood lint`: add new workspace members to that line in `ci.sh`
 - Fixtures in `blood-trial/fixtures/` were transcribed from Ruby tests and are the contract. Never edit an expected value to make a test pass; if one looks wrong, confirm against Rails with `bin/dx rails` and say so
 - Implementation code must never read fixture ids or contain tables of expected answers
 - Money is `decimal.Decimal`, never a float. Blood's decimal silently rounds past about 28 significant digits

@@ -1,0 +1,94 @@
+namespace store
+
+// The slice of the Rails schema (db/schema.rb) this package reads and writes: `accounts`,
+// `entries` and `balances`, with the same column types, defaults, generated columns and the
+// unique index the balance upsert relies on. Rails owns the real schema; this copy exists so the
+// tests have tables to run against.
+
+priv const ACCOUNTS: str = """
+    CREATE TABLE accounts (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        subtype character varying,
+        family_id uuid NOT NULL,
+        name character varying,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        accountable_type character varying,
+        accountable_id uuid,
+        balance numeric(19,4),
+        currency character varying,
+        classification character varying GENERATED ALWAYS AS (
+            CASE
+                WHEN ((accountable_type)::text = ANY ((ARRAY['Loan'::character varying, 'CreditCard'::character varying, 'OtherLiability'::character varying])::text[])) THEN 'liability'::text
+                ELSE 'asset'::text
+            END) STORED,
+        import_id uuid,
+        plaid_account_id uuid,
+        cash_balance numeric(19,4) DEFAULT 0.0,
+        locked_attributes jsonb DEFAULT '{}'::jsonb,
+        status character varying DEFAULT 'active'
+    )
+    """
+
+priv const ENTRIES: str = """
+    CREATE TABLE entries (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        account_id uuid NOT NULL REFERENCES accounts (id),
+        entryable_type character varying,
+        entryable_id uuid,
+        amount numeric(19,4) NOT NULL,
+        currency character varying,
+        date date,
+        name character varying NOT NULL,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        import_id uuid,
+        notes text,
+        excluded boolean DEFAULT false,
+        plaid_id character varying,
+        locked_attributes jsonb DEFAULT '{}'::jsonb
+    );
+    CREATE INDEX index_entries_on_account_id_and_date ON entries (account_id, date)
+    """
+
+priv const BALANCES: str = """
+    CREATE TABLE balances (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        account_id uuid NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+        date date NOT NULL,
+        balance numeric(19,4) NOT NULL,
+        currency character varying DEFAULT 'USD' NOT NULL,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        cash_balance numeric(19,4) DEFAULT 0.0,
+        start_cash_balance numeric(19,4) DEFAULT 0.0 NOT NULL,
+        start_non_cash_balance numeric(19,4) DEFAULT 0.0 NOT NULL,
+        cash_inflows numeric(19,4) DEFAULT 0.0 NOT NULL,
+        cash_outflows numeric(19,4) DEFAULT 0.0 NOT NULL,
+        non_cash_inflows numeric(19,4) DEFAULT 0.0 NOT NULL,
+        non_cash_outflows numeric(19,4) DEFAULT 0.0 NOT NULL,
+        net_market_flows numeric(19,4) DEFAULT 0.0 NOT NULL,
+        cash_adjustments numeric(19,4) DEFAULT 0.0 NOT NULL,
+        non_cash_adjustments numeric(19,4) DEFAULT 0.0 NOT NULL,
+        flows_factor integer DEFAULT 1 NOT NULL,
+        start_balance numeric(19,4) GENERATED ALWAYS AS ((start_cash_balance + start_non_cash_balance)) STORED,
+        end_cash_balance numeric(19,4) GENERATED ALWAYS AS (((start_cash_balance + ((cash_inflows - cash_outflows) * (flows_factor)::numeric)) + cash_adjustments)) STORED,
+        end_non_cash_balance numeric(19,4) GENERATED ALWAYS AS ((((start_non_cash_balance + ((non_cash_inflows - non_cash_outflows) * (flows_factor)::numeric)) + net_market_flows) + non_cash_adjustments)) STORED,
+        end_balance numeric(19,4) GENERATED ALWAYS AS ((((start_cash_balance + ((cash_inflows - cash_outflows) * (flows_factor)::numeric)) + cash_adjustments) + (((start_non_cash_balance + ((non_cash_inflows - non_cash_outflows) * (flows_factor)::numeric)) + net_market_flows) + non_cash_adjustments))) STORED
+    );
+    CREATE UNIQUE INDEX index_account_balances_on_account_id_date_currency_unique ON balances (account_id, date, currency);
+    CREATE INDEX index_balances_on_account_id_and_date ON balances (account_id, date DESC)
+    """
+
+/// Creates the three tables in the current schema and records them in `schema_migrations`.
+/// Returns how many migrations ran: 3 the first time, 0 after that.
+///
+/// `sql.migrate` keeps its own `schema_migrations (version, name, checksum)` table. Rails has a
+/// table of the same name with a different shape, so this must never run in a schema Rails owns.
+pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate([
+        sql.Migration { version: 1, name: "create_accounts", up: ACCOUNTS },
+        sql.Migration { version: 2, name: "create_entries", up: ENTRIES },
+        sql.Migration { version: 3, name: "create_balances", up: BALANCES },
+    ])?
+}

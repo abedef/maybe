@@ -1,0 +1,417 @@
+namespace store
+
+// Each Postgres column type the money tables use, written through a bound parameter and read
+// back through `@derive(sql.Row)`, compared exactly.
+
+/// What a `numeric(19,4)` column holds after `literal` is written to it, printed by
+/// `decimal.Decimal` with the scale Postgres returned.
+priv fn stored(literal: str) -> str needs { sql.Db } fails { sql.Error } {
+    let sent = Numeric.parse(literal)?
+    let back = insert_cell(Cell { amount: .Some(sent), ..empty_cell() })?
+    let .Some(amount) = back.amount else { fail sql.Error.Decode }
+    amount.value.to_str()
+}
+
+test "numeric(19,4) returns exactly the decimal that was written" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            // Positive, negative, zero, the smallest step, both ends of the column's range, and
+            // trailing zeros. Postgres always answers with four decimal places.
+            let cases: Vec<(str, str)> = [
+                ("1234.5678", "1234.5678"),
+                ("-1234.5678", "-1234.5678"),
+                ("0", "0.0000"),
+                ("0.0001", "0.0001"),
+                ("-0.0001", "-0.0001"),
+                ("999999999999999.9999", "999999999999999.9999"),
+                ("-999999999999999.9999", "-999999999999999.9999"),
+                ("10.5000", "10.5000"),
+                ("10.5", "10.5000"),
+                ("100", "100.0000"),
+            ]
+            for case in cases {
+                assert stored(case.0)? == case.1
+            }
+
+            // The value is the same decimal, not just the same text: equal by value, with the
+            // column's scale of 4 and every digit of the 19 intact.
+            let sent = Numeric.parse("999999999999999.9999")?
+            let back = insert_cell(Cell { amount: .Some(sent), ..empty_cell() })?
+            assert back.amount == .Some(sent)
+            let .Some(amount) = back.amount else { fail sql.Error.Decode }
+            assert amount.value.scale() == 4
+            assert amount.value.exact_eq(decimal.Decimal.from_parts(9_999_999_999_999_999_999, 0, false, 4)?)
+
+            // Trailing zeros are kept by Postgres, and `Decimal` keeps them too.
+            let padded = insert_cell(Cell { amount: .Some(Numeric.parse("10.5")?), ..empty_cell() })?
+            let .Some(ten_and_a_half) = padded.amount else { fail sql.Error.Decode }
+            assert ten_and_a_half.value.exact_eq(decimal.Decimal.parse("10.5000")?)
+            assert !ten_and_a_half.value.exact_eq(decimal.Decimal.parse("10.5")?)
+            assert ten_and_a_half.value == decimal.Decimal.parse("10.5")?
+        }
+    }
+}
+
+test "numeric(19,4) rounds a longer fraction half away from zero" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            // The Rails app sends BigDecimals with more than four places and lets the column
+            // round them. Postgres rounds a tie away from zero, for either sign.
+            let cases: Vec<(str, str)> = [
+                ("2.50004", "2.5000"),
+                ("2.50005", "2.5001"),
+                ("2.50006", "2.5001"),
+                ("-2.50005", "-2.5001"),
+                ("0.00005", "0.0001"),
+                ("-0.00005", "-0.0001"),
+                ("0.00025", "0.0003"),
+                ("0.00035", "0.0004"),
+                ("-0.00025", "-0.0003"),
+                ("1.99995", "2.0000"),
+                ("0.00004999999999", "0.0000"),
+                ("999999999999999.99994", "999999999999999.9999"),
+            ]
+            for case in cases {
+                assert stored(case.0)? == case.1
+            }
+
+            // To predict the stored value in Blood, round the same way. `round_dp` rounds half
+            // to even and would disagree with Postgres on a tie.
+            let tie = decimal.Decimal.parse("0.00025")?
+            assert tie.round_dp_with(4, .HalfAwayFromZero)?.to_str() == "0.0003"
+            assert tie.round_dp(4)?.to_str() == "0.0002"
+        }
+    }
+}
+
+test "numeric(19,4) refuses a value past its range instead of truncating it" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            // 10^15 needs a 20th digit. So does the largest value plus half a step, once rounded.
+            let too_big: Vec<str> = ["1000000000000000", "-1000000000000000", "999999999999999.99995"]
+            for literal in too_big {
+                // SQLSTATE 22003 (numeric_value_out_of_range). `sql.pg` files every 22xxx
+                // error under `Decode`, even though this one happened on a write.
+                assert (try stored(literal)).err() == .Some(sql.Error.Decode)
+                let .Some(server) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+                assert server.code == "22003"
+                assert server.message == "numeric field overflow"
+            }
+            assert count("cells")? == 0
+        }
+    }
+}
+
+test "a numeric that decimal.Decimal cannot hold fails to decode instead of rounding" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            // `NaN` is a legal value even in a numeric(19,4) column.
+            assert (try sql"SELECT 'NaN'::numeric(19,4)".scalar<Numeric>()).err() == .Some(sql.Error.Decode)
+            // An unconstrained `numeric` (exchange_rates.rate is one) can carry more than the
+            // 96 bits a `Decimal` has: here 33 significant digits.
+            assert (try sql"SELECT 12345678901234567890123456789012.5::numeric".scalar<Numeric>()).err() == .Some(sql.Error.Decode)
+            // So can a long fraction. A lenient parser would round this one to 28 places and
+            // hand back a different number; decoding refuses it.
+            assert (try sql"SELECT 0.12345678901234567890123456789012::numeric".scalar<Numeric>()).err() == .Some(sql.Error.Decode)
+            // 28 fractional digits is the most a `Decimal` keeps, and it keeps them all.
+            let fine = sql"SELECT 0.1234567890123456789012345678::numeric".scalar<Numeric>()?
+            assert fine.value.to_str() == "0.1234567890123456789012345678"
+        }
+    }
+}
+
+test "every column type returns the value that was written" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            let sent = Cell {
+                id: Uuid { value: pg.Uuid.nil() },
+                label: .Some("row-1"),
+                amount: .Some(Numeric.parse("-42.4200")?),
+                on_date: .Some(Date.from_ymd(2024, 2, 29)?),
+                ref_id: .Some(Uuid.parse("0F8FAD5B-D9CB-469F-A165-70867728950E")?),
+                note: .Some("naïve café ☕ \"quoted\" 'single'\nsecond line"),
+                flag: .Some(true),
+                doc: .Some(Jsonb.parse("{\"b\":1,\"a\":[true,null,\"x\"]}")?),
+                seen_at: .Some(Timestamp.parse("2025-01-02 03:04:05.123456")?),
+                at: .Some(Timestamptz.parse("2025-01-02T03:04:05.123456Z")?),
+            }
+            let back = insert_cell(sent)?
+
+            assert back.label == .Some("row-1")
+            assert back.amount == sent.amount
+            assert back.on_date == sent.on_date
+            assert back.ref_id == sent.ref_id
+            assert back.note == sent.note
+            assert back.flag == .Some(true)
+            assert back.seen_at == sent.seen_at
+            assert back.at == sent.at
+
+            // The same values, spelled out, so the comparison does not lean on the wrappers.
+            let .Some(on_date) = back.on_date else { fail sql.Error.Decode }
+            assert on_date.value.to_text() == "2024-02-29"
+            let .Some(ref_id) = back.ref_id else { fail sql.Error.Decode }
+            assert ref_id.value.to_text() == "0f8fad5b-d9cb-469f-a165-70867728950e"
+            let .Some(seen_at) = back.seen_at else { fail sql.Error.Decode }
+            assert seen_at.micros == 1_735_787_045_123_456
+            assert seen_at.to_text() == "2025-01-02T03:04:05.123456"
+            let .Some(at) = back.at else { fail sql.Error.Decode }
+            assert at.value.micros == 1_735_787_045_123_456
+            // jsonb is stored parsed: Postgres reorders keys and respaces the text.
+            let .Some(doc) = back.doc else { fail sql.Error.Decode }
+            assert doc.value.to_text() == "{\"a\": [true, null, \"x\"], \"b\": 1}"
+            let text = doc.value.to_text()
+            assert std.json.Cursor.new(text).field("b")?.as_u64()? == 1
+
+            // `false` is a value too, distinct from NULL.
+            let off = insert_cell(Cell { flag: .Some(false), ..empty_cell() })?
+            assert off.flag == .Some(false)
+        }
+    }
+}
+
+test "every column type returns NULL as None" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            let back = insert_cell(empty_cell())?
+            assert back.label is .None
+            assert back.amount is .None
+            assert back.on_date is .None
+            assert back.ref_id is .None
+            assert back.note is .None
+            assert back.flag is .None
+            assert back.doc is .None
+            assert back.seen_at is .None
+            assert back.at is .None
+            // They are SQL NULLs in the table, not empty strings or zeroes.
+            let nulls = sql"""
+                SELECT count(*) FROM cells
+                WHERE label IS NULL AND amount IS NULL AND on_date IS NULL AND ref_id IS NULL
+                  AND note IS NULL AND flag IS NULL AND doc IS NULL AND seen_at IS NULL AND at IS NULL
+                """.scalar<i64>()?
+            assert nulls == 1
+
+            // An empty string is not NULL, and a JSON `null` is not a SQL NULL.
+            let blank = insert_cell(Cell { note: .Some(""), doc: .Some(Jsonb.parse("null")?), ..empty_cell() })?
+            assert blank.note == .Some("")
+            assert blank.doc == .Some(Jsonb.parse("null")?)
+            assert sql"SELECT count(*) FROM cells WHERE note IS NULL".scalar<i64>()? == 1
+            assert sql"SELECT count(*) FROM cells WHERE doc IS NULL".scalar<i64>()? == 1
+
+            // A NULL read into a field that is not an `Option` is a decode failure, not a zero.
+            assert (try sql"SELECT amount FROM cells WHERE note IS NULL".scalar<Numeric>()).err() == .Some(sql.Error.Decode)
+        }
+    }
+}
+
+test "uuid comes from gen_random_uuid() or from the client" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            // Generated by the column default: two rows, two different version-4 UUIDs.
+            let first = insert_cell(empty_cell())?
+            let second = insert_cell(empty_cell())?
+            assert first.id != second.id
+            assert first.id.value != pg.Uuid.nil()
+            let text = first.id.value.to_text()
+            assert text.len() == 36
+            assert text.byte(14) == '4'
+            // The generated id finds its own row again when sent back as a parameter.
+            let id = first.id
+            let again = sql"SELECT id, label, amount, on_date, ref_id, note, flag, doc, seen_at, at FROM cells WHERE id = $id".query_one<Cell>()?
+            assert again == first
+
+            // Supplied by the client, as the primary key and as a plain column.
+            let chosen = Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?
+            let stored_id = sql"INSERT INTO cells (id, ref_id) VALUES ($chosen, $chosen) RETURNING id".scalar<Uuid>()?
+            assert stored_id == chosen
+            let by_ref = sql"SELECT ref_id FROM cells WHERE ref_id = $chosen".scalar<Uuid>()?
+            assert by_ref.value.to_text() == "123e4567-e89b-42d3-a456-426614174000"
+        }
+    }
+}
+
+test "date covers leap days and the whole four-digit range" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            let days: Vec<str> = ["2024-02-29", "1970-01-01", "1969-12-31", "0001-01-01", "9999-12-31", "2025-12-31"]
+            for text in days {
+                let back = insert_cell(Cell { on_date: .Some(Date.parse(text)?), ..empty_cell() })?
+                let .Some(on_date) = back.on_date else { fail sql.Error.Decode }
+                assert on_date.value.to_text() == text
+            }
+            assert Date.parse("1970-01-01")?.days() == 0
+            assert Date.parse("2025-01-01")?.days() == 20_089
+            assert Date.from_days(20_089)? == Date.from_ymd(2025, 1, 1)?
+            // Postgres does the same arithmetic on the value it was sent.
+            let start = Date.from_ymd(2024, 2, 28)?
+            assert sql"SELECT ($start + 2)::date".scalar<Date>()? == Date.from_ymd(2024, 3, 1)?
+            // No such day: refused before anything is sent.
+            assert (try Date.from_ymd(2025, 2, 29)).err() == .Some(sql.Error.Decode)
+            assert (try Date.from_days(2_932_897)).err() == .Some(sql.Error.Usage)
+        }
+    }
+}
+
+test "timestamp keeps microseconds and timestamptz keeps the instant in any session zone" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            let wall = Timestamp.parse("2025-06-30 23:59:59.999999")?
+            let instant = Timestamptz.parse("2025-06-30T23:59:59.999999Z")?
+            let _ = insert_cell(Cell { label: .Some("t"), seen_at: .Some(wall), at: .Some(instant), ..empty_cell() })?
+
+            // In a session five and a half hours ahead of UTC, Postgres prints the timestamptz
+            // with a +05:30 offset. It is still the same instant, and the zone-less timestamp
+            // is untouched.
+            let _ = sql"SET TIME ZONE 'Asia/Kolkata'".exec()?
+            assert sql"SELECT at::text FROM cells WHERE label = 't'".scalar<str>()? == "2025-07-01 05:29:59.999999+05:30"
+            assert sql"SELECT at FROM cells WHERE label = 't'".scalar<Timestamptz>()? == instant
+            assert sql"SELECT seen_at::text FROM cells WHERE label = 't'".scalar<str>()? == "2025-06-30 23:59:59.999999"
+            assert sql"SELECT seen_at FROM cells WHERE label = 't'".scalar<Timestamp>()? == wall
+            // A parameter with an offset names the same instant.
+            let offset = Timestamptz.parse("2025-07-01 05:29:59.999999+05:30")?
+            assert offset == instant
+            assert sql"SELECT count(*) FROM cells WHERE at = $offset".scalar<i64>()? == 1
+
+            // Whole seconds and the epoch, where Postgres prints no fraction.
+            assert sql"SELECT '1970-01-01 00:00:00'::timestamp".scalar<Timestamp>()?.micros == 0
+            assert sql"SELECT '1969-12-31 23:59:59.5'::timestamp".scalar<Timestamp>()?.micros == -500_000
+            assert Timestamp { micros: 0 }.to_text() == "1970-01-01T00:00:00"
+        }
+    }
+}
+
+test "Date.from_days accepts exactly the years 1 to 9999" {
+    // Both ends are dates, and the day on either side of them is refused.
+    assert Date.from_days(-719_162)?.value.to_text() == "0001-01-01"
+    assert Date.from_days(2_932_896)?.value.to_text() == "9999-12-31"
+    assert Date.from_days(-719_162)?.days() == -719_162
+    assert Date.from_days(2_932_896)?.days() == 2_932_896
+    assert (try Date.from_days(-719_163)).err() == .Some(sql.Error.Usage)
+    assert (try Date.from_days(2_932_897)).err() == .Some(sql.Error.Usage)
+    assert (try Date.from_days(std.i64.MAX)).err() == .Some(sql.Error.Usage)
+    assert (try Date.from_days(std.i64.MIN)).err() == .Some(sql.Error.Usage)
+}
+
+test "dates and timestamps order chronologically" {
+    assert Date.from_ymd(1969, 12, 31)? < Date.from_ymd(1970, 1, 1)?
+    assert Date.from_ymd(2025, 3, 1)? < Date.from_ymd(2025, 3, 2)?
+    assert Date.from_ymd(2025, 12, 31)? > Date.from_ymd(2025, 1, 31)?
+    assert Timestamp.parse("1969-12-31 23:59:59.999999")? < Timestamp.parse("1970-01-01 00:00:00")?
+    assert Timestamp.parse("2025-03-01 12:00:00.000001")? > Timestamp.parse("2025-03-01 12:00:00")?
+    // An offset moves the instant: 12:00 at +05:30 is earlier than 07:00 UTC.
+    assert Timestamptz.parse("2025-03-01T12:00:00+05:30")? < Timestamptz.parse("2025-03-01T07:00:00Z")?
+}
+
+test "a date survives its day number and its text for any day in the years 1 to 9999" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..500 {
+        let days = rng.range_i64(-719_162, 2_932_897)
+        let date = Date.from_days(days)?
+        assert date.days() == days
+        assert Date.parse(date.value.to_text())? == date
+    }
+}
+
+test "timestamp text round-trips across the years 1 to 9999" (seed: u64) {
+    // `Timestamp` borrows the `pg.Timestamptz` codec by adding and removing a trailing `Z`.
+    // Random instants over the whole range, so the fraction has every length from none to six
+    // digits. Seeded rather than drawn from a `std.Tape`: a tape test runs only on the VM,
+    // which refuses `pg.Timestamptz.to_text` as a host effect.
+    let first: i64 = -62_135_596_800_000_000
+    let last: i64 = 253_402_300_799_999_999
+    let rng = std.rand.seeded(seed)
+    for _ in 0..500 {
+        let stamp = Timestamp { micros: rng.range_i64(first, last + 1) }
+        let text = stamp.to_text()
+        assert !text.ends_with("Z")
+        assert Timestamp.parse(text)? == stamp
+        // Whole seconds print no fraction at all.
+        let whole = Timestamp { micros: std.i64.div_floor(stamp.micros, 1_000_000) * 1_000_000 }
+        assert whole.to_text().len() == 19
+        assert Timestamp.parse(whole.to_text())? == whole
+    }
+    assert Timestamp { micros: first }.to_text() == "0001-01-01T00:00:00"
+    assert Timestamp { micros: last }.to_text() == "9999-12-31T23:59:59.999999"
+    assert Timestamp.parse("9999-12-31 23:59:59.999999")?.micros == last
+    assert Timestamp { micros: -500_000 }.to_text() == "1969-12-31T23:59:59.5"
+    assert Timestamp { micros: 1_500_000 }.to_text() == "1970-01-01T00:00:01.5"
+    // An instant outside those years could be stored but never read back, so it is refused
+    // when it is bound as a parameter.
+    let too_late = Timestamp { micros: last + 1 }
+    assert (try sql"SELECT $too_late".build(.Postgres)).err() == .Some(sql.Error.Usage)
+    let too_early = Timestamp { micros: first - 1 }
+    assert (try sql"SELECT $too_early".build(.Postgres)).err() == .Some(sql.Error.Usage)
+    let instant_too_late = Timestamptz { value: pg.Timestamptz.from_micros(last + 1) }
+    assert (try sql"SELECT $instant_too_late".build(.Postgres)).err() == .Some(sql.Error.Usage)
+    let instant_too_early = Timestamptz { value: pg.Timestamptz.from_micros(first - 1) }
+    assert (try sql"SELECT $instant_too_early".build(.Postgres)).err() == .Some(sql.Error.Usage)
+    let edge = Timestamp { micros: last }
+    assert sql"SELECT $edge".build(.Postgres)?.1[0] == sql.ext(.Postgres, 1114, false, b"9999-12-31T23:59:59.999999")
+    let instant_edge = Timestamptz { value: pg.Timestamptz.from_micros(first) }
+    assert sql"SELECT $instant_edge".build(.Postgres)?.1[0] == sql.ext(.Postgres, 1184, false, b"0001-01-01T00:00:00Z")
+    // Text that already carries a zone is not a `timestamp`.
+    assert (try Timestamp.parse("2025-01-02 03:04:05+05")).err() == .Some(sql.Error.Decode)
+    assert (try Timestamp.parse("2025-01-02 03:04:05Z")).err() == .Some(sql.Error.Decode)
+}
+
+test "each column type is sent as text tagged with its own Postgres type" {
+    // No database: this is the wire form of every wrapper, by type OID.
+    let amount = Numeric.parse("-12.3400")?
+    let on = Date.from_ymd(2025, 1, 2)?
+    let id = Uuid.parse("123E4567-E89B-42D3-A456-426614174000")?
+    let doc = Jsonb.parse("{\"a\":1}")?
+    let seen = Timestamp.parse("2025-01-02 03:04:05.5")?
+    let at = Timestamptz.parse("2025-01-02 03:04:05.5+00")?
+    let built = sql"SELECT $amount, $on, $id, $doc, $seen, $at".build(.Postgres)?
+    assert built.0 == "SELECT $$1, $$2, $$3, $$4, $$5, $$6"
+    assert built.1.len() == 6
+    assert built.1[0] == sql.ext(.Postgres, 1700, false, b"-12.3400")
+    assert built.1[1] == sql.ext(.Postgres, 1082, false, b"2025-01-02")
+    assert built.1[2] == sql.ext(.Postgres, 2950, false, b"123e4567-e89b-42d3-a456-426614174000")
+    assert built.1[3] == sql.ext(.Postgres, 3802, false, b"{\"a\":1}")
+    assert built.1[4] == sql.ext(.Postgres, 1114, false, b"2025-01-02T03:04:05.5")
+    assert built.1[5] == sql.ext(.Postgres, 1184, false, b"2025-01-02T03:04:05.5Z")
+    // An absent value is a plain NULL whatever the type.
+    let nothing: Option<Numeric> = .None
+    let empty = sql"SELECT $nothing".build(.Postgres)?
+    assert empty.1[0] == sql.null()
+}
+
+test "Postgres receives each parameter as its column's type" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let amount = Numeric.parse("-12.3400")?
+            let on = Date.from_ymd(2025, 1, 2)?
+            let id = Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?
+            let doc = Jsonb.parse("{\"b\":1,\"a\":2}")?
+            let seen = Timestamp.parse("2025-01-02 03:04:05.5")?
+            let at = Timestamptz.parse("2025-01-02 03:04:05.5+00")?
+            assert sql"SELECT pg_typeof($amount)::text".scalar<str>()? == "numeric"
+            assert sql"SELECT pg_typeof($on)::text".scalar<str>()? == "date"
+            assert sql"SELECT pg_typeof($id)::text".scalar<str>()? == "uuid"
+            assert sql"SELECT pg_typeof($doc)::text".scalar<str>()? == "jsonb"
+            assert sql"SELECT pg_typeof($seen)::text".scalar<str>()? == "timestamp without time zone"
+            assert sql"SELECT pg_typeof($at)::text".scalar<str>()? == "timestamp with time zone"
+
+            // So each compares with its own column without a cast. `json`, for one, has no `=`.
+            create_cells()?
+            let _ = insert_cell(Cell { amount: .Some(amount), on_date: .Some(on), ref_id: .Some(id), doc: .Some(doc.clone()), seen_at: .Some(seen), at: .Some(at), ..empty_cell() })?
+            let same_keys_reordered = Jsonb.parse("{\"a\":2,\"b\":1}")?
+            assert sql"SELECT count(*) FROM cells WHERE amount = $amount AND on_date = $on AND ref_id = $id AND doc = $same_keys_reordered AND seen_at = $seen AND at = $at".scalar<i64>()? == 1
+
+            // A zone-less timestamp stays the same wall-clock reading when the session is not UTC,
+            // as a parameter and as a result.
+            let _ = sql"SET TIME ZONE 'America/New_York'".exec()?
+            assert sql"SELECT ($seen)::text".scalar<str>()? == "2025-01-02 03:04:05.5"
+            assert sql"SELECT $seen".scalar<Timestamp>()? == seen
+            assert sql"SELECT count(*) FROM cells WHERE seen_at = $seen AND at = $at".scalar<i64>()? == 1
+        }
+    }
+}

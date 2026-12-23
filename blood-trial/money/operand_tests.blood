@@ -1,0 +1,61 @@
+namespace money
+
+// `Operand` pairings no fixture reaches: a plain number on both sides, and which rule each
+// refused pairing reports in `TypeMismatch.kind`. No table is needed; amounts are in
+// `DEFAULT_CURRENCY`.
+
+priv fn dollars(text: str) -> Operand fails { std.Malformed, std.Overflow } {
+    .Amount(Money.new(dec(text)?, DEFAULT_CURRENCY))
+}
+
+priv fn plain(text: str) -> Operand fails { std.Malformed, std.Overflow } { .Scalar(dec(text)?) }
+
+// The number an operation produced, or `.None` when it produced Money.
+priv fn plain_result(o: Operand) -> Option<decimal.Decimal> {
+    match o {
+        .Amount(_) => .None,
+        .Scalar(n) => .Some(n),
+    }
+}
+
+test "two plain numbers do plain decimal arithmetic" {
+    let big = plain("7.5")?
+    let small = plain("2")?
+    assert plain_result(big.add(small)?) == Option.Some(dec("9.5")?)
+    assert plain_result(big.sub(small)?) == Option.Some(dec("5.5")?)
+    assert plain_result(small.sub(big)?) == Option.Some(dec("-5.5")?)
+    assert plain_result(big.mul(small)?) == Option.Some(dec("15")?)
+    assert plain_result(big.div(small)?) == Option.Some(dec("3.75")?)
+    assert plain_result(small.div(big)?) == Option.Some(dec("0.2666666666666666666666666667")?)
+    // An exact tie at the last place a Decimal holds rounds away from zero, as `Money.div` does.
+    let tie = plain("0.0000000000000000000000000005")?.div(small)?
+    assert plain_result(tie) == Option.Some(dec("0.0000000000000000000000000003")?)
+}
+
+test "two plain numbers compare as numbers" {
+    let big = plain("7.5")?
+    let small = plain("2")?
+    assert big.equals(plain("7.50")?)?
+    assert !big.equals(small)?
+    assert big.cmp(small)? is .Greater
+    assert small.cmp(big)? is .Less
+    assert small.cmp(plain("2.0")?)? is .Equal
+}
+
+test "each refused pairing says which rule it broke" {
+    let five = dollars("5")?
+    let two = plain("2")?
+    let times = try { five.mul(five)?; false } catch { TypeMismatch { kind } => kind is .MoneyTimesMoney, _ => ? }
+    assert times
+    let over = try { two.div(five)?; false } catch { TypeMismatch { kind } => kind is .NumberOverMoney, _ => ? }
+    assert over
+    let before = try { two.cmp(five)?; false } catch { TypeMismatch { kind } => kind is .NumberBeforeMoney }
+    assert before
+    let ordered = try { five.cmp(two)?; false } catch { TypeMismatch { kind } => kind is .NonZeroNumber }
+    assert ordered
+    // Equality refuses a non-zero number on either side, for the same reason.
+    let left = try { five.equals(two)?; false } catch { TypeMismatch { kind } => kind is .NonZeroNumber }
+    assert left
+    let right = try { two.equals(five)?; false } catch { TypeMismatch { kind } => kind is .NonZeroNumber }
+    assert right
+}

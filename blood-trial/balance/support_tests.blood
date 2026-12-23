@@ -1,0 +1,23 @@
+namespace balance
+
+// Builders the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } {
+    decimal.Decimal.parse(s)?
+}
+
+priv fn usd(kind: AccountKind) -> Account {
+    Account { kind, currency: "USD" }
+}
+
+priv fn entry(kind: EntryKind, date: i64, amount: str, currency: str) -> Entry fails { Malformed, std.Overflow } {
+    Entry { kind, date, amount: dec(amount)?, currency: currency.clone() }
+}
+
+priv fn holding(date: i64, amount: str, currency: str) -> Holding fails { Malformed, std.Overflow } {
+    Holding { date, amount: dec(amount)?, currency: currency.clone() }
+}
+
+priv fn quote(from: str, to: str, date: i64, rate: str) -> Quote fails { Malformed, std.Overflow, NonPositiveRate } {
+    Quote { from: from.clone(), to: to.clone(), date, rate: Rate.new(dec(rate)?)? }
+}

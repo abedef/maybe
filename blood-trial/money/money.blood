@@ -1,108 +1,124 @@
 namespace money
 
 /// How `Money.div` and `Money.ratio` round a quotient that does not fit a 96-bit decimal.
-pub const DIVISION_ROUNDING: decimal.Rounding = decimal.Rounding.HalfAwayFromZero
+pub const DIVISION_ROUNDING: decimal.Rounding = .HalfAwayFromZero
 
 /// Amount text that is not a decimal number.
 @derive(std.Eq, std.Show)
 pub struct InvalidAmount { pub text: str }
 
 /// Two currencies met where the operation wanted one. Raised only by the `*_strict` operations.
-@derive(std.Eq, std.Show)
-pub struct CurrencyMismatch { pub left: str, pub right: str }
+@derive(Copy, std.Eq, std.Show)
+pub struct CurrencyMismatch { pub left: Code, pub right: Code }
 
-/// No rate, stored or fallback, to convert `from` into `to` on `date`.
-@derive(std.Eq, std.Show)
-pub struct ConversionError { pub from: str, pub to: str, pub date: str }
-
-/// An exact decimal amount in one currency. Nothing here rounds except division (see `div`)
-/// and `format`. Equal when amount and currency are both equal; ordered by amount, and by ISO
-/// code only when the amounts tie.
+/// An exact decimal amount in one currency: sixteen bytes of number and one word of code, so
+/// it copies freely and its arithmetic touches no heap. Nothing here rounds except division
+/// (see `div`) and `format`. Equal when amount and currency are both equal; ordered by
+/// amount, and by code only when the amounts tie.
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
 pub struct Money {
     pub amount: decimal.Decimal,
-    pub currency: Currency,
-}
-
-impl std.Eq for Money {
-    fn eq(a: Self, b: Self) -> bool { a.amount == b.amount && a.currency == b.currency }
-}
-
-impl std.Ord for Money {
-    fn cmp(a: Self, b: Self) -> Ordering {
-        let by_amount = a.amount.cmp(b.amount)
-        if by_amount is .Equal { std.Ord.cmp(a.currency, b.currency) } else { by_amount }
-    }
-    fn unordered(_v: Self) -> bool { false }
+    pub currency: Code,
 }
 
 /// `amount` in `currency`.
-pub fn Money.new(amount: decimal.Decimal, move currency: Currency) -> Money {
-    Money { amount, currency }
-}
+pub fn Money.new(amount: decimal.Decimal, currency: Code) -> Money { Money { amount, currency } }
 
 /// `amount` in the currency named `code` (any letter case), or in `DEFAULT_CURRENCY` for `.None`.
-pub fn Money.of(table: CurrencyTable, amount: decimal.Decimal, code: Option<str>) -> Money fails { UnknownCurrency } {
-    let currency = if code is .Some(named) { table.find(named)? } else { table.default_currency()? }
-    Money { amount, currency }
+pub fn Money.of(amount: decimal.Decimal, code: Option<str>) -> Money needs { Currencies } fails { UnknownCurrency } {
+    if code is .Some(named) { return Money { amount, currency: Code.of(named)? } }
+    // `DEFAULT_CURRENCY` is a constant, not something the table handed out, so ask.
+    if !Currencies.contains(DEFAULT_CURRENCY) { fail UnknownCurrency { code: DEFAULT_CURRENCY.to_str() } }
+    Money { amount, currency: DEFAULT_CURRENCY }
 }
 
 /// Like `of`, reading the amount from decimal text so `"1000.899"` is exactly 1000.899.
-pub fn Money.parse(table: CurrencyTable, text: str, code: Option<str>) -> Money fails { InvalidAmount, UnknownCurrency } {
-    let amount = try { decimal.Decimal.parse_exact(text)? } catch {
-        std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } => fail InvalidAmount { text: text.clone() },
-    }
-    Money.of(table, amount, code)?
+pub fn Money.parse(text: str, code: Option<str>) -> Money needs { Currencies } fails { InvalidAmount, UnknownCurrency } {
+    Money.of(parse_amount(text)?, code)?
 }
 
 /// A record's money field: `.None` when the value or the record's currency is not set.
-pub fn Money.from_optional(table: CurrencyTable, amount: Option<decimal.Decimal>, code: Option<str>) -> Option<Money> fails { UnknownCurrency } {
+pub fn Money.from_optional(amount: Option<decimal.Decimal>, code: Option<str>) -> Option<Money>
+    needs { Currencies }
+    fails { UnknownCurrency }
+{
     let .Some(value) = amount else { return .None }
     let .Some(named) = code else { return .None }
-    .Some(Money { amount: value, currency: table.find(named)? })
+    .Some(Money { amount: value, currency: Code.of(named)? })
+}
+
+/// The exact decimal `text` spells.
+priv fn parse_amount(text: str) -> decimal.Decimal fails { InvalidAmount } {
+    decimal.Decimal.parse_exact(text) catch {
+        std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } => fail InvalidAmount { text: text.clone() },
+    }
 }
 
 pub fn Money.is_zero(m: Money) -> bool { m.amount.is_zero() }
-pub fn Money.is_negative(m: Money) -> bool { m.amount.is_negative() && !m.amount.is_zero() }
-pub fn Money.is_positive(m: Money) -> bool { m.amount.is_positive() && !m.amount.is_zero() }
+pub fn Money.is_negative(m: Money) -> bool { m.amount.signum() < 0 }
+pub fn Money.is_positive(m: Money) -> bool { m.amount.signum() > 0 }
 
 /// The same amount with the opposite sign.
-pub fn Money.neg(m: Money) -> Money { Money { amount: m.amount.neg(), currency: m.currency.clone() } }
+pub fn Money.neg(m: Money) -> Money
+    ensures { r => r.is_negative() == m.is_positive() && r.currency == m.currency }
+{
+    Money { amount: m.amount.neg(), ..m }
+}
 
 /// The amount without its sign.
-pub fn Money.abs(m: Money) -> Money { Money { amount: m.amount.abs(), currency: m.currency.clone() } }
+pub fn Money.abs(m: Money) -> Money
+    ensures { r => !r.is_negative() && r.currency == m.currency }
+{
+    Money { amount: m.amount.abs(), ..m }
+}
 
 /// Sum in `a`'s currency. As in the Ruby original the currencies are NOT checked or converted:
 /// USD 1000 + EUR 500 is USD 1500. Use `add_strict` to refuse mixed currencies.
-pub fn Money.add(a: Money, b: Money) -> Money fails { std.Overflow } { a.add_scalar(b.amount)? }
+pub fn Money.add(a: Money, b: Money) -> Money fails { std.Overflow }
+    ensures { r => r.currency == a.currency }
+{
+    a.add_scalar(b.amount)?
+}
 
 /// Difference in `a`'s currency, with no currency check (see `add`).
-pub fn Money.sub(a: Money, b: Money) -> Money fails { std.Overflow } { a.sub_scalar(b.amount)? }
+pub fn Money.sub(a: Money, b: Money) -> Money fails { std.Overflow }
+    ensures { r => r.currency == a.currency }
+{
+    a.sub_scalar(b.amount)?
+}
 
 /// `a` plus a plain number.
 pub fn Money.add_scalar(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
-    Money { amount: a.amount.checked_add(n)?, currency: a.currency.clone() }
+    Money { amount: a.amount.checked_add(n)?, ..a }
 }
 
 /// `a` minus a plain number.
 pub fn Money.sub_scalar(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
-    Money { amount: a.amount.checked_sub(n)?, currency: a.currency.clone() }
+    Money { amount: a.amount.checked_sub(n)?, ..a }
 }
 
 /// `a` times a plain number, exact while the product fits 28 decimal places.
 pub fn Money.mul(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
-    Money { amount: a.amount.checked_mul(n)?, currency: a.currency.clone() }
+    Money { amount: a.amount.checked_mul(n)?, ..a }
 }
 
 /// `a` divided by a plain number. An exact quotient is returned as is; any other is rounded
 /// with `DIVISION_ROUNDING` to as many decimal places as a 96-bit decimal holds (at most 28
 /// places and about 28 significant digits: 1000 / 3 is 333.33333333333333333333333333).
 pub fn Money.div(a: Money, n: decimal.Decimal) -> Money fails { std.DivByZero, std.Overflow } {
-    Money { amount: a.amount.div_with(n, DIVISION_ROUNDING)?, currency: a.currency.clone() }
+    Money { amount: a.amount.div_with(n, DIVISION_ROUNDING)?, ..a }
 }
 
-/// `a` divided by a plain number, rounded to exactly `scale` decimal places.
-pub fn Money.div_rounded(a: Money, n: decimal.Decimal, scale: u8, rounding: decimal.Rounding) -> Money fails { decimal.InvalidScale, std.DivByZero, std.Overflow } {
-    Money { amount: a.amount.div_rounded(n, scale, rounding)?, currency: a.currency.clone() }
+/// `a` divided by a plain number, rounded to exactly `places` decimal places.
+pub fn Money.div_rounded(a: Money, n: decimal.Decimal, places: Precision, rounding: decimal.Rounding) -> Money
+    fails { std.DivByZero, std.Overflow }
+{
+    // A `Precision` is a valid scale, so `InvalidScale` cannot be raised.
+    let amount = a.amount.div_rounded(n, places, rounding) catch {
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+    Money { amount, ..a }
 }
 
 /// How many times `b` goes into `a`, as a plain number rounded like `div`. No currency check.
@@ -135,35 +151,6 @@ pub fn Money.cmp_strict(a: Money, b: Money) -> Ordering fails { CurrencyMismatch
 }
 
 /// Fails unless `a` and `b` are in the same currency.
-pub fn Money.require_same_currency(a: Money, b: Money) -> () fails { CurrencyMismatch } {
-    if a.currency != b.currency {
-        fail CurrencyMismatch { left: a.currency.iso_code.clone(), right: b.currency.iso_code.clone() }
-    }
-}
-
-/// Whether converting `m` into `to` needs a rate at all: false when the ISO codes match, so
-/// the caller can skip the rate lookup.
-pub fn Money.needs_rate(m: Money, to: Currency) -> bool { m.currency != to }
-
-/// `m` converted into `to`. The caller looks the rate up: `store_rate` is what the rate store
-/// holds for (`m`'s currency, `to`, `date`), `fallback_rate` the caller's own default. Same ISO
-/// code returns `m` unchanged. Otherwise the stored rate wins, then the fallback; a rate of 0
-/// is a rate. The product is not rounded to the target currency's precision.
-/// `date` is only reported back in `ConversionError`.
-pub fn Money.exchange_to(
-    m: Money,
-    to: Currency,
-    date: str,
-    store_rate: Option<decimal.Decimal>,
-    fallback_rate: Option<decimal.Decimal>,
-) -> Money fails { ConversionError, std.Overflow } {
-    if !m.needs_rate(to) { return m.clone() }
-    let rate = if store_rate is .Some(stored) {
-        stored
-    } else if fallback_rate is .Some(fallback) {
-        fallback
-    } else {
-        fail ConversionError { from: m.currency.iso_code.clone(), to: to.iso_code.clone(), date: date.clone() }
-    }
-    Money { amount: m.amount.checked_mul(rate)?, currency: to.clone() }
+pub fn Money.require_same_currency(a: Money, b: Money) fails { CurrencyMismatch } {
+    if a.currency != b.currency { fail CurrencyMismatch { left: a.currency, right: b.currency } }
 }

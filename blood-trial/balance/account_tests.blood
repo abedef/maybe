@@ -1,0 +1,78 @@
+namespace balance
+
+test "account types: names, classification and balance type" {
+    assert AccountKind.from_name("Crypto")? == AccountKind.Crypto
+    assert AccountKind.from_name("Loan")?.classification() == Classification.Liability
+    assert AccountKind.from_name("OtherLiability")?.composition() == Composition.NonCash
+    assert AccountKind.from_name("Vehicle")?.classification().flows_factor() == 1
+}
+
+test "an unknown account type or entry type is an error, whatever it might have defaulted to" {
+    // The try body is false, so only the failure itself makes these true.
+    let unknown_account = try {
+        let _ = AccountKind.from_name("Savings")?
+        false
+    } catch {
+        UnknownAccountKind { name } => name == "Savings",
+    }
+    assert unknown_account
+    // Names are the exact Ruby `accountable_type` strings.
+    let lower_case_account = try {
+        let _ = AccountKind.from_name("loan")?
+        false
+    } catch {
+        UnknownAccountKind { .. } => true,
+    }
+    assert lower_case_account
+    let unknown_entry = try {
+        let _ = EntryKind.from_name("transfer")?
+        false
+    } catch {
+        UnknownEntryKind { name } => name == "transfer",
+    }
+    assert unknown_entry
+    let empty_entry = try {
+        let _ = EntryKind.from_name("")?
+        false
+    } catch {
+        UnknownEntryKind { .. } => true,
+    }
+    assert empty_entry
+}
+
+test "every account and entry type name is read, with the Ruby classification and balance type" {
+    assert AccountKind.from_name("Depository")? == AccountKind.Depository
+    assert AccountKind.from_name("CreditCard")? == AccountKind.CreditCard
+    assert AccountKind.from_name("Property")? == AccountKind.Property
+    assert AccountKind.from_name("Vehicle")? == AccountKind.Vehicle
+    assert AccountKind.from_name("OtherAsset")? == AccountKind.OtherAsset
+    assert AccountKind.from_name("Loan")? == AccountKind.Loan
+    assert AccountKind.from_name("OtherLiability")? == AccountKind.OtherLiability
+    assert AccountKind.from_name("Investment")? == AccountKind.Investment
+    assert AccountKind.from_name("Crypto")? == AccountKind.Crypto
+    assert AccountKind.Crypto.classification() == Classification.Asset
+    assert AccountKind.Crypto.composition() == Composition.Investment
+    assert AccountKind.Investment.composition() == Composition.Investment
+    assert AccountKind.CreditCard.classification() == Classification.Liability
+    assert AccountKind.CreditCard.composition() == Composition.Cash
+    assert AccountKind.Loan.composition() == Composition.NonCash
+    assert usd(.OtherLiability).flows_factor() == -1
+    assert usd(.Crypto).flows_factor() == 1
+
+    assert EntryKind.from_name("opening_anchor")? == EntryKind.OpeningAnchor
+    assert EntryKind.from_name("current_anchor")? == EntryKind.CurrentAnchor
+    assert EntryKind.from_name("reconciliation")? == EntryKind.Reconciliation
+    assert EntryKind.from_name("transaction")? == EntryKind.Transaction
+    assert EntryKind.from_name("trade")? == EntryKind.Trade
+    assert EntryKind.CurrentAnchor.is_valuation()
+    assert !EntryKind.Transaction.is_valuation()
+    assert !EntryKind.Trade.is_valuation()
+}
+
+test "a flows factor is 1 or -1 and nothing else" {
+    assert FlowsFactor.check(1) is .Some(_)
+    assert FlowsFactor.check(-1) is .Some(_)
+    assert FlowsFactor.check(0) is .None
+    assert FlowsFactor.check(2) is .None
+    assert FlowsFactor.check(-2) is .None
+}

@@ -1,0 +1,615 @@
+namespace store
+
+// The realistic slice: accounts, entries and balances shaped like the Rails tables, the balance
+// upsert the Ruby materializer does, and the generated columns read back as decimals.
+
+priv const FAMILY: str = "8f14e45f-ceea-467f-a9d1-0a1b2c3d4e5f"
+
+priv fn dec(s: str) -> decimal.Decimal fails { sql.Error } {
+    Numeric.parse(s)?.value
+}
+
+priv fn num(s: str) -> Numeric fails { sql.Error } {
+    Numeric.parse(s)?
+}
+
+priv fn at(text: str) -> Timestamp fails { sql.Error } {
+    Timestamp.parse(text)?
+}
+
+priv fn day(year: i32, month: u8, day: u8) -> i64 fails { sql.Error } {
+    Date.from_ymd(year, month, day)?.days()
+}
+
+priv fn open_account(name: str, accountable_type: str, now: Timestamp) -> Account needs { sql.Db } fails { sql.Error } {
+    Account.insert(NewAccount { family_id: Uuid.parse(FAMILY)?, name: name.clone(), accountable_type: accountable_type.clone(), currency: "USD" }, now)?
+}
+
+/// A balance row with every flow set, so each term of the generated columns is exercised.
+priv fn busy_row(date: i64, flows_factor: i64) -> balance.Row fails { sql.Error } {
+    balance.Row {
+        date,
+        currency: "USD",
+        balance: dec("1234.5678")?,
+        cash_balance: dec("234.5678")?,
+        start_cash_balance: dec("100.0001")?,
+        start_non_cash_balance: dec("1000.0002")?,
+        cash_inflows: dec("30.0030")?,
+        cash_outflows: dec("10.0010")?,
+        non_cash_inflows: dec("7.0700")?,
+        non_cash_outflows: dec("2.0200")?,
+        net_market_flows: dec("-3.3333")?,
+        cash_adjustments: dec("5.5000")?,
+        non_cash_adjustments: dec("-0.0001")?,
+        flows_factor: balance.FlowsFactor(flows_factor),
+    }
+}
+
+/// Every stored column of `stored` equals the calculated `row`, and every generated column
+/// equals what the Blood port computes for the same row. Amounts are compared by value: the
+/// calculator may hand over `1000` at scale 0, and Postgres always answers at scale 4.
+priv fn check_matches(stored: Balance, row: balance.Row) needs { std.test.Asserts } fails { std.Overflow } {
+    assert stored.date.days() == row.date
+    assert stored.currency == row.currency
+    assert stored.balance.value == row.balance
+    assert stored.cash_balance == .Some(Numeric { value: row.cash_balance })
+    assert stored.start_cash_balance.value == row.start_cash_balance
+    assert stored.start_non_cash_balance.value == row.start_non_cash_balance
+    assert stored.cash_inflows.value == row.cash_inflows
+    assert stored.cash_outflows.value == row.cash_outflows
+    assert stored.non_cash_inflows.value == row.non_cash_inflows
+    assert stored.non_cash_outflows.value == row.non_cash_outflows
+    assert stored.net_market_flows.value == row.net_market_flows
+    assert stored.cash_adjustments.value == row.cash_adjustments
+    assert stored.non_cash_adjustments.value == row.non_cash_adjustments
+    assert stored.flows_factor.to_i64() == row.flows_factor
+    assert stored.start_balance.value == row.start_balance()?
+    assert stored.end_cash_balance.value == row.end_cash_balance()?
+    assert stored.end_non_cash_balance.value == row.end_non_cash_balance()?
+    assert stored.end_balance.value == row.end_balance()?
+}
+
+test "migrate creates the three tables once" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            assert migrate()? == 3
+            assert migrate()? == 0
+            let tables = sql.column<str>(sql"SELECT table_name::text FROM information_schema.tables WHERE table_schema = pg_my_temp_schema()::regnamespace::text ORDER BY table_name")?
+            assert tables == ["accounts", "balances", "entries", "schema_migrations"]
+            let generated = sql.column<str>(sql"SELECT column_name::text FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND is_generated = 'ALWAYS' ORDER BY table_name, column_name")?
+            assert generated == ["classification", "end_balance", "end_cash_balance", "end_non_cash_balance", "start_balance"]
+        }
+    }
+}
+
+test "an account gets its id, defaults and classification from Postgres" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let now = at("2025-03-01 12:00:00.000001")?
+            let checking = open_account("Checking", "Depository", now)?
+            let card = open_account("Card", "CreditCard", now)?
+
+            assert checking.id != card.id
+            assert checking.family_id == Uuid.parse(FAMILY)?
+            assert checking.name == .Some("Checking")
+            assert checking.currency == .Some("USD")
+            assert checking.classification == .Some("asset")
+            assert card.classification == .Some("liability")
+            // Column defaults: no balance yet, zero cash, active, empty jsonb object.
+            assert checking.balance is .None
+            assert checking.cash_balance == .Some(num("0.0000")?)
+            assert checking.status == .Some("active")
+            assert checking.locked_attributes == .Some(Jsonb.parse("{}")?)
+            assert checking.created_at == now
+            assert checking.updated_at == now
+
+            assert Account.find(checking.id)? == .Some(checking)
+            assert Account.find(Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?)? is .None
+        }
+    }
+}
+
+test "entries come back in date order with exact amounts" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let now = at("2025-03-01 12:00:00")?
+            let account = open_account("Checking", "Depository", now)?
+            let rent = Entry.insert(NewEntry {
+                account_id: account.id,
+                entryable_type: "Transaction",
+                amount: num("1500.5")?,
+                currency: "USD",
+                date: Date.from_ymd(2025, 3, 3)?,
+                name: "Rent",
+                notes: .Some("March"),
+            }, now)?
+            let pay = Entry.insert(NewEntry {
+                account_id: account.id,
+                entryable_type: "Transaction",
+                amount: num("-3200.1234")?,
+                currency: "USD",
+                date: Date.from_ymd(2025, 3, 1)?,
+                name: "Paycheck",
+            }, now)?
+
+            assert rent.amount.value.to_str() == "1500.5000"
+            assert rent.notes == .Some("March")
+            assert rent.excluded == .Some(false)
+            assert pay.notes is .None
+
+            let entries = Entry.for_account(account.id)?
+            assert entries.len() == 2
+            assert entries[0] == pay
+            assert entries[1] == rent
+            assert entries[0].date == .Some(Date.from_ymd(2025, 3, 1)?)
+            assert entries[0].amount.value.to_str() == "-3200.1234"
+
+            // An entry for an account that does not exist is refused by the foreign key.
+            let orphan = NewEntry {
+                account_id: Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?,
+                entryable_type: "Transaction",
+                amount: num("1")?,
+                currency: "USD",
+                date: Date.from_ymd(2025, 3, 1)?,
+                name: "Orphan",
+            }
+            assert (try Entry.insert(orphan, now)).err() == .Some(sql.Error.ForeignKeyViolation)
+        }
+    }
+}
+
+test "Postgres computes the generated balance columns as exact decimals" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let now = at("2025-03-01 12:00:00")?
+            let asset = open_account("Brokerage", "Investment", now)?
+            let debt = open_account("Loan", "Loan", now)?
+            let on = day(2025, 3, 1)?
+
+            assert Balance.upsert_all(asset.id, [busy_row(on, 1)?], now)? == 1
+            assert Balance.upsert_all(debt.id, [busy_row(on, -1)?], now)? == 1
+
+            let up = Balance.for_account(asset.id, "USD")?
+            assert up.len() == 1
+            // start_balance = 100.0001 + 1000.0002
+            assert up[0].start_balance.value.to_str() == "1100.0003"
+            // end_cash = 100.0001 + (30.0030 - 10.0010) * 1 + 5.5000
+            assert up[0].end_cash_balance.value.to_str() == "125.5021"
+            // end_non_cash = 1000.0002 + (7.0700 - 2.0200) * 1 - 3.3333 - 0.0001
+            assert up[0].end_non_cash_balance.value.to_str() == "1001.7168"
+            assert up[0].end_balance.value.to_str() == "1127.2189"
+            assert up[0].flows_factor == 1
+            check_matches(up[0], busy_row(on, 1)?)?
+
+            // A liability flips the sign of the flows, and only of the flows.
+            let down = Balance.for_account(debt.id, "USD")?
+            assert down.len() == 1
+            assert down[0].start_balance.value.to_str() == "1100.0003"
+            // end_cash = 100.0001 - 20.0020 + 5.5000
+            assert down[0].end_cash_balance.value.to_str() == "85.4981"
+            // end_non_cash = 1000.0002 - 5.0500 - 3.3333 - 0.0001
+            assert down[0].end_non_cash_balance.value.to_str() == "991.6168"
+            assert down[0].end_balance.value.to_str() == "1077.1149"
+            assert down[0].flows_factor == -1
+            check_matches(down[0], busy_row(on, -1)?)?
+
+            // A generated column cannot be written.
+            let id = asset.id
+            assert (try sql"UPDATE balances SET end_balance = 0 WHERE account_id = $id".exec()).err() == .Some(sql.Error.Usage)
+            let .Some(server) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert server.code == "428C9"
+
+            // A second balance for the same account, date and currency breaks the unique index
+            // when it is inserted without ON CONFLICT.
+            let again = Date.from_days(on)?
+            assert (try sql"INSERT INTO balances (account_id, date, balance, currency, created_at, updated_at) VALUES ($id, $again, 1, 'USD', $now, $now)".exec()).err() == .Some(sql.Error.UniqueViolation)
+            let .Some(clash) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert clash.constraint == "index_account_balances_on_account_id_date_currency_unique"
+            // The same date in another currency is a different row.
+            assert sql"INSERT INTO balances (account_id, date, balance, currency, created_at, updated_at) VALUES ($id, $again, 1, 'EUR', $now, $now)".exec()? == 1
+        }
+    }
+}
+
+test "materialize upserts the calculator's rows, purges stale ones and updates the account" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let created = at("2025-03-01 08:00:00")?
+            let account = open_account("Checking", "Depository", created)?
+            let ledger = balance.Account { kind: balance.AccountKind.from_name("Depository")?, currency: "USD" }
+            let today = day(2025, 3, 10)?
+
+            // First sync: an opening balance of 1000, a paycheck in, rent out.
+            let first_entries = [
+                balance.Entry { kind: .OpeningAnchor, date: day(2025, 3, 1)?, amount: dec("1000")?, currency: "USD" },
+                balance.Entry { kind: .Transaction, date: day(2025, 3, 2)?, amount: dec("-250.25")?, currency: "USD" },
+                balance.Entry { kind: .Transaction, date: day(2025, 3, 4)?, amount: dec("99.9999")?, currency: "USD" },
+            ]
+            let first_rows = balance.forward_at(ledger, first_entries, [], [], today)?
+            let first_sync = at("2025-03-10 09:00:00")?
+            let first = materialize(account.id, first_rows, first_sync)?
+            assert first == Materialized { upserted: 4, purged: 0 }
+
+            let stored = Balance.for_account(account.id, "USD")?
+            assert stored.len() == 4
+            for i in 0..stored.len() {
+                check_matches(stored[i], first_rows[i])?
+                assert stored[i].account_id == account.id
+                assert stored[i].created_at == first_sync
+                assert stored[i].updated_at == first_sync
+            }
+            // The same numbers by hand: 1000, +250.25, unchanged, -99.9999.
+            assert stored[0].date == Date.from_ymd(2025, 3, 1)?
+            assert stored[0].end_balance.value.to_str() == "1000.0000"
+            assert stored[1].end_balance.value.to_str() == "1250.2500"
+            assert stored[1].cash_inflows.value.to_str() == "250.2500"
+            assert stored[2].end_balance.value.to_str() == "1250.2500"
+            assert stored[3].date == Date.from_ymd(2025, 3, 4)?
+            assert stored[3].cash_outflows.value.to_str() == "99.9999"
+            assert stored[3].end_balance.value.to_str() == "1150.2501"
+            assert stored[3].end_cash_balance.value.to_str() == "1150.2501"
+
+            // The account now carries the newest end balances, read from the generated columns.
+            let .Some(synced) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert synced.balance == .Some(num("1150.2501")?)
+            assert synced.cash_balance == .Some(num("1150.2501")?)
+            assert synced.updated_at == first_sync
+            assert synced.created_at == created
+
+            // Second sync: the rent entry is gone and the paycheck was corrected. The same
+            // dates are overwritten in place, and the day that is no longer calculated goes.
+            let second_entries = [
+                balance.Entry { kind: .OpeningAnchor, date: day(2025, 3, 1)?, amount: dec("1000")?, currency: "USD" },
+                balance.Entry { kind: .Transaction, date: day(2025, 3, 2)?, amount: dec("-300")?, currency: "USD" },
+            ]
+            let second_rows = balance.forward_at(ledger, second_entries, [], [], today)?
+            let second_sync = at("2025-03-11 09:00:00")?
+            let second = materialize(account.id, second_rows, second_sync)?
+            assert second == Materialized { upserted: 2, purged: 2 }
+
+            let kept = Balance.for_account(account.id, "USD")?
+            assert kept.len() == 2
+            for i in 0..kept.len() {
+                check_matches(kept[i], second_rows[i])?
+                // Same row as before: the upsert kept its id and created_at.
+                assert kept[i].id == stored[i].id
+                assert kept[i].created_at == first_sync
+                assert kept[i].updated_at == second_sync
+            }
+            assert kept[1].end_balance.value.to_str() == "1300.0000"
+            let .Some(resynced) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert resynced.balance == .Some(num("1300.0000")?)
+            assert resynced.updated_at == second_sync
+        }
+    }
+}
+
+test "materialize is all or nothing" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let created = at("2025-03-01 08:00:00")?
+            let account = open_account("Checking", "Depository", created)?
+            let on = day(2025, 3, 1)?
+            let first_sync = at("2025-03-10 09:00:00")?
+            assert materialize(account.id, [busy_row(on, 1)?], first_sync)? == Materialized { upserted: 1, purged: 0 }
+
+            // The second row of this batch does not fit numeric(19,4). The first row is valid
+            // and would overwrite the stored one, but the transaction must take both or neither.
+            // It also moves the end balance (1127.2189 becomes 1128.2189), so the account
+            // would have to be rewritten.
+            let good = balance.Row { balance: dec("1.0000")?, cash_adjustments: dec("6.5000")?, ..busy_row(on, 1)? }
+            let too_big = balance.Row { balance: dec("1000000000000000")?, ..busy_row(on + 1, 1)? }
+            let later = at("2025-03-11 09:00:00")?
+            assert (try materialize(account.id, [good.clone(), too_big], later)).err() == .Some(sql.Error.Decode)
+
+            let stored = Balance.for_account(account.id, "USD")?
+            assert stored.len() == 1
+            assert stored[0].balance.value.to_str() == "1234.5678"
+            assert stored[0].updated_at == first_sync
+            let .Some(unchanged) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert unchanged.balance == .Some(num("1127.2189")?)
+            assert unchanged.updated_at == first_sync
+
+            // The last step fails after the upsert and the purge have succeeded: a check
+            // constraint, added for this test, refuses the account's new balance of 1128.2189.
+            // The upsert of a lone valid row is undone with it.
+            let _ = sql"ALTER TABLE accounts ADD CONSTRAINT balance_cap CHECK (balance < 1000) NOT VALID".exec()?
+            assert (try materialize(account.id, [good], later)).err() == .Some(sql.Error.Constraint)
+            let .Some(refused) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert refused.constraint == "balance_cap"
+            let _ = sql"ALTER TABLE accounts DROP CONSTRAINT balance_cap".exec()?
+            let after = Balance.for_account(account.id, "USD")?
+            assert after.len() == 1
+            assert after[0].balance.value.to_str() == "1234.5678"
+            assert after[0].end_balance.value.to_str() == "1127.2189"
+            assert after[0].updated_at == first_sync
+
+            // A date the column cannot hold is refused before the database is asked.
+            let far = balance.Row { ..busy_row(3_000_000, 1)? }
+            assert (try materialize(account.id, [far], later)).err() == .Some(sql.Error.Usage)
+
+            // No rows: nothing written, nothing purged, and the account still follows its
+            // newest stored balance.
+            assert materialize(account.id, [], later)? == Materialized { upserted: 0, purged: 0 }
+            assert Balance.for_account(account.id, "USD")?.len() == 1
+            // Its amounts were already right, so it was not written: `updated_at` did not move.
+            let .Some(settled) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert settled.balance == .Some(num("1127.2189")?)
+            assert settled.cash_balance == .Some(num("125.5021")?)
+            assert settled.updated_at == first_sync
+        }
+    }
+}
+
+test "the upsert overwrites every column of an existing balance and keeps its identity" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let created = at("2025-03-10 09:00:00")?
+            let account = open_account("Brokerage", "Investment", created)?
+            let on = day(2025, 3, 1)?
+            assert Balance.upsert_all(account.id, [busy_row(on, 1)?], created)? == 1
+            let before = Balance.for_account(account.id, "USD")?
+            assert before.len() == 1
+
+            // Same account, date and currency; every other stored column differs from `busy_row`.
+            let replacement = balance.Row {
+                date: on,
+                currency: "USD",
+                balance: dec("-9.0009")?,
+                cash_balance: dec("8.0008")?,
+                start_cash_balance: dec("7.0007")?,
+                start_non_cash_balance: dec("6.0006")?,
+                cash_inflows: dec("5.0005")?,
+                cash_outflows: dec("4.0004")?,
+                non_cash_inflows: dec("3.0003")?,
+                non_cash_outflows: dec("2.0002")?,
+                net_market_flows: dec("1.0001")?,
+                cash_adjustments: dec("-0.5005")?,
+                non_cash_adjustments: dec("0.2502")?,
+                flows_factor: balance.FlowsFactor(-1),
+            }
+            let later = at("2025-03-11 09:00:00")?
+            assert Balance.upsert_all(account.id, [replacement.clone()], later)? == 1
+
+            let after = Balance.for_account(account.id, "USD")?
+            assert after.len() == 1
+            check_matches(after[0], replacement)?
+            assert after[0].balance.value.to_str() == "-9.0009"
+            assert after[0].cash_balance == .Some(num("8.0008")?)
+            assert after[0].flows_factor == -1
+            // start = 7.0007 + 6.0006
+            assert after[0].start_balance.value.to_str() == "13.0013"
+            // end_cash = 7.0007 - (5.0005 - 4.0004) - 0.5005
+            assert after[0].end_cash_balance.value.to_str() == "5.5001"
+            // end_non_cash = 6.0006 - (3.0003 - 2.0002) + 1.0001 + 0.2502
+            assert after[0].end_non_cash_balance.value.to_str() == "6.2508"
+            assert after[0].end_balance.value.to_str() == "11.7509"
+            // It is the same row: only `updated_at` moved.
+            assert after[0].id == before[0].id
+            assert after[0].created_at == created
+            assert after[0].updated_at == later
+
+            // Outside a transaction the batch is still all or nothing: a row Postgres refuses
+            // takes the valid row before it down too.
+            let too_big = balance.Row { balance: dec("1000000000000000")?, ..busy_row(on + 1, 1)? }
+            assert (try Balance.upsert_all(account.id, [busy_row(on, 1)?, too_big], later)).err() == .Some(sql.Error.Decode)
+            let kept = Balance.for_account(account.id, "USD")?
+            assert kept.len() == 1
+            assert kept[0].balance.value.to_str() == "-9.0009"
+
+            // Two rows for one date in one batch: both are applied in order, so the later wins.
+            let earlier = balance.Row { balance: dec("1.0000")?, ..busy_row(on, 1)? }
+            let last = balance.Row { balance: dec("2.0000")?, ..busy_row(on, 1)? }
+            assert Balance.upsert_all(account.id, [earlier, last], later)? == 2
+            let twice = Balance.for_account(account.id, "USD")?
+            assert twice.len() == 1
+            assert twice[0].balance.value.to_str() == "2.0000"
+            // Rails sends its rows as one statement, and Postgres refuses to touch a row twice
+            // in one statement, so the same input fails there.
+            let id = account.id
+            let again = Date.from_days(on)?
+            let one_statement = sql"""
+                INSERT INTO balances (account_id, date, balance, currency, created_at, updated_at)
+                VALUES ($id, $again, 3, 'USD', $later, $later), ($id, $again, 4, 'USD', $later, $later)
+                ON CONFLICT (account_id, date, currency) DO UPDATE SET balance = excluded.balance
+                """
+            assert (try one_statement.exec()).err() is .Some(_)
+            let .Some(refused) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert refused.code == "21000"
+            assert Balance.for_account(account.id, "USD")?[0].balance.value.to_str() == "2.0000"
+        }
+    }
+}
+
+test "materialize leaves other accounts' balances alone" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let created = at("2025-03-01 08:00:00")?
+            let mine = open_account("Checking", "Depository", created)?
+            let theirs = open_account("Savings", "Depository", created)?
+
+            // The other account's balances sit on both sides of the range about to be written.
+            let their_sync = at("2025-03-09 09:00:00")?
+            let their_rows = [busy_row(day(2025, 2, 1)?, 1)?, busy_row(day(2025, 4, 30)?, 1)?]
+            assert materialize(theirs.id, their_rows, their_sync)? == Materialized { upserted: 2, purged: 0 }
+
+            let my_sync = at("2025-03-10 09:00:00")?
+            let my_rows = [busy_row(day(2025, 3, 1)?, 1)?, busy_row(day(2025, 3, 2)?, 1)?]
+            assert materialize(mine.id, my_rows, my_sync)? == Materialized { upserted: 2, purged: 0 }
+
+            let untouched = Balance.for_account(theirs.id, "USD")?
+            assert untouched.len() == 2
+            assert untouched[0].date == Date.from_ymd(2025, 2, 1)?
+            assert untouched[1].date == Date.from_ymd(2025, 4, 30)?
+            assert untouched[1].updated_at == their_sync
+            let .Some(their_account) = Account.find(theirs.id)? else { fail sql.Error.NotFound }
+            assert their_account.balance == .Some(num("1127.2189")?)
+            assert their_account.updated_at == their_sync
+            assert count("balances")? == 4
+
+            // A direct purge is scoped the same way, and its bounds are inclusive.
+            assert Balance.purge_outside(mine.id, Date.from_ymd(2025, 3, 2)?, Date.from_ymd(2025, 3, 2)?)? == 1
+            assert Balance.purge_outside(mine.id, Date.from_ymd(2025, 3, 2)?, Date.from_ymd(2025, 3, 2)?)? == 0
+            assert Balance.for_account(mine.id, "USD")?.len() == 1
+            assert Balance.for_account(theirs.id, "USD")?.len() == 2
+        }
+    }
+}
+
+test "the account follows the newest balance in its own currency, or zero" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let created = at("2025-03-01 08:00:00")?
+            let account = open_account("Brokerage", "Investment", created)?
+            assert account.balance is .None
+
+            // Nothing calculated and nothing stored: Ruby's fallback writes zero for both.
+            let first = at("2025-03-10 09:00:00")?
+            assert materialize(account.id, [], first)? == Materialized { upserted: 0, purged: 0 }
+            let .Some(empty) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert empty.balance == .Some(num("0.0000")?)
+            assert empty.cash_balance == .Some(num("0.0000")?)
+            assert empty.updated_at == first
+
+            // A USD balance, and a newer one in another currency with different amounts. The
+            // account is in USD, so it follows the USD row although the EUR row is later.
+            let usd = busy_row(day(2025, 3, 1)?, 1)?
+            let eur = balance.Row { currency: "EUR", start_cash_balance: dec("1.0000")?, ..busy_row(day(2025, 3, 5)?, 1)? }
+            let second = at("2025-03-11 09:00:00")?
+            assert materialize(account.id, [usd.clone(), eur.clone()], second)? == Materialized { upserted: 2, purged: 0 }
+            let .Some(synced) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert synced.balance == .Some(num("1127.2189")?)
+            assert synced.cash_balance == .Some(num("125.5021")?)
+            assert synced.updated_at == second
+
+            // Reading is per currency too.
+            let in_usd = Balance.for_account(account.id, "USD")?
+            assert in_usd.len() == 1
+            assert in_usd[0].date == Date.from_ymd(2025, 3, 1)?
+            let in_eur = Balance.for_account(account.id, "EUR")?
+            assert in_eur.len() == 1
+            assert in_eur[0].currency == "EUR"
+            assert in_eur[0].date == Date.from_ymd(2025, 3, 5)?
+            assert in_eur[0].end_balance.value.to_str() == "1028.2188"
+            assert Balance.for_account(account.id, "GBP")?.len() == 0
+
+            // The same rows again: the balances are rewritten, but the account's amounts are
+            // already right, so like `account.update!` it is not written and keeps `updated_at`.
+            let third = at("2025-03-12 09:00:00")?
+            assert materialize(account.id, [usd, eur.clone()], third)? == Materialized { upserted: 2, purged: 0 }
+            assert Balance.for_account(account.id, "USD")?[0].updated_at == third
+            let .Some(same) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert same.balance == .Some(num("1127.2189")?)
+            assert same.updated_at == second
+
+            // 1.0000 moves from non-cash to cash, so the total stays where it was. The account
+            // is rewritten all the same, for its cash balance.
+            let shifted = balance.Row { cash_adjustments: dec("6.5000")?, non_cash_adjustments: dec("-1.0001")?, ..busy_row(day(2025, 3, 1)?, 1)? }
+            let shift_sync = at("2025-03-12 10:00:00")?
+            assert materialize(account.id, [shifted, eur.clone()], shift_sync)? == Materialized { upserted: 2, purged: 0 }
+            let .Some(moved) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert moved.balance == .Some(num("1127.2189")?)
+            assert moved.cash_balance == .Some(num("126.5021")?)
+            assert moved.updated_at == shift_sync
+
+            // Only the EUR row is calculated now. The USD row is outside its range and goes,
+            // which leaves no balance in the account's currency: back to zero.
+            let fourth = at("2025-03-13 09:00:00")?
+            assert materialize(account.id, [eur], fourth)? == Materialized { upserted: 1, purged: 1 }
+            let .Some(zeroed) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert zeroed.balance == .Some(num("0.0000")?)
+            assert zeroed.cash_balance == .Some(num("0.0000")?)
+            assert zeroed.updated_at == fourth
+        }
+    }
+}
+
+test "same-day entries come back in created_at order" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let account = open_account("Checking", "Depository", at("2025-03-01 08:00:00")?)?
+            let on = Date.from_ymd(2025, 3, 3)?
+            // Inserted newest first, so the order asked for is not the order they were written in.
+            let names: Vec<(str, str)> = [
+                ("third", "2025-03-03 12:00:00.000002"),
+                ("second", "2025-03-03 12:00:00.000001"),
+                ("first", "2025-03-03 12:00:00"),
+            ]
+            for entry in names {
+                let _ = Entry.insert(NewEntry { account_id: account.id, entryable_type: "Transaction", amount: num("1")?, currency: "USD", date: on, name: entry.0.clone() }, at(entry.1)?)?
+            }
+            // An earlier day, written last of all, still comes first.
+            let _ = Entry.insert(NewEntry { account_id: account.id, entryable_type: "Transaction", amount: num("1")?, currency: "USD", date: Date.from_ymd(2025, 3, 2)?, name: "day before" }, at("2025-03-03 13:00:00")?)?
+
+            let entries = Entry.for_account(account.id)?
+            assert entries.len() == 4
+            assert entries[0].name == "day before"
+            assert entries[1].name == "first"
+            assert entries[2].name == "second"
+            assert entries[3].name == "third"
+            assert entries[1].created_at == at("2025-03-03 12:00:00")?
+        }
+    }
+}
+
+test "the tables keep the Rails column types, defaults and foreign keys" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            // Every amount column, stored or generated, is numeric(19,4): 2 on accounts, 1 on
+            // entries, 15 on balances.
+            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric'".scalar<i64>()? == 18
+            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric' AND (numeric_precision <> 19 OR numeric_scale <> 4)".scalar<i64>()? == 0
+
+            // A balance written with only its required columns gets the schema's defaults.
+            let now = at("2025-03-01 12:00:00")?
+            let account = open_account("Checking", "Depository", now)?
+            let id = account.id
+            let on = Date.from_ymd(2025, 3, 1)?
+            assert sql"INSERT INTO balances (account_id, date, balance, created_at, updated_at) VALUES ($id, $on, 12.5, $now, $now)".exec()? == 1
+            let bare = Balance.for_account(id, "USD")?
+            assert bare.len() == 1
+            assert bare[0].currency == "USD"
+            assert bare[0].balance.value.to_str() == "12.5000"
+            assert bare[0].cash_balance == .Some(num("0.0000")?)
+            assert bare[0].flows_factor == 1
+            let zero_row = balance.Row {
+                date: on.days(),
+                currency: "USD",
+                balance: dec("12.5")?,
+                cash_balance: dec("0")?,
+                start_cash_balance: dec("0")?,
+                start_non_cash_balance: dec("0")?,
+                cash_inflows: dec("0")?,
+                cash_outflows: dec("0")?,
+                non_cash_inflows: dec("0")?,
+                non_cash_outflows: dec("0")?,
+                net_market_flows: dec("0")?,
+                cash_adjustments: dec("0")?,
+                non_cash_adjustments: dec("0")?,
+                flows_factor: balance.FlowsFactor(1),
+            }
+            check_matches(bare[0], zero_row)?
+            assert bare[0].end_balance.value.to_str() == "0.0000"
+
+            // entries -> accounts has no cascade: an account with entries cannot be deleted.
+            let _ = Entry.insert(NewEntry { account_id: id, entryable_type: "Transaction", amount: num("1")?, currency: "USD", date: on, name: "Coffee" }, now)?
+            assert (try sql"DELETE FROM accounts WHERE id = $id".exec()).err() == .Some(sql.Error.ForeignKeyViolation)
+            assert count("balances")? == 1
+            // balances -> accounts cascades: once the entry is gone, deleting the account
+            // takes its balances with it.
+            assert sql"DELETE FROM entries WHERE account_id = $id".exec()? == 1
+            assert sql"DELETE FROM accounts WHERE id = $id".exec()? == 1
+            assert count("balances")? == 0
+        }
+    }
+}

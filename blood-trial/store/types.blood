@@ -1,0 +1,217 @@
+namespace store
+
+// Column types. `sql.pg` hands every Postgres value that is not a bool, an integer, a float or a
+// bytea back as text (`sql.Val.Text`), and neither `decimal.Decimal` nor the `pg` value types
+// implement `sql.FromVal` / `sql.ToVal`. Blood's orphan rule refuses those impls here
+// (`orphan_impl`), so each Postgres type gets a one-field local wrapper that owns the conversion.
+// Parameters are sent as text tagged with the column's type OID, so Postgres never has to guess.
+
+/// A `numeric` column as an exact decimal. Decoding never rounds: a value that does not fit
+/// `decimal.Decimal` (more than 96 bits, `NaN`, `Infinity`) fails `sql.Error.Decode`.
+@derive(Copy, Eq, Show)
+pub struct Numeric {
+    pub value: decimal.Decimal
+}
+
+/// A `date` column.
+@derive(Copy, Eq, Ord, Show)
+pub struct Date {
+    pub value: pg.Date
+}
+
+/// A `uuid` column.
+@derive(Copy, Eq, Show)
+pub struct Uuid {
+    pub value: pg.Uuid
+}
+
+/// A `jsonb` column: validated JSON text, as Postgres normalises it on the way out.
+@derive(Eq, Show)
+pub struct Jsonb {
+    pub value: pg.Jsonb
+}
+
+/// A `timestamptz` column: an instant, in microseconds since the Unix epoch.
+@derive(Copy, Eq, Ord, Show)
+pub struct Timestamptz {
+    pub value: pg.Timestamptz
+}
+
+/// A `timestamp` (without time zone) column: a wall-clock reading with no zone, in microseconds
+/// since `1970-01-01 00:00:00`. Rails stores UTC in these columns, and so does this type.
+/// Only the years 1 to 9999 can be sent or read; `infinity` and BC values fail to decode.
+@derive(Copy, Eq, Ord, Show)
+pub struct Timestamp {
+    pub micros: i64
+}
+
+/// `0001-01-01` and `9999-12-31` as days since `1970-01-01`.
+priv const MIN_DAYS: i64 = -719_162
+priv const MAX_DAYS: i64 = 2_932_896
+
+/// `0001-01-01 00:00:00` and `9999-12-31 23:59:59.999999` as microseconds since the Unix epoch.
+priv const MIN_MICROS: i64 = -62_135_596_800_000_000
+priv const MAX_MICROS: i64 = 253_402_300_799_999_999
+
+/// Reads a decimal literal exactly; fails `sql.Error.Decode` on anything else.
+pub fn Numeric.parse(s: str) -> Numeric fails { sql.Error } {
+    let value = try { decimal.Decimal.parse_exact(s)? } catch { _ => fail sql.Error.Decode }
+    Numeric { value }
+}
+
+/// A calendar date; fails `sql.Error.Decode` if there is no such day.
+pub fn Date.from_ymd(year: i32, month: u8, day: u8) -> Date fails { sql.Error } {
+    let value = try { pg.Date.from_ymd(year, month, day)? } catch { _ => fail sql.Error.Decode }
+    Date { value }
+}
+
+/// The date `days` days after `1970-01-01`, the day numbering `balance.Row.date` uses here.
+/// Fails `sql.Error.Usage` outside the years 1 to 9999, the range `pg.Date` reads back.
+pub fn Date.from_days(days: i64) -> Date fails { sql.Error } {
+    if days < MIN_DAYS || days > MAX_DAYS { fail sql.Error.Usage }
+    Date { value: pg.Date.from_days(days.to_i32()) }
+}
+
+/// Days since `1970-01-01`.
+pub fn Date.days(d: Date) -> i64 {
+    d.value.days.to_i64()
+}
+
+/// Reads `YYYY-MM-DD`.
+pub fn Date.parse(s: str) -> Date fails { sql.Error } {
+    let value = try { pg.Date.parse(s)? } catch { _ => fail sql.Error.Decode }
+    Date { value }
+}
+
+/// Reads a UUID in hyphenated or 32-digit form, either case.
+pub fn Uuid.parse(s: str) -> Uuid fails { sql.Error } {
+    let value = try { pg.Uuid.parse(s)? } catch { _ => fail sql.Error.Decode }
+    Uuid { value }
+}
+
+/// Validates JSON text.
+pub fn Jsonb.parse(s: str) -> Jsonb fails { sql.Error } {
+    let value = try { pg.Jsonb.parse(s)? } catch { _ => fail sql.Error.Decode }
+    Jsonb { value }
+}
+
+/// Reads RFC 3339 or Postgres text with an explicit zone (`2025-01-02 03:04:05.5+00`).
+pub fn Timestamptz.parse(s: str) -> Timestamptz fails { sql.Error } {
+    let value = try { pg.Timestamptz.parse(s)? } catch { _ => fail sql.Error.Decode }
+    Timestamptz { value }
+}
+
+/// Reads Postgres `timestamp` text (`2025-01-02 03:04:05.5`), which carries no zone.
+pub fn Timestamp.parse(s: str) -> Timestamp fails { sql.Error } {
+    // `pg` has no zone-less timestamp type. Its `Timestamptz` parser does the calendar work once
+    // the text is marked as UTC.
+    let utc = try { pg.Timestamptz.parse("${s}Z")? } catch { _ => fail sql.Error.Decode }
+    Timestamp { micros: utc.micros }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.frac]`, the form Postgres accepts for a `timestamp` parameter.
+/// Meaningful for the years 1 to 9999; sending a `Timestamp` outside them fails `sql.Error.Usage`.
+pub fn Timestamp.to_text(t: Timestamp) -> str {
+    let utc = pg.Timestamptz.from_micros(t.micros).to_text()
+    let wall: view str = utc[..utc.len() - 1]
+    wall.to_owned()
+}
+
+priv fn text_of(v: sql.Val) -> view str fails { sql.Error } {
+    let .Some(s) = v.as_str() else { fail sql.Error.Decode }
+    s
+}
+
+/// Refuses an instant outside the years 1 to 9999 with `sql.Error.Usage`. Postgres would store
+/// one, but neither timestamp type here could read it back, and the row would fail every later
+/// read of its table.
+priv fn readable_micros(micros: i64) -> i64 fails { sql.Error } {
+    if micros < MIN_MICROS || micros > MAX_MICROS { fail sql.Error.Usage }
+    micros
+}
+
+/// A text-format parameter tagged with a Postgres type OID.
+priv fn typed(oid: u32, text: str) -> sql.Val {
+    sql.ext(.Postgres, oid, false, std.bytes.of_str(text))
+}
+
+impl sql.FromVal for Numeric {
+    fn from_val(v: sql.Val) -> Numeric fails { sql.Error } { Numeric.parse(text_of(v)?)? }
+}
+
+impl sql.ToVal for Numeric {
+    fn to_val(v: Numeric) -> sql.Val fails { sql.Error } { typed(pg.NUMERIC, v.value.to_str()) }
+}
+
+impl sql.Param for Numeric {
+    fn write_sql(x: Numeric, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Date {
+    fn from_val(v: sql.Val) -> Date fails { sql.Error } { Date.parse(text_of(v)?)? }
+}
+
+impl sql.ToVal for Date {
+    fn to_val(v: Date) -> sql.Val fails { sql.Error } { typed(pg.DATE, v.value.to_text()) }
+}
+
+impl sql.Param for Date {
+    fn write_sql(x: Date, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Uuid {
+    fn from_val(v: sql.Val) -> Uuid fails { sql.Error } { Uuid.parse(text_of(v)?)? }
+}
+
+impl sql.ToVal for Uuid {
+    fn to_val(v: Uuid) -> sql.Val fails { sql.Error } { typed(pg.UUID, v.value.to_text()) }
+}
+
+impl sql.Param for Uuid {
+    fn write_sql(x: Uuid, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Jsonb {
+    fn from_val(v: sql.Val) -> Jsonb fails { sql.Error } {
+        let text = text_of(v)?.to_owned()
+        Jsonb.parse(text)?
+    }
+}
+
+impl sql.ToVal for Jsonb {
+    fn to_val(v: Jsonb) -> sql.Val fails { sql.Error } { typed(pg.JSONB, v.value.to_text()) }
+}
+
+impl sql.Param for Jsonb {
+    fn write_sql(x: Jsonb, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Timestamptz {
+    fn from_val(v: sql.Val) -> Timestamptz fails { sql.Error } { Timestamptz.parse(text_of(v)?)? }
+}
+
+impl sql.ToVal for Timestamptz {
+    fn to_val(v: Timestamptz) -> sql.Val fails { sql.Error } {
+        let _ = readable_micros(v.value.micros)?
+        typed(pg.TIMESTAMPTZ, v.value.to_text())
+    }
+}
+
+impl sql.Param for Timestamptz {
+    fn write_sql(x: Timestamptz, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Timestamp {
+    fn from_val(v: sql.Val) -> Timestamp fails { sql.Error } { Timestamp.parse(text_of(v)?)? }
+}
+
+impl sql.ToVal for Timestamp {
+    fn to_val(v: Timestamp) -> sql.Val fails { sql.Error } {
+        let _ = readable_micros(v.micros)?
+        typed(pg.TIMESTAMP, v.to_text())
+    }
+}
+
+impl sql.Param for Timestamp {
+    fn write_sql(x: Timestamp, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}

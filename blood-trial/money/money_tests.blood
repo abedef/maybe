@@ -3,40 +3,33 @@ namespace money
 // Behaviour the fixtures do not pin: the division rule, the strict operations, table loading,
 // and the formatting edges the specification lists as untested.
 
-fn full_table() -> CurrencyTable needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidTable } {
-    CurrencyTable.load(fixture_path("currencies_full.json"))?
-}
-
-fn dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+priv fn dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
 
 test "division rounds half away from zero at the precision a 96-bit decimal holds" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let thousand = Money.parse(table, "1000", .None)?
+    provide { FullTable } {
+        let thousand = Money.parse("1000", .None)?
         assert thousand.div(dec("3")?)?.amount.to_str() == "333.33333333333333333333333333"
-        let two = Money.parse(table, "2", .None)?
+        let two = Money.parse("2", .None)?
         assert two.div(dec("3")?)?.amount.to_str() == "0.6666666666666666666666666667"
         assert two.neg().div(dec("3")?)?.amount.to_str() == "-0.6666666666666666666666666667"
         assert thousand.div(dec("8")?)?.amount.to_str() == "125"
         assert thousand.div_rounded(dec("3")?, 2, .HalfEven)?.amount.to_str() == "333.33"
-        assert thousand.ratio(Money.parse(table, "3", .Some("eur"))?)?.to_str() == "333.33333333333333333333333333"
+        assert thousand.ratio(Money.parse("3", .Some("eur"))?)?.to_str() == "333.33333333333333333333333333"
     }
 }
 
 test "division by zero is a typed failure" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let m = Money.parse(table, "10", .None)?
+    provide { FullTable } {
+        let m = Money.parse("10", .None)?
         let caught = try { m.div(decimal.Decimal.ZERO)?; false } catch { std.DivByZero { .. } => true, _ => ? }
         assert caught
     }
 }
 
 test "strict operations refuse mixed currencies" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = Money.parse(table, "1000", .Some("usd"))?
-        let eur = Money.parse(table, "500", .Some("eur"))?
+    provide { FullTable } {
+        let usd = Money.parse("1000", .Some("usd"))?
+        let eur = Money.parse("500", .Some("eur"))?
         let mismatch = try { usd.add_strict(eur)?; "" } catch { CurrencyMismatch { left, right } => "$left/$right", _ => ? }
         assert mismatch == "USD/EUR"
         assert (try { usd.sub_strict(eur)?; false } catch { CurrencyMismatch { .. } => true, _ => ? })
@@ -49,27 +42,28 @@ test "strict operations refuse mixed currencies" {
 }
 
 test "money orders with the comparison operators" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = Money.parse(table, "1000", .Some("USD"))?
-        let eur = Money.parse(table, "1000", .Some("EUR"))?
+    provide { FullTable } {
+        let usd = Money.parse("1000", .Some("USD"))?
+        let eur = Money.parse("1000", .Some("EUR"))?
         assert usd > eur
         assert usd != eur
-        assert usd == Money.parse(table, "1000.00", .None)?
-        assert Money.parse(table, "999", .None)? < eur
-        assert table.find("eur")? < table.find("usd")?
+        assert usd == Money.parse("1000.00", .None)?
+        assert Money.parse("999", .None)? < eur
+        assert Currency.find("eur")? < Currency.find("usd")?
     }
 }
 
 test "the fixture subset table loads" {
-    provide { std.sys.Host } {
-        let table = CurrencyTable.load(fixture_path("currencies.json"))?
-        assert table.len() == 5
-        assert table.contains("jpy")
-        assert !table.contains("sek")
-        assert table.find("Jpy")?.minor_unit is .None
-        assert table.find("cad")?.smallest_denomination == Option.Some(5)
-        assert table.find("JPY")?.step()? == dec("1")?
+    provide { std.sys.SystemFs } {
+        let path = fixture_path("currencies.json")
+        provide { Currencies.File(path) } {
+            assert Currencies.len() == 5
+            assert Code.is_known("jpy")
+            assert !Code.is_known("sek")
+            assert Currency.find("Jpy")?.minor_unit is .None
+            assert Currency.find("cad")?.smallest_denomination == Option.Some(5)
+            assert Currency.find("JPY")?.step() == dec("1")?
+        }
     }
 }
 
@@ -85,75 +79,75 @@ test "a bad table is a typed failure" {
 }
 
 test "invalid amount text is a typed failure" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let bad = try { Money.parse(table, "12abc", .None)?; "" } catch { InvalidAmount { text } => text, _ => ? }
+    provide { FullTable } {
+        let bad = try { Money.parse("12abc", .None)?; "" } catch { InvalidAmount { text } => text, _ => ? }
         assert bad == "12abc"
     }
 }
 
 test "optional record fields give no money" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        assert Money.from_optional(table, .None, .Some("usd"))? is .None
-        assert Money.from_optional(table, .Some(dec("5")?), .None)? is .None
-        let .Some(m) = Money.from_optional(table, .Some(dec("5")?), .Some("gbp"))? else {
+    provide { FullTable } {
+        assert Money.from_optional(.None, .Some("usd"))? is .None
+        assert Money.from_optional(.Some(dec("5")?), .None)? is .None
+        let .Some(m) = Money.from_optional(.Some(dec("5")?), .Some("gbp"))? else {
             assert false
             return
         }
-        assert m.currency.iso_code == "GBP"
+        assert m.currency.to_str() == "GBP"
     }
 }
 
 test "formatting edges" {
-    provide { std.sys.Host } {
-        let table = full_table()?
+    provide { FullTable } {
         // A negative that rounds to zero carries no sign; one that rounds to a cent does.
-        assert Money.parse(table, "-0.004", .None)?.format("en")? == "$0.00"
-        assert Money.parse(table, "-0.005", .None)?.format("en")? == "-$0.01"
+        assert Money.parse("-0.004", .None)?.format("en")? == "$0.00"
+        assert Money.parse("-0.005", .None)?.format("en")? == "-$0.01"
         // The override is keyed `en_IE`; the application's `en-IE` does not match it.
-        let euro = Money.parse(table, "1000.12", .Some("eur"))?
+        let euro = Money.parse("1000.12", .Some("eur"))?
         assert euro.format("en_IE")? == "€1,000.12"
         assert euro.format("en-IE")? == "€1.000,12"
         // Caller options go on top of the locale's.
-        let whole = FormatOptions { precision: 0, ..euro.format_options("nl") }
+        let whole = FormatOptions { precision: 0, ..euro.format_options("nl")? }
         assert euro.format_with(whole)? == "€ 1.000"
         // Number-first format, space delimiter, and precisions other than 0 and 2.
-        assert Money.parse(table, "1234567.5", .Some("sek"))?.format("en")? == "1 234 567,50 kr"
-        assert Money.parse(table, "0.123456785", .Some("btc"))?.format("en")? == "₿0.12345679"
-        assert Money.parse(table, "999.9995", .Some("kwd"))?.format("en")? == "د.ك1,000.000"
-        assert Money.parse(table, "12", .Some("usd"))?.format("en")? == "$12.00"
+        assert Money.parse("1234567.5", .Some("sek"))?.format("en")? == "1 234 567,50 kr"
+        assert Money.parse("0.123456785", .Some("btc"))?.format("en")? == "₿0.12345679"
+        assert Money.parse("999.9995", .Some("kwd"))?.format("en")? == "د.ك1,000.000"
+        assert Money.parse("12", .Some("usd"))?.format("en")? == "$12.00"
     }
 }
 
 test "currency pickers" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let options = table.as_options()
-        assert options.len() == table.len()
-        assert options[0].iso_code == "USD"
-        assert options[5].iso_code == "JPY"
-        assert options[7].iso_code == "AFN"
-        let popular = table.popular(6)
+    provide { FullTable } {
+        let options = Currency.options()
+        assert options.len() == Currencies.len()
+        assert options[0].code.to_str() == "USD"
+        assert options[5].code.to_str() == "JPY"
+        assert options[7].code.to_str() == "AFN"
+        let popular = Currency.popular(6)
         assert popular.len() == 6
-        assert popular[1].iso_code == "EUR"
+        assert popular[1].code.to_str() == "EUR"
     }
 }
 
 test "exchange reports what it could not convert" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let m = Money.parse(table, "1000", .None)?
-        let jpy = table.find("jpy")?
+    provide { FullTable } {
+        let m = Money.parse("1000", .None)?
+        let jpy = Code.of("jpy")?
+        let day = std.time.parse_date("2025-01-15")?
         assert m.needs_rate(jpy)
-        assert !m.needs_rate(table.find("usd")?)
-        let report = try { m.exchange_to(jpy, "2025-01-15", .None, .None)?; "" } catch {
-            ConversionError { from, to, date } => "$from>$to@$date",
-            _ => ?,
+        assert !m.needs_rate(Code.of("usd")?)
+        let report = provide { Rates.Empty } {
+            try { m.exchange_on(jpy, day, .None)?; "" } catch {
+                ConversionError { from, to, date } => "$from>$to@${std.time.format_date(date)}",
+                _ => ?,
+            }
         }
         assert report == "USD>JPY@2025-01-15"
         // A stored rate of zero is a rate, and wins over the fallback.
-        assert m.exchange_to(jpy, "2025-01-15", .Some(decimal.Decimal.ZERO), .Some(dec("2")?))?.is_zero()
+        let nothing = Rate.new(decimal.Decimal.ZERO)?
+        let double = Rate.new(dec("2")?)?
+        provide { Rates.Fixed(nothing) } { assert m.exchange_on(jpy, day, .Some(double))?.is_zero() }
     }
 }
 
@@ -161,11 +155,11 @@ test "exchange reports what it could not convert" {
 // implementation slipped through. Expected text was produced by the Ruby original
 // (lib/money with ActiveSupport 7.2.3.1), except the division rule, which is this port's own.
 
-fn equals_outcome(left: Operand, right: Operand) -> str {
+priv fn equals_outcome(left: Operand, right: Operand) -> str {
     try { if left.equals(right)? { "true" } else { "false" } } catch { TypeMismatch { .. } => "TypeMismatch" }
 }
 
-fn cmp_outcome(left: Operand, right: Operand) -> str {
+priv fn cmp_outcome(left: Operand, right: Operand) -> str {
     try {
         match left.cmp(right)? {
             .Less => "less",
@@ -176,83 +170,78 @@ fn cmp_outcome(left: Operand, right: Operand) -> str {
 }
 
 test "division ties round away from zero" {
-    provide { std.sys.Host } {
-        let table = full_table()?
+    provide { FullTable } {
         // 2.5e-28 and 0.5e-28 are exact ties at the last place a Decimal holds. Half-even
         // would give 2e-28 and 0.
-        let five = Money.parse(table, "0.0000000000000000000000000005", .None)?
+        let five = Money.parse("0.0000000000000000000000000005", .None)?
         assert five.div(dec("2")?)?.amount.to_str() == "0.0000000000000000000000000003"
         assert five.neg().div(dec("2")?)?.amount.to_str() == "-0.0000000000000000000000000003"
-        let one = Money.parse(table, "0.0000000000000000000000000001", .None)?
+        let one = Money.parse("0.0000000000000000000000000001", .None)?
         assert one.div(dec("2")?)?.amount.to_str() == "0.0000000000000000000000000001"
-        assert five.ratio(Money.parse(table, "2", .None)?)?.to_str() == "0.0000000000000000000000000003"
+        assert five.ratio(Money.parse("2", .None)?)?.to_str() == "0.0000000000000000000000000003"
     }
 }
 
 test "grouping never starts with a delimiter" {
-    provide { std.sys.Host } {
-        let table = full_table()?
+    provide { FullTable } {
         // Whole parts of three, six and nine digits, where a group boundary falls at the start.
-        assert Money.parse(table, "100", .None)?.format("en")? == "$100.00"
-        assert Money.parse(table, "999", .None)?.format("en")? == "$999.00"
-        assert Money.parse(table, "123456", .None)?.format("en")? == "$123,456.00"
-        assert Money.parse(table, "100000", .Some("jpy"))?.format("en")? == "¥100,000"
-        assert Money.parse(table, "123456", .Some("sek"))?.format("en")? == "123 456,00 kr"
-        assert Money.parse(table, "123456", .Some("eur"))?.format("nl")? == "€ 123.456,00"
-        assert Money.parse(table, "100", .Some("btc"))?.format("en")? == "₿100.00000000"
+        assert Money.parse("100", .None)?.format("en")? == "$100.00"
+        assert Money.parse("999", .None)?.format("en")? == "$999.00"
+        assert Money.parse("123456", .None)?.format("en")? == "$123,456.00"
+        assert Money.parse("100000", .Some("jpy"))?.format("en")? == "¥100,000"
+        assert Money.parse("123456", .Some("sek"))?.format("en")? == "123 456,00 kr"
+        assert Money.parse("123456", .Some("eur"))?.format("nl")? == "€ 123.456,00"
+        assert Money.parse("100", .Some("btc"))?.format("en")? == "₿100.00000000"
         // Rounding that carries into a new digit, and a fraction with no whole part.
-        assert Money.parse(table, "99.995", .None)?.format("en")? == "$100.00"
-        assert Money.parse(table, "999999.995", .None)?.format("en")? == "$1,000,000.00"
-        assert Money.parse(table, "-1234567.895", .None)?.format("en")? == "-$1,234,567.90"
-        assert Money.parse(table, "0.5", .None)?.format("en")? == "$0.50"
+        assert Money.parse("99.995", .None)?.format("en")? == "$100.00"
+        assert Money.parse("999999.995", .None)?.format("en")? == "$1,000,000.00"
+        assert Money.parse("-1234567.895", .None)?.format("en")? == "-$1,234,567.90"
+        assert Money.parse("0.5", .None)?.format("en")? == "$0.50"
     }
 }
 
 test "currencies that share a symbol are different currencies" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = table.find("usd")?
-        let cad = table.find("cad")?
+    provide { FullTable } {
+        let usd = Currency.find("usd")?
+        let cad = Currency.find("cad")?
         assert usd.symbol == cad.symbol
         assert usd != cad
-        assert usd == table.find("USD")?
-        let dollars = Money.parse(table, "1000", .Some("usd"))?
-        let loonies = Money.parse(table, "1000", .Some("cad"))?
+        assert usd == Currency.find("USD")?
+        let dollars = Money.parse("1000", .Some("usd"))?
+        let loonies = Money.parse("1000", .Some("cad"))?
         assert dollars != loonies
-        assert equals_outcome(.Amount(dollars.clone()), .Amount(loonies.clone())) == "false"
-        assert dollars.needs_rate(cad)
+        assert equals_outcome(.Amount(dollars), .Amount(loonies)) == "false"
+        assert dollars.needs_rate(cad.code)
         assert (try { dollars.add_strict(loonies)?; false } catch { CurrencyMismatch { .. } => true, _ => ? })
     }
 }
 
 test "a number compares with money only as zero and never on the left of an ordering" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let five = Money.parse(table, "5", .None)?
-        let none = Money.parse(table, "0", .None)?
+    provide { FullTable } {
+        let five = Money.parse("5", .None)?
+        let none = Money.parse("0", .None)?
         let zero = decimal.Decimal.ZERO
         // Ruby: 0 == Money(0) is true, 0 == Money(5) is false, 5 == Money(5) raises TypeError.
-        assert equals_outcome(.Scalar(zero), .Amount(none.clone())) == "true"
-        assert equals_outcome(.Scalar(zero), .Amount(five.clone())) == "false"
-        assert equals_outcome(.Amount(five.clone()), .Scalar(zero)) == "false"
-        assert equals_outcome(.Scalar(dec("5")?), .Amount(five.clone())) == "TypeMismatch"
-        assert equals_outcome(.Amount(five.clone()), .Scalar(dec("5")?)) == "TypeMismatch"
+        assert equals_outcome(.Scalar(zero), .Amount(none)) == "true"
+        assert equals_outcome(.Scalar(zero), .Amount(five)) == "false"
+        assert equals_outcome(.Amount(five), .Scalar(zero)) == "false"
+        assert equals_outcome(.Scalar(dec("5")?), .Amount(five)) == "TypeMismatch"
+        assert equals_outcome(.Amount(five), .Scalar(dec("5")?)) == "TypeMismatch"
         // Ruby: Money(5) > 0 and Money(-5) < 0 are true; 0 < Money(5) and Money(5) > 1 raise.
-        assert cmp_outcome(.Amount(five.clone()), .Scalar(zero)) == "greater"
+        assert cmp_outcome(.Amount(five), .Scalar(zero)) == "greater"
         assert cmp_outcome(.Amount(five.neg()), .Scalar(zero)) == "less"
-        assert cmp_outcome(.Amount(none.clone()), .Scalar(dec("0.00")?)) == "equal"
-        assert cmp_outcome(.Scalar(zero), .Amount(five.clone())) == "TypeMismatch"
-        assert cmp_outcome(.Amount(five.clone()), .Scalar(dec("1")?)) == "TypeMismatch"
+        assert cmp_outcome(.Amount(none), .Scalar(dec("0.00")?)) == "equal"
+        assert cmp_outcome(.Scalar(zero), .Amount(five)) == "TypeMismatch"
+        assert cmp_outcome(.Amount(five), .Scalar(dec("1")?)) == "TypeMismatch"
     }
 }
 
 test "every currency field is read from its own table member" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = table.find("usd")?
+    provide { FullTable } {
+        let usd = Currency.find("usd")?
         assert usd.iso_numeric == Option.Some("840")
         assert usd.html_code == Option.Some("&dollar;")
-        let yen = table.find("jpy")?
+        let yen = Currency.find("jpy")?
         assert yen.iso_numeric == Option.Some("392")
         assert yen.html_code == Option.Some("&yen;")
         assert yen.priority == 6
@@ -262,14 +251,13 @@ test "every currency field is read from its own table member" {
 }
 
 test "zero is neither positive nor negative" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let none = Money.parse(table, "0.00", .None)?
+    provide { FullTable } {
+        let none = Money.parse("0.00", .None)?
         assert none.is_zero()
         assert !none.is_positive()
         assert !none.is_negative()
         assert !none.neg().is_negative()
-        let cent = Money.parse(table, "0.01", .None)?
+        let cent = Money.parse("0.01", .None)?
         assert cent.is_positive()
         assert cent.neg().is_negative()
         assert !cent.is_zero()
@@ -277,36 +265,34 @@ test "zero is neither positive nor negative" {
 }
 
 test "ordering follows amounts, then ISO codes rather than names" {
-    provide { std.sys.Host } {
-        let table = full_table()?
+    provide { FullTable } {
         // "CHF" sorts before "SEK", while "Swiss Franc" sorts after "Swedish Krona".
-        let chf = table.find("chf")?
-        let sek = table.find("sek")?
+        let chf = Currency.find("chf")?
+        let sek = Currency.find("sek")?
         assert chf < sek
-        assert Money.parse(table, "1000", .Some("chf"))? < Money.parse(table, "1000", .Some("sek"))?
-        let big = Money.parse(table, "1000", .None)?
-        let small = Money.parse(table, "999.99", .None)?
+        assert Money.parse("1000", .Some("chf"))? < Money.parse("1000", .Some("sek"))?
+        let big = Money.parse("1000", .None)?
+        let small = Money.parse("999.99", .None)?
         assert big.cmp_strict(small)? is .Greater
         assert small.cmp_strict(big)? is .Less
     }
 }
 
 test "lookups ignore the letter case of the code" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        assert table.contains("JPY")
-        assert table.contains("Jpy")
-        assert table.contains("jpy")
-        assert !table.contains("zzz")
-        assert !table.contains(" usd")
-        assert table.find("uSd")?.iso_code == "USD"
-        assert Money.parse(table, "1", .Some("Eur"))?.currency.iso_code == "EUR"
+    provide { FullTable } {
+        assert Code.is_known("JPY")
+        assert Code.is_known("Jpy")
+        assert Code.is_known("jpy")
+        assert !Code.is_known("zzz")
+        assert !Code.is_known(" usd")
+        assert Currency.find("uSd")?.code.to_str() == "USD"
+        assert Money.parse("1", .Some("Eur"))?.currency.to_str() == "EUR"
     }
 }
 
-fn amount_of(move o: Operand) -> str {
-    match move o {
-        .Amount(m) => "${m.amount} ${m.currency.iso_code}",
+priv fn amount_of(o: Operand) -> str {
+    match o {
+        .Amount(m) => "${m.amount} ${m.currency.to_str()}",
         .Scalar(n) => "$n",
     }
 }
@@ -314,64 +300,109 @@ fn amount_of(move o: Operand) -> str {
 // Every fixture sum, difference and product uses whole numbers, so none of them would notice
 // an operation that rounded its result to the currency's precision. These do.
 test "arithmetic keeps every decimal place" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = Money.parse(table, "1000.899", .None)?
+    provide { FullTable } {
+        let usd = Money.parse("1000.899", .None)?
         assert usd.amount == dec("1000.899")?
         assert usd.amount != dec("1000.90")?
-        assert Money.parse(table, "0.1", .None)?.add(Money.parse(table, "0.2", .None)?)?.amount == dec("0.3")?
+        assert Money.parse("0.1", .None)?.add(Money.parse("0.2", .None)?)?.amount == dec("0.3")?
         assert usd.add_scalar(dec("0.001")?)?.amount == dec("1000.9")?
-        assert usd.add(Money.parse(table, "0.0001", .Some("eur"))?)?.amount == dec("1000.8991")?
-        let btc = Money.parse(table, "1000.12345678", .Some("btc"))?
-        assert btc.sub(Money.parse(table, "0.00000001", .Some("btc"))?)?.amount == dec("1000.12345677")?
+        assert usd.add(Money.parse("0.0001", .Some("eur"))?)?.amount == dec("1000.8991")?
+        let btc = Money.parse("1000.12345678", .Some("btc"))?
+        assert btc.sub(Money.parse("0.00000001", .Some("btc"))?)?.amount == dec("1000.12345677")?
         // JPY shows no decimals but its amounts still carry them.
-        let jpy = Money.parse(table, "1000.5", .Some("jpy"))?
+        let jpy = Money.parse("1000.5", .Some("jpy"))?
         assert jpy.sub_scalar(dec("0.25")?)?.amount == dec("1000.25")?
-        assert amount_of(Operand.Scalar(dec("0.25")?).sub(.Amount(jpy.clone()))?) == "1000.25 JPY"
-        assert amount_of(Operand.Scalar(dec("0.005")?).add(.Amount(Money.parse(table, "1.006", .None)?))?) == "1.011 USD"
-        assert Money.parse(table, "19.99", .None)?.mul(dec("3")?)?.amount == dec("59.97")?
-        assert Money.parse(table, "0.07", .None)?.mul(dec("1.15")?)?.amount == dec("0.0805")?
-        assert Money.parse(table, "1234.5678", .None)?.mul(dec("0.0001")?)?.amount == dec("0.12345678")?
-        let tiny = Operand.Scalar(dec("0.333")?).mul(.Amount(Money.parse(table, "0.01", .Some("jpy"))?))?
-        assert amount_of(move tiny) == "0.00333 JPY"
+        assert amount_of(Operand.Scalar(dec("0.25")?).sub(.Amount(jpy))?) == "1000.25 JPY"
+        assert amount_of(Operand.Scalar(dec("0.005")?).add(.Amount(Money.parse("1.006", .None)?))?) == "1.011 USD"
+        assert Money.parse("19.99", .None)?.mul(dec("3")?)?.amount == dec("59.97")?
+        assert Money.parse("0.07", .None)?.mul(dec("1.15")?)?.amount == dec("0.0805")?
+        assert Money.parse("1234.5678", .None)?.mul(dec("0.0001")?)?.amount == dec("0.12345678")?
+        let tiny = Operand.Scalar(dec("0.333")?).mul(.Amount(Money.parse("0.01", .Some("jpy"))?))?
+        assert amount_of(tiny) == "0.00333 JPY"
         // Far past any currency's precision: nothing is cut at 8 places either.
-        let fine = Money.parse(table, "0.1234567890123456789", .None)?
+        let fine = Money.parse("0.1234567890123456789", .None)?
         assert fine.add_scalar(dec("0.0000000000000000001")?)?.amount == dec("0.123456789012345679")?
-        assert Money.parse(table, "1.0000000000000000001", .None)?.sub_scalar(dec("0.0000000000000000002")?)?.amount == dec("0.9999999999999999999")?
-        assert Money.parse(table, "0.00000001", .Some("btc"))?.mul(dec("0.123456789")?)?.amount == dec("0.00000000123456789")?
-        assert Money.parse(table, "123456789.123456789", .None)?.mul(dec("0.000000001")?)?.amount == dec("0.123456789123456789")?
-        assert Money.parse(table, "0.005", .None)?.neg().amount == dec("-0.005")?
-        assert Money.parse(table, "-0.005", .None)?.abs().amount == dec("0.005")?
-        assert Money.parse(table, "1", .None)?.div(dec("8")?)?.amount == dec("0.125")?
-        assert Money.parse(table, "0.01", .None)?.div(dec("4")?)?.amount == dec("0.0025")?
-        assert Money.parse(table, "1", .None)?.ratio(Money.parse(table, "8", .None)?)? == dec("0.125")?
+        assert Money.parse("1.0000000000000000001", .None)?.sub_scalar(dec("0.0000000000000000002")?)?.amount == dec("0.9999999999999999999")?
+        assert Money.parse("0.00000001", .Some("btc"))?.mul(dec("0.123456789")?)?.amount == dec("0.00000000123456789")?
+        assert Money.parse("123456789.123456789", .None)?.mul(dec("0.000000001")?)?.amount == dec("0.123456789123456789")?
+        assert Money.parse("0.005", .None)?.neg().amount == dec("-0.005")?
+        assert Money.parse("-0.005", .None)?.abs().amount == dec("0.005")?
+        assert Money.parse("1", .None)?.div(dec("8")?)?.amount == dec("0.125")?
+        assert Money.parse("0.01", .None)?.div(dec("4")?)?.amount == dec("0.0025")?
+        assert Money.parse("1", .None)?.ratio(Money.parse("8", .None)?)? == dec("0.125")?
     }
 }
 
 test "comparisons and predicates see amounts below the display precision" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let mill = Money.parse(table, "0.001", .None)?
+    provide { FullTable } {
+        let mill = Money.parse("0.001", .None)?
         assert !mill.is_zero()
         assert mill.is_positive()
         assert mill.neg().is_negative()
-        let a = Money.parse(table, "1000.001", .None)?
-        let b = Money.parse(table, "1000", .None)?
+        let a = Money.parse("1000.001", .None)?
+        let b = Money.parse("1000", .None)?
         assert a != b
         assert a > b
-        assert equals_outcome(.Amount(mill.clone()), .Scalar(decimal.Decimal.ZERO)) == "false"
-        assert cmp_outcome(.Amount(mill.clone()), .Scalar(decimal.Decimal.ZERO)) == "greater"
+        assert equals_outcome(.Amount(mill), .Scalar(decimal.Decimal.ZERO)) == "false"
+        assert cmp_outcome(.Amount(mill), .Scalar(decimal.Decimal.ZERO)) == "greater"
     }
 }
 
 test "exchange keeps every decimal place of the product" {
-    provide { std.sys.Host } {
-        let table = full_table()?
-        let usd = Money.parse(table, "1234.56", .None)?
-        let coins = usd.exchange_to(table.find("btc")?, "2025-01-15", .Some(dec("0.00001523")?), .None)?
+    provide { FullTable } {
+        let usd = Money.parse("1234.56", .None)?
+        let day = std.time.parse_date("2025-01-15")?
+        let stored = Rate.new(dec("0.00001523")?)?
+        let coins = provide { Rates.Fixed(stored) } { usd.exchange_on(Code.of("btc")?, day, .None)? }
         assert coins.amount == dec("0.0188023488")?
-        assert coins.currency.iso_code == "BTC"
-        let yen = Money.parse(table, "0.01", .None)?.exchange_to(table.find("jpy")?, "2025-01-15", .None, .Some(dec("151.2375")?))?
+        assert coins.currency.to_str() == "BTC"
+        let fallback = Rate.new(dec("151.2375")?)?
+        let yen = provide { Rates.Empty } { Money.parse("0.01", .None)?.exchange_on(Code.of("jpy")?, day, .Some(fallback))? }
         assert yen.amount == dec("1.512375")?
+    }
+}
+
+// The tests below were added by the audit of the rework onto services, the same way: each
+// closes a gap that a deliberate break of the implementation slipped through.
+
+test "div_rounded rounds in the direction the caller names" {
+    let one = Money.new(dec("1")?, DEFAULT_CURRENCY)
+    // 1 / 8 is 0.125, an exact tie at two places.
+    assert one.div_rounded(dec("8")?, 2, .HalfEven)?.amount.to_str() == "0.12"
+    assert one.div_rounded(dec("8")?, 2, .HalfAwayFromZero)?.amount.to_str() == "0.13"
+    assert one.div_rounded(dec("8")?, 2, .TowardZero)?.amount.to_str() == "0.12"
+    assert one.div_rounded(dec("8")?, 0, .AwayFromZero)?.amount.to_str() == "1"
+    assert one.neg().div_rounded(dec("3")?, 4, .Floor)?.amount.to_str() == "-0.3334"
+    assert one.neg().div_rounded(dec("3")?, 4, .Ceiling)?.amount.to_str() == "-0.3333"
+}
+
+test "smallest_denomination is read from its own table member" {
+    provide { FullTable } {
+        // Currencies whose priority differs from their smallest denomination (USD and CAD,
+        // which the other tests read, have the same number in both).
+        assert Currency.find("jpy")?.smallest_denomination == Option.Some(1)
+        assert Currency.find("kwd")?.smallest_denomination == Option.Some(5)
+        // `""` and null in the table both read as "not set".
+        assert Currency.find("xpt")?.smallest_denomination is .None
+        assert Currency.find("xag")?.smallest_denomination is .None
+    }
+}
+
+test "a table read from a file serves every operation of the service" {
+    provide { std.sys.SystemFs } {
+        let path = fixture_path("currencies.json")
+        provide { Currencies.File(path) } {
+            assert [c.code.to_str() for c in Currencies.all()] == ["USD", "EUR", "GBP", "JPY", "CAD"]
+            assert Currencies.contains(Code.of("gbp")?)
+            assert Currencies.get(Code.of("cad")?)?.name == "Canadian Dollar"
+            assert [c.code.to_str() for c in Currency.popular(4)] == ["USD", "EUR", "GBP", "CAD"]
+        }
+        // A file that is not there fails where the layer is provided.
+        let missing = fixture_path("no_such_table.json")
+        let outcome = try { provide { Currencies.File(missing) } { Currencies.len() }; "provided" } catch {
+            std.sys.IoError { .. } => "no file",
+            _ => ?,
+        }
+        assert outcome == "no file"
     }
 }

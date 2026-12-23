@@ -1,0 +1,48 @@
+namespace store
+
+/// A row of `accounts`, limited to the columns the balance code reads.
+@derive(sql.Row, Eq, Show)
+pub struct Account {
+    pub id: Uuid
+    pub family_id: Uuid
+    pub name: Option<str>
+    pub accountable_type: Option<str>
+    pub currency: Option<str>
+    pub balance: Option<Numeric>
+    pub cash_balance: Option<Numeric>
+    /// Computed by Postgres from `accountable_type`: `"asset"` or `"liability"`.
+    pub classification: Option<str>
+    pub status: Option<str>
+    pub locked_attributes: Option<Jsonb>
+    pub created_at: Timestamp
+    pub updated_at: Timestamp
+}
+
+/// What the caller chooses when creating an account. Postgres fills in the rest.
+pub struct NewAccount {
+    pub family_id: Uuid
+    pub name: str
+    pub accountable_type: str
+    pub currency: str
+}
+
+/// The columns of `Account`, in one place for every statement that reads them.
+priv fn account_columns() -> sql.Query {
+    sql.frag("id, family_id, name, accountable_type, currency, balance, cash_balance, classification, status, locked_attributes, created_at, updated_at")
+}
+
+/// Inserts an account and returns the stored row, with its generated id and defaults.
+pub fn Account.insert(new: NewAccount, now: Timestamp) -> Account needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO accounts (family_id, name, accountable_type, currency, created_at, updated_at)
+        VALUES (${new.family_id}, ${new.name}, ${new.accountable_type}, ${new.currency}, $now, $now)
+        RETURNING ${account_columns()}
+        """.returning_one<Account>()?
+}
+
+/// The account with this id, if there is one.
+pub fn Account.find(id: Uuid) -> Option<Account> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT ${account_columns()} FROM accounts WHERE id = $id
+        """.query_opt<Account>()?
+}

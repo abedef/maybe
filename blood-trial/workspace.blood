@@ -1,1 +1,7 @@
-Workspace { members: ["money", "balance"] }
+Workspace {
+    members: ["money", "money/laws", "balance", "store"]
+    grants: [
+        Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
+        Grant { via: ["sql.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

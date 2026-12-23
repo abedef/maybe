@@ -1,0 +1,96 @@
+namespace money
+
+/// A rate below zero, which no exchange has.
+@derive(Copy, std.Eq, std.Show)
+pub struct NegativeRate { pub value: decimal.Decimal }
+
+/// No rate, stored or fallback, to convert `from` into `to` on `date`.
+@derive(Copy)
+pub struct ConversionError { pub from: Code, pub to: Code, pub date: std.time.Date }
+
+/// How many units of the target currency one unit of the source buys: zero or more. Zero is
+/// a rate (the Ruby original uses a stored or fallback 0 as given).
+@derive(Copy, std.Eq, std.Ord, std.Show)
+pub struct Rate { priv value: decimal.Decimal }
+
+/// The rate that leaves an amount unchanged.
+pub const Rate.ONE: Rate = Rate { value: decimal.Decimal.ONE }
+
+/// `value` as a rate.
+pub fn Rate.new(value: decimal.Decimal) -> Rate fails { NegativeRate }
+    ensures { r => !r.value().is_negative() }
+{
+    if value.is_negative() { fail NegativeRate { value } }
+    Rate { value }
+}
+
+/// The rate as a plain number.
+pub fn Rate.value(r: Rate) -> decimal.Decimal { r.value }
+
+/// One stored rate: `rate` converts `from` into `to` on `date`.
+@derive(Copy)
+pub struct Quote { pub from: Code, pub to: Code, pub date: std.time.Date, pub rate: Rate }
+
+/// The exchange-rate store. In the Ruby application this is the `ExchangeRate` model, which
+/// reads the database and falls back to a provider; here it is whatever layer is provided.
+pub service Rates {
+    /// The stored rate converting `from` into `to` on `date`, or `.None` when there is none.
+    fn find(from: Code, to: Code, date: std.time.Date) -> Option<Rate>;
+}
+
+/// A store that holds no rates: every conversion falls back or fails.
+pub layer Rates.Empty: Rates {
+    fn find(_from: Code, _to: Code, _date: std.time.Date) -> Option<Rate> { .None }
+}
+
+/// A store that answers every lookup with `rate`.
+pub layer Rates.Fixed(move rate: Rate): Rates {
+    fn find(_from: Code, _to: Code, _date: std.time.Date) -> Option<Rate> { .Some(rate) }
+}
+
+/// A store that holds exactly `quotes`; the first match wins.
+pub layer Rates.Memory(move quotes: Vec<Quote>): Rates {
+    fn find(from: Code, to: Code, date: std.time.Date) -> Option<Rate> {
+        let day = std.time.days_from_civil(date)
+        for quote in quotes {
+            if quote.from == from && quote.to == to && std.time.days_from_civil(quote.date) == day {
+                return .Some(quote.rate)
+            }
+        }
+        .None
+    }
+}
+
+/// Today's date in UTC, from the provided clock.
+pub fn today() -> std.time.Date needs { std.sys.Clock } { std.time.utc(std.sys.Clock.wall()).date }
+
+/// Whether converting `m` into `to` needs a rate at all: false when the codes match, in
+/// which case `exchange_on` does not consult the store.
+pub fn Money.needs_rate(m: Money, to: Code) -> bool { m.currency != to }
+
+/// `m` converted into `to` at the rate for `date`. The same currency returns `m` unchanged
+/// without asking the store. Otherwise the stored rate wins, then `fallback`; a rate of 0 is
+/// a rate. The product is not rounded to the target currency's precision.
+pub fn Money.exchange_on(m: Money, to: Code, date: std.time.Date, fallback: Option<Rate>) -> Money
+    needs { Rates }
+    fails { ConversionError, std.Overflow }
+    ensures { r => r.currency == to }
+{
+    if !m.needs_rate(to) { return m }
+    let rate = if Rates.find(m.currency, to, date) is .Some(stored) {
+        stored
+    } else if fallback is .Some(given) {
+        given
+    } else {
+        fail ConversionError { from: m.currency, to, date }
+    }
+    Money { amount: m.amount.checked_mul(rate.value)?, currency: to }
+}
+
+/// `exchange_on` for today's date.
+pub fn Money.exchange_to(m: Money, to: Code, fallback: Option<Rate>) -> Money
+    needs { Rates, std.sys.Clock }
+    fails { ConversionError, std.Overflow }
+{
+    m.exchange_on(to, today(), fallback)?
+}

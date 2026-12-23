@@ -1,0 +1,74 @@
+namespace balance
+
+test "generated columns follow the Postgres formulas, including the flows factor" {
+    let row = Row {
+        date: 0,
+        currency: "USD",
+        balance: dec("0")?,
+        cash_balance: dec("0")?,
+        start_cash_balance: dec("100")?,
+        start_non_cash_balance: dec("1000")?,
+        cash_inflows: dec("30")?,
+        cash_outflows: dec("10")?,
+        non_cash_inflows: dec("7")?,
+        non_cash_outflows: dec("2")?,
+        net_market_flows: dec("0.5")?,
+        cash_adjustments: dec("1")?,
+        non_cash_adjustments: dec("-3")?,
+        flows_factor: FlowsFactor(-1),
+    }
+    assert row.start_balance()? == dec("1100")?
+    assert row.end_cash_balance()? == dec("81")?
+    assert row.end_non_cash_balance()? == dec("992.5")?
+    assert row.end_balance()? == dec("1073.5")?
+    let asset = Row { flows_factor: FlowsFactor(1), ..row }
+    assert asset.end_cash_balance()? == dec("121")?
+    assert asset.end_non_cash_balance()? == dec("1002.5")?
+}
+
+/// The four generated columns of one row, added up, within a budget of no heap allocations.
+@budget(max_heap_allocs: 0)
+priv fn columns_without_allocating(row: Row) -> decimal.Decimal fails { std.Overflow } {
+    row.start_balance()?.checked_add(row.end_cash_balance()?)?.checked_add(row.end_non_cash_balance()?)?.checked_add(row.end_balance()?)?
+}
+
+test "the generated columns allocate nothing" {
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Crypto), [entry(.OpeningAnchor, 1, "1000", "USD")?, entry(.Trade, 2, "-400", "USD")?], [holding(2, "650", "USD")?])?
+        assert rows.len() == 2
+        // 1000 + 1400 + 650 + 2050
+        assert columns_without_allocating(rows[1])? == dec("5100")?
+    }
+}
+
+priv fn row_on(date: i64) -> Row {
+    let zero = decimal.Decimal.ZERO
+    Row {
+        date,
+        currency: "USD",
+        balance: zero,
+        cash_balance: zero,
+        start_cash_balance: zero,
+        start_non_cash_balance: zero,
+        cash_inflows: zero,
+        cash_outflows: zero,
+        non_cash_inflows: zero,
+        non_cash_outflows: zero,
+        net_market_flows: zero,
+        cash_adjustments: zero,
+        non_cash_adjustments: zero,
+        flows_factor: FlowsFactor(1),
+    }
+}
+
+test "the rule forward promises: each row is dated the day after the one before" {
+    // `forward` checks `is_daily` on its own result, where it is always true. Here it is given
+    // rows that break it.
+    assert is_daily([])
+    assert is_daily([row_on(5)])
+    assert is_daily([row_on(-1), row_on(0), row_on(1)])
+    assert !is_daily([row_on(5), row_on(7)])
+    assert !is_daily([row_on(5), row_on(5)])
+    assert !is_daily([row_on(6), row_on(5)])
+    assert !is_daily([row_on(5), row_on(6), row_on(8)])
+}

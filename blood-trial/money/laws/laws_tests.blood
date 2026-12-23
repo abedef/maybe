@@ -1,0 +1,195 @@
+namespace money.laws
+
+// Property tests of `money` through its public API and its services, run by `pkg/verify`:
+// each law is tried on generated amounts, and a failure is shrunk to a small witness and
+// printed with a replay token (pass it back as `replay:` in the options).
+//
+// This package is outside the main workspace on purpose. `blood lint` reports findings inside
+// a dependency's own source, `verify` 0.0.19 has twelve, and the workspace's `ci.sh` requires
+// zero. Run it from the `money` folder: `blood test laws`.
+
+priv const TRIALS: u64 = 300
+
+priv const POWERS_OF_TEN: [i64; 6] = [1, 9, 999, 99_999, 9_999_999, 999_999_999_999]
+
+priv const TABLE: str = r#"{"currencies": {
+  "usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2},
+  "eur": {"iso_code": "EUR", "name": "Euro", "symbol": "€", "priority": 2, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ",", "delimiter": ".", "default_format": "%u%n", "default_precision": 2},
+  "jpy": {"iso_code": "JPY", "name": "Japanese Yen", "symbol": "¥", "priority": 6, "minor_unit": null, "minor_unit_conversion": 1, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 0},
+  "sek": {"iso_code": "SEK", "name": "Swedish Krona", "symbol": "kr", "priority": 100, "minor_unit": "Öre", "minor_unit_conversion": 100, "smallest_denomination": 100, "separator": ",", "delimiter": " ", "default_format": "%n %u", "default_precision": 2},
+  "btc": {"iso_code": "BTC", "name": "Bitcoin", "symbol": "₿", "priority": 100, "minor_unit": "Satoshi", "minor_unit_conversion": 100000000, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 8}
+}}"#
+
+priv const CODES: [str; 5] = ["USD", "eur", "Jpy", "SEK", "btc"]
+priv const LOCALES: [str; 5] = ["en", "nl", "pt", "en_IE", "de"]
+
+// Up to 12 digits with up to 8 of them decimal places: sums, differences and products of
+// two of these fit a 96-bit decimal exactly, so the laws hold without a rounding caveat.
+// The digit count is drawn first so that amounts below one cent are as common as large ones.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limit = POWERS_OF_TEN[t.pick(POWERS_OF_TEN.len())]
+    let places = t.uint_span(0, 8).to_u8()
+    decimal.Decimal.from_i64_scale(t.int_span(-limit, limit), places) ?? decimal.Decimal.ZERO
+}
+
+// One time in four, `like` itself written with one more decimal place, so that equal amounts
+// (which two independent draws give about once in 170) are a quarter of every run.
+priv fn draw_amount_tied_to(mut t: std.Tape, like: decimal.Decimal) -> decimal.Decimal {
+    if t.pick(4) != 0 { return draw_amount(mut t) }
+    like.rescale_exact(like.scale() + 1) ?? like
+}
+
+priv fn draw_money(mut t: std.Tape) -> money.Money needs { money.Currencies } fails { money.UnknownCurrency } {
+    money.Money.of(draw_amount(mut t), .Some(CODES[t.pick(CODES.len())]))?
+}
+
+priv fn add_and_subtract_are_inverse(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, std.Overflow } {
+    let a = draw_money(mut t)?
+    let b = draw_money(mut t)?
+    a.add(b)?.sub(b)? == a && a.sub(b)?.add(b)? == a && a.sub(a)?.is_zero()
+}
+
+priv fn negate_is_an_involution(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, std.Overflow } {
+    let m = draw_money(mut t)?
+    m.neg().neg() == m && m.add(m.neg())?.is_zero() && m.neg().is_negative() == m.is_positive()
+}
+
+priv fn one_is_the_identity_of_multiply(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, std.Overflow } {
+    let m = draw_money(mut t)?
+    m.mul(decimal.Decimal.ONE)? == m && m.mul(decimal.Decimal.NEG_ONE)? == m.neg()
+}
+
+priv fn comparison_is_a_total_order(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, money.CurrencyMismatch } {
+    let a = draw_money(mut t)?
+    let b = money.Money.new(draw_amount_tied_to(mut t, a.amount), a.currency)
+    let c = money.Money.new(draw_amount_tied_to(mut t, b.amount), a.currency)
+    let exactly_one = (if a < b { 1 } else { 0 }) + (if a == b { 1 } else { 0 }) + (if a > b { 1 } else { 0 }) == 1u64
+    let antisymmetric = (a < b) == (b > a) && (a == b) == (b == a)
+    let transitive = !(a <= b && b <= c) || a <= c
+    let agrees = (a.cmp_strict(b)? is .Less) == (a < b) && (a.cmp_strict(b)? is .Equal) == (a == b)
+    exactly_one && antisymmetric && transitive && agrees
+}
+
+priv fn format_never_loses_the_sign(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, std.Overflow } {
+    let m = draw_money(mut t)?
+    let locale = LOCALES[t.pick(LOCALES.len())]
+    let options = m.format_options(locale)?
+    let rounded = m.amount.round_dp_with(options.precision, .HalfAwayFromZero)?
+    let text = m.format(locale)?
+    let positive = m.abs().format(locale)?
+    text.starts_with("-") == rounded.is_negative() && !positive.contains("-") && (text == positive || text == "-$positive")
+}
+
+// Every amount here is exactly halfway between two displayed values, and the expected text
+// is built without rounding anything.
+priv fn format_rounds_a_half_away_from_zero(mut t: std.Tape) -> bool
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, decimal.InvalidScale, std.Overflow }
+{
+    let code = money.Code.of(CODES[t.pick(CODES.len())])?
+    let plain = money.FormatOptions { unit: "", delimiter: "", separator: ".", format: "%n", ..money.Currencies.get(code)?.format_options("en") }
+    let units = t.int_span(0, 999_999)
+    let half = decimal.Decimal.from_i64_scale(units * 10 + 5, plain.precision + 1)?
+    let next = decimal.Decimal.from_i64_scale(units + 1, plain.precision)?.to_str()
+    money.Money.new(half, code).format_with(plain)? == next && money.Money.new(half.neg(), code).format_with(plain)? == "-$next"
+}
+
+priv fn rate_of_one_is_the_identity_of_exchange(mut t: std.Tape) -> bool
+    needs { money.Currencies, std.sys.Clock }
+    fails { money.UnknownCurrency, money.ConversionError, std.Overflow }
+{
+    let m = draw_money(mut t)?
+    let to = money.Code.of(CODES[t.pick(CODES.len())])?
+    let stored = provide { money.Rates.Fixed(money.Rate.ONE) } { m.exchange_to(to, .None)? }
+    let fallen_back = provide { money.Rates.Empty } { m.exchange_to(to, .Some(money.Rate.ONE))? }
+    let same = provide { money.Rates.Empty } { m.exchange_to(m.currency, .None)? }
+    stored.amount == m.amount && stored.currency == to && fallen_back == stored && same == m
+}
+
+priv fn decimal_text_round_trips(mut t: std.Tape) -> bool needs { money.Currencies } fails { money.UnknownCurrency, money.InvalidAmount } {
+    let m = draw_money(mut t)?
+    let again = money.Money.parse(m.amount.to_str(), .Some(m.currency.to_str()))?
+    again == m && again.amount.exact_eq(m.amount)
+}
+
+test "add and subtract are inverse" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "add_sub", seed: 1, trials: TRIALS }) { mut t => add_and_subtract_are_inverse(mut t) ?? false }
+    }
+}
+
+test "negate is an involution" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "negate", seed: 2, trials: TRIALS }) { mut t => negate_is_an_involution(mut t) ?? false }
+    }
+}
+
+test "multiplying by one is the identity" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "mul_one", seed: 3, trials: TRIALS }) { mut t => one_is_the_identity_of_multiply(mut t) ?? false }
+    }
+}
+
+test "comparison is a total order within a currency" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "order", seed: 4, trials: TRIALS }) { mut t => comparison_is_a_total_order(mut t) ?? false }
+    }
+}
+
+test "format never loses the sign" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "format_sign", seed: 5, trials: TRIALS }) { mut t => format_never_loses_the_sign(mut t) ?? false }
+    }
+}
+
+test "format rounds an exact half away from zero" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "format_half", seed: 9, trials: TRIALS }) { mut t => format_rounds_a_half_away_from_zero(mut t) ?? false }
+    }
+}
+
+test "exchange at a rate of one is the identity" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table), std.sys.Clock.Fixed } {
+        verify.property(.{ name: "exchange_one", seed: 6, trials: TRIALS }) { mut t =>
+            rate_of_one_is_the_identity_of_exchange(mut t) ?? false
+        }
+    }
+}
+
+test "parsing an amount's decimal text round-trips" {
+    let table = money.CurrencyTable.from_json(TABLE)?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(.{ name: "parse_text", seed: 7, trials: TRIALS }) { mut t => decimal_text_round_trips(mut t) ?? false }
+    }
+}
+
+// The grouping in `format_with` against a second implementation that counts from the right.
+priv fn grouped_by_reference(digits: str) -> str {
+    let out = ""
+    let bytes: [u8] = digits
+    for i in 0..bytes.len() {
+        let from_right = bytes.len() - i
+        if i > 0 && from_right % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+test "grouping matches a reference implementation" {
+    verify.compare<u64, str>(
+        .{ name: "grouping", seed: 8, trials: TRIALS },
+        { mut t: std.Tape => t.uint_span(0, 999_999_999_999_999) },
+        { n: u64 =>
+            let m = money.Money.new(decimal.Decimal.from_u64(n), money.DEFAULT_CURRENCY)
+            m.format_with(money.FormatOptions { unit: "", precision: 0, delimiter: ",", separator: ".", format: "%n" }) ?? ""
+        },
+        { n: u64 => grouped_by_reference("$n") },
+    )
+}

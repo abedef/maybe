@@ -1,0 +1,139 @@
+namespace balance
+
+// A model check with the `verify` package: on every sequence of daily actions up to `days` long,
+// `forward` ends each day where a passbook kept by hand ends it.
+//
+// NOT LOADED: package.blood lists this file under `unloaded`, because the `verify` package is
+// not a dependency. With verify 0.1.0 added, a bare `blood lint` reports 12 advice findings in
+// verify's own source, and ../ci.sh requires none. The README says how to switch it on. All
+// three tests passed on blood 0.0.19 with `blood pkg add verify --test` in place. Nothing
+// compiles this file while it is unloaded, so run it that way again before relying on it.
+
+/// A passbook: how many days have passed and the balance in ten-thousandths.
+@derive(Copy, Eq, std.Hash)
+priv struct Passbook {
+    day: i64,
+    units: i64,
+}
+
+/// What can happen to a depository account in a day.
+@derive(Copy, Eq, std.Hash)
+priv enum Happening { Deposit, Withdrawal, Reconciliation, Nothing }
+
+/// The passbook rules, for `days` days after the opening anchor.
+@derive(Copy)
+priv struct PassbookModel {
+    days: i64,
+}
+
+priv const OPENING_UNITS: i64 = 100_000
+priv const DEPOSIT_UNITS: i64 = 25_000
+priv const WITHDRAWAL_UNITS: i64 = 40_000
+priv const RECONCILED_UNITS: i64 = 70_000
+
+impl verify.Model<Passbook, Happening> for PassbookModel {
+    fn init(_m: Self, mut out: Vec<Passbook>) {
+        out.push(Passbook { day: 0, units: OPENING_UNITS })
+    }
+    fn actions(m: Self, s: Passbook, mut out: Vec<Happening>) {
+        if s.day >= m.days { return }
+        out.push(.Deposit)
+        out.push(.Withdrawal)
+        out.push(.Reconciliation)
+        out.push(.Nothing)
+    }
+    fn step(m: Self, s: Passbook, a: Happening) -> Option<Passbook> {
+        if s.day >= m.days { return .None }
+        let units = match a {
+            .Deposit => s.units + DEPOSIT_UNITS,
+            .Withdrawal => s.units - WITHDRAWAL_UNITS,
+            .Reconciliation => RECONCILED_UNITS,
+            .Nothing => s.units,
+        }
+        .Some(Passbook { day: s.day + 1, units })
+    }
+}
+
+impl verify.Named<Happening> for PassbookModel {
+    fn action_name(_m: Self, a: Happening) -> str {
+        match a {
+            .Deposit => "deposit",
+            .Withdrawal => "withdrawal",
+            .Reconciliation => "reconciliation",
+            .Nothing => "nothing",
+        }
+    }
+}
+
+priv fn units(n: i64) -> decimal.Decimal {
+    decimal.Decimal.from_i64_scale(n, 4) ?? decimal.Decimal.ZERO
+}
+
+priv fn closing_units(row: Row) -> i64 fails { std.Overflow } {
+    row.balance.checked_mul(decimal.Decimal.from_i64(10_000))?.to_i64_trunc()?
+}
+
+/// The calculator, fed one day at a time: the ledger so far and the day it has reached.
+priv struct Ledgered {
+    entries: Vec<Entry>,
+    day: i64,
+    days: i64,
+}
+
+impl verify.Sut<Passbook, Happening> for Ledgered {
+    fn reset(mut sut: Self) {
+        sut.entries = [Entry { kind: .OpeningAnchor, date: 0, amount: units(OPENING_UNITS), currency: "USD" }]
+        sut.day = 0
+    }
+    fn apply(mut sut: Self, a: Happening) fails { verify.Refused } {
+        if sut.day >= sut.days { fail verify.Refused {} }
+        sut.day += 1
+        match a {
+            // Money coming into an asset account is a negative transaction amount.
+            .Deposit => sut.entries.push(Entry { kind: .Transaction, date: sut.day, amount: units(-DEPOSIT_UNITS), currency: "USD" }),
+            .Withdrawal => sut.entries.push(Entry { kind: .Transaction, date: sut.day, amount: units(WITHDRAWAL_UNITS), currency: "USD" }),
+            .Reconciliation => sut.entries.push(Entry { kind: .Reconciliation, date: sut.day, amount: units(RECONCILED_UNITS), currency: "USD" }),
+            .Nothing => (),
+        }
+    }
+    fn observe(sut: Self) -> Passbook {
+        // A day with no entry adds no row, and the balance stands. A failed calculation reads
+        // as a balance the passbook can never show.
+        let rows = forward_at(Account { kind: .Depository, currency: "USD" }, sut.entries, [], [], 0) ?? []
+        let closing = match rows.get_view(rows.len() - 1) {
+            .Some(row) => closing_units(row) ?? std.i64.MIN,
+            .None => std.i64.MIN,
+        }
+        Passbook { day: sut.day, units: closing }
+    }
+}
+
+test "model check: forward keeps the passbook's balance on every path of five days" {
+    let sp = verify.spec<PassbookModel, Passbook, Happening>(PassbookModel { days: 5 })
+    let space = sp.explore(.{ name: "passbook" })
+    assert space.states_len() > 20
+    let sut = Ledgered { entries: [], day: 0, days: 5 }
+    sp.conform(space, mut sut, .{ name: "passbook" })
+}
+
+test "model check: a calculator that stops a day early is caught" {
+    let sp = verify.spec<PassbookModel, Passbook, Happening>(PassbookModel { days: 3 })
+    let found = sp.try_explore(.{ name: "passbook" })
+    let sut = Ledgered { entries: [], day: 0, days: 2 }
+    let proof = sp.try_conform(found.space, mut sut, .{ name: "passbook" })
+    assert proof is .Violated { .. }
+}
+
+test "verify.property: forward_at agrees with the reference, with rates from ExchangeRates.Memory" {
+    // The same comparison as the 300-ledger test in laws_tests.blood, with what that one lacks:
+    // `verify.property` runs natively, so it can provide `ExchangeRates.Memory`, and it shrinks
+    // a failing ledger.
+    verify.property(.{ name: "memory_rates", seed: 11, trials: 300 }) { mut t =>
+        let c = draw_case(mut t)
+        let quotes = draw_quotes(mut t, c) ?? []
+        let reference = provide { ExchangeRates.Memory(quotes) } {
+            reference_forward(c.account, c.entries, c.holdings, c.today) ?? []
+        }
+        (forward_at(c.account, c.entries, c.holdings, quotes, c.today) ?? []) == reference
+    }
+}

@@ -1,0 +1,62 @@
+namespace balance
+
+test "a rate is more than zero, and says what it was given otherwise" {
+    assert Rate.new(dec("1.2")?)?.value() == dec("1.2")?
+    let nothing = dec("0")?
+    let zero = try {
+        let _ = Rate.new(nothing)?
+        false
+    } catch {
+        NonPositiveRate { value } => value.is_zero(),
+    }
+    assert zero
+    let loss = dec("-0.8")?
+    let negative = try {
+        let _ = Rate.new(loss)?
+        false
+    } catch {
+        NonPositiveRate { value } => value == loss,
+    }
+    assert negative
+}
+
+test "a rate converts with one rounding to 4 places, half away from zero" {
+    let half = Rate.new(dec("0.5")?)?
+    assert half.convert(dec("0.0001")?)? == dec("0.0001")?
+    assert half.convert(dec("-0.0001")?)? == dec("-0.0001")?
+    assert half.convert(dec("0.00009")?)? == dec("0")?
+    assert Rate.new(dec("1.2")?)?.convert(dec("500")?)? == dec("600")?
+}
+
+test "rates in memory: the first quote for the pair and date, whatever the case of the codes" {
+    let quotes = [
+        quote("EUR", "USD", 10, "1.2")?,
+        quote("eur", "usd", 10, "9")?,
+        quote("USD", "EUR", 11, "0.8")?,
+    ]
+    provide { ExchangeRates.Memory(quotes) } {
+        assert ExchangeRates.find("eur", "USD", 10) == Option.Some(Rate.new(dec("1.2")?)?)
+        assert ExchangeRates.find("USD", "EUR", 11) == Option.Some(Rate.new(dec("0.8")?)?)
+        assert ExchangeRates.find("EUR", "USD", 11) is .None
+        assert ExchangeRates.find("EUR", "GBP", 10) is .None
+    }
+    provide { ExchangeRates.Empty } {
+        assert ExchangeRates.find("EUR", "USD", 10) is .None
+    }
+}
+
+test "only an amount above zero is a rate" (seed: u64, mut t: std.Tape) {
+    // Sixteen amounts a seed, so that zero (one draw in eight) is among them.
+    for _round in 0..16 {
+        let amount = draw_amount(mut t)
+        assert (try Rate.new(amount)).is_ok() == amount.is_positive()
+    }
+}
+
+test "converting at a rate of 1 is the same as storing the amount" (seed: u64, mut t: std.Tape) {
+    // Sixteen amounts a seed, so that ties at the fifth place (two draws in eight) are among them.
+    for _round in 0..16 {
+        let amount = draw_amount(mut t)
+        assert Rate.new(decimal.Decimal.ONE)?.convert(amount)? == stored(amount)?
+    }
+}

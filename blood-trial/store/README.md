@@ -1,0 +1,322 @@
+# store
+
+> **After the merge into the workspace** (supersedes anything below that says otherwise):
+> `../ci.sh` now lints our own packages by name (`blood lint money money.laws balance store`),
+> so dependencies that fail Blood's lint (`verify`, `tls`) no longer block the gate. `ci.sh`
+> passes with 161 tests across the workspace. `store` was adapted to the reworked `balance` API (`forward_at`, `Quote`, `FlowsFactor`).
+
+Step 4 of the Blood porting trial: read and write this app's money data in PostgreSQL from Blood,
+with exact decimals. It uses Blood's own `sql`, `sql.pg`, `pg` and `decimal` packages (blood
+0.0.19) against PostgreSQL 16.16.
+
+**Result:** it works. All 33 tests pass, 27 of them against a real server; with the server
+unreachable or `DATABASE_URL` unset, exactly those 27 fail. `numeric(19,4)`, `date`, `uuid`,
+`text`, `boolean`, `jsonb`, `timestamp`, `timestamptz` and NULL all round-trip exactly, and the
+generated columns on `balances` come back equal to what the Ruby tests expect for all 19 fixture
+runs. Two things did not go cleanly: no Postgres type beyond bool, integer, float, text and bytea
+maps out of the box, and the workspace's `ci.sh` cannot pass once a package depends on `pg` (see
+[ci.sh](#cish)).
+
+## Public API
+
+Everything that touches the database declares `needs { sql.Db }` and `fails { sql.Error }`. The
+caller supplies the database with a `provide` block; nothing in this package opens a connection.
+
+```blood
+provide { sql.pg.Open(config) } {
+    let account = store.Account.insert(store.NewAccount { family_id, name: "Checking", accountable_type: "Depository", currency: "USD" }, now)?
+    let rows = balance.calculate(ledger, entries, holdings, rates, today)?
+    let done = store.materialize(account.id, rows, now)?
+    let stored = store.Balance.for_account(account.id, "USD")?
+    stored[0].end_balance.value   // decimal.Decimal, computed by Postgres
+}
+```
+
+Column types (`types.blood`). Each is a one-field wrapper that implements `sql.FromVal`,
+`sql.ToVal` and `sql.Param`, so it works as a `@derive(sql.Row)` field, inside `Option<T>`, and as
+a `$name` hole in `sql"..."`:
+
+| Type | Field | Constructors |
+|---|---|---|
+| `store.Numeric` | `value: decimal.Decimal` | `Numeric.parse(str)` |
+| `store.Date` | `value: pg.Date` | `Date.from_ymd(y, m, d)`, `Date.from_days(i64)`, `Date.parse(str)`; `d.days()` |
+| `store.Uuid` | `value: pg.Uuid` | `Uuid.parse(str)` |
+| `store.Jsonb` | `value: pg.Jsonb` | `Jsonb.parse(str)` |
+| `store.Timestamptz` | `value: pg.Timestamptz` | `Timestamptz.parse(str)` |
+| `store.Timestamp` | `micros: i64` | `Timestamp.parse(str)`; `t.to_text()` |
+
+Every constructor fails `sql.Error.Decode` on bad input, except `Date.from_days`, which fails
+`sql.Error.Usage` outside the years 1 to 9999. `Timestamp` and `Timestamptz` have public fields, so
+one outside those years can be built; binding it as a parameter fails `sql.Error.Usage`, because
+Postgres would store it and nothing here could read it back.
+
+Rows and queries:
+
+- `store.migrate() -> u64`: creates `accounts`, `entries` and `balances` (`schema.blood`) through
+  `sql.migrate`. Returns 3 the first time and 0 after. For tests only: Rails owns the real schema.
+- `store.Account`, `store.NewAccount`, `Account.insert(new, now) -> Account`,
+  `Account.find(id) -> Option<Account>`.
+- `store.Entry`, `store.NewEntry`, `Entry.insert(new, now) -> Entry`,
+  `Entry.for_account(account_id) -> Vec<Entry>` (oldest first; same-day entries by `created_at`,
+  then by `id`, which is random).
+- `store.Balance` (includes the four generated columns),
+  `Balance.for_account(account_id, currency) -> Vec<Balance>`,
+  `Balance.upsert_all(account_id, rows: [balance.Row], now) -> i64`,
+  `Balance.purge_outside(account_id, oldest, newest) -> i64`. `upsert_all` is all or nothing even
+  outside a transaction. It overwrites every amount and `updated_at` of an existing row and keeps
+  its `id` and `created_at`.
+- `store.materialize(account_id, rows: [balance.Row], now) -> Materialized`: the forward path of
+  `Balance::Materializer#materialize_balances` without holdings. One transaction: upsert on
+  `(account_id, date, currency)`, delete balances outside the calculated date range, copy the
+  newest `end_balance` and `end_cash_balance` onto the account (the newest balance in the
+  account's own currency; zero if there is none).
+
+Where `materialize` differs from the Ruby, or matches it in a way worth knowing:
+
+- Like `account.update!`, the account row is written only when one of the two amounts changes, so
+  a sync that changes nothing leaves `accounts.updated_at` alone. This follows how Rails treats an
+  unchanged record; it was not checked against a running Rails.
+- `updated_at` on the account is the caller's `now`, the same instant the balances get. Rails
+  reads the clock a second time.
+- Two rows for the same date and currency in one call are both applied and the later one wins.
+  Rails sends one statement, which Postgres refuses (SQLSTATE 21000). The calculator emits one row
+  per date, so this only matters to a caller that builds rows by hand.
+- With no rows nothing is purged, as in Ruby (`date < NULL OR date > NULL` matches nothing).
+- The purge covers every currency of the account, as in Ruby, and no other account.
+
+Two conventions the caller must know:
+
+- `balance.Row.date` is read as **days since 1970-01-01**. The `balance` package accepts any day
+  numbering; this package fixes one.
+- The current time is a parameter (`now: Timestamp`), not `std.sys.Clock`. The pool reads
+  `std.sys.Clock` for its timeouts, so a test cannot fix the clock for the store alone, and the
+  tests assert `created_at` and `updated_at` exactly.
+
+## How to run
+
+```sh
+export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:15708/blood_dev'
+blood test store            # 33 tests, about 3 s
+blood lint store            # ok: 0 lint findings
+blood bench store           # two codec benchmarks
+```
+
+Without `DATABASE_URL` every database test fails with
+`DATABASE_URL is not set: export the URL of the Postgres server to test against`.
+
+Tests are safe to run beside other checkouts on the same server. Each test opens one connection
+and sets `search_path` to `pg_temp`, so every table it creates is a temporary table in that
+session's private schema. Postgres drops it when the connection closes, whether the test passed,
+failed or crashed. Nothing is ever created in `public`. One test checks this from a second
+connection.
+
+## Postgres types
+
+"Out of the box" means `@derive(sql.Row)` and `sql"..."` handle it with no code in this package.
+
+| Postgres type | Blood type | Out of the box | How it maps |
+|---|---|---|---|
+| `numeric(19,4)` | `decimal.Decimal` in `store.Numeric` | No | Text both ways. Decoded with `Decimal.parse_exact`, sent tagged with the numeric OID. Exact, scale 4 kept. |
+| `date` | `pg.Date` in `store.Date` | No | `pg.Date.parse` / `to_text`. Years 1 to 9999. |
+| `uuid` | `pg.Uuid` in `store.Uuid` | No | `pg.Uuid.parse` / `to_text`. Lowercase out, either case in. |
+| `jsonb` | `pg.Jsonb` in `store.Jsonb` | No | Validated text. Postgres reorders keys and respaces, so compare parsed values, not input text. |
+| `timestamptz` | `pg.Timestamptz` in `store.Timestamptz` | No | Microseconds since the epoch. Correct in a non-UTC session (tested with `Asia/Kolkata`). Years 1 to 9999. |
+| `timestamp` (Rails `datetime`) | `store.Timestamp` | No, and `pg` has no type for it | Appends `Z` and reuses `pg.Timestamptz.parse`; strips the `Z` to send. Microseconds kept. Years 1 to 9999; unchanged by the session zone (tested with `America/New_York`). |
+| `text`, `character varying` | `str` | Yes | |
+| `boolean` | `bool` | Yes | |
+| `integer` | `i32` | Yes | Range-checked on decode. |
+| NULL in any of the above | `Option<T>` | Yes, once `T` maps | A NULL read into a non-`Option` field fails `sql.Error.Decode`. |
+| generated columns | same as the column type | Yes for reading | They cannot be written; `@derive(sql.Table)` does not know that (below). |
+
+Each wrapper is sent as text tagged with its own type OID (numeric 1700, date 1082, uuid 2950,
+jsonb 3802, timestamp 1114, timestamptz 1184). One test pins those OIDs without a database and
+another asks Postgres for `pg_typeof` of each parameter. The tag matters: a `Jsonb` sent as `json`
+still inserts, but `doc = $doc` then fails because `json` has no equality operator.
+
+**Why the wrappers.** `sql.pg` returns every value that is not a bool, integer, float or bytea as
+`sql.Val.Text`. `decimal.Decimal` and the `pg` value types do not implement `sql.FromVal` or
+`sql.ToVal`, and the orphan rule stops this package from adding those impls. `types.blood` is
+about 200 lines, written once.
+
+**What Postgres does with more than 4 decimal places.** It rounds to the column's scale, ties
+away from zero: `2.50005` is stored as `2.5001`, `-2.50005` as `-2.5001`, `0.00025` as `0.0003`.
+A value that needs a 20th digit after rounding (`1000000000000000`, or
+`999999999999999.99995`) is refused with SQLSTATE 22003 `numeric field overflow`; nothing is
+truncated. To predict the stored value in Blood use
+`round_dp_with(4, .HalfAwayFromZero)`. Plain `round_dp(4)` rounds half to even and gives `0.0002`
+for `0.00025`. I verified what Postgres does with the value it receives. I did not run Rails, so
+whether ActiveRecord rounds before sending is unverified.
+
+**Decimal range.** `numeric(19,4)` always fits `decimal.Decimal` (19 digits against about 28).
+An unconstrained `numeric`, such as `exchange_rates.rate`, may not. This package then fails
+`sql.Error.Decode` rather than round: `NaN`, a 33-digit value and a 32-place fraction are all
+refused in the tests.
+
+## Obstacles
+
+Exact text from blood 0.0.19.
+
+1. **No impl for foreign types.** `impl sql.FromVal for decimal.Decimal` is refused:
+   `[check] rejected orphan_impl: impl defines neither the trait nor an uncovered local type in this package (store.sql_FromVal_for_decimal_Decimal)`.
+   Deriving a row with a `decimal.Decimal` field gives
+   `[check] rejected trait_impl: no impl of `sql.FromVal` for `decimal.Decimal` (store.Row_for_Probe)`
+   with the hint ``write `impl sql.FromVal for decimal.Decimal { ... }` ``, which is the impl the
+   orphan rule refuses.
+2. **`ci.sh` fails at the lint step.** See [ci.sh](#cish).
+3. **A failed `assert` skips cleanup.** In a native test a failed `assert` ends the test without
+   running `defer` or a layer's `defer`. My first harness created a schema per test and dropped
+   it in a layer `defer`; every failing test left its schema on the shared server (15 of them
+   before I noticed; I dropped them). A failure through `?` does run cleanup. This is why the
+   harness now uses the session's temporary schema.
+4. **No `search_path`, no connect hook.** `pg.Config` has no `options` field and
+   `Config.from_url` rejects it: `Error.Config { 0: unknown PostgreSQL URL parameter 'options' }`.
+   The pool has no on-connect callback. Unqualified table names can only be redirected with
+   `SET search_path` on a session, which is why the tests use a pool of one connection. An app
+   that needs a non-default schema on every pooled connection has no supported way to get it.
+5. **A helper cannot provide a service to its closure.** `in_sandbox() { ...sql... }` with the
+   `provide` inside the helper is refused:
+   ``[check] rejected service_wiring: this call needs `sql.Db`, which the enclosing definition does not hold``.
+   A layer argument is checked the same way, so `provide { std.sys.Host, sql.pg.Open(one_connection()?) }`
+   is refused (`needs `std.sys.Env``) and each test nests two `provide` blocks.
+6. **A layer `let` needs a type.** `let schema = create_sandbox()?` inside a layer:
+   ``[load] rejected syntax_error: expected `:`, found `=` ``.
+7. **`errdefer` cannot guard a linear value that is later moved.**
+   `errdefer sql.Batch.discard(move batch)` followed by `sql.Batch.run(move batch)`:
+   ``[access] rejected use_after_move: use of moved value `batch` (moved at expr 6) — `.clone()` `batch` before moving it``.
+   `upsert_all` builds every statement first so nothing can fail while the batch is open.
+8. **Error mapping is coarse.** `sql.Error` is a payload-free enum. Numeric overflow on a write
+   (22003) arrives as `sql.Error.Decode`. A missing database (3D000) arrives as
+   `sql.Error.Internal`. `sslmode=require` against this server arrives as `sql.Error.Connection`
+   with no detail; only `pg.connect` directly says `Error.Tls { 0: server refused SSL/TLS connection }`.
+   The server's SQLSTATE, message and constraint name are on `sql.pg.Pg.last_server_error()`,
+   which is one slot per pool that concurrent errors overwrite.
+9. **An uncaught failure in a test is not named.** A test that ends on `?` prints
+   `returned error unknown (tag 3), propagated by '?' or 'fail'`, with no error type or variant.
+10. **`@derive(sql.Table)` does not fit these tables.** It compiles with the wrapper types and
+    its read helpers work (`T.cols()`, `T.find(id)`). `T.insert` writes every field including
+    generated columns, which Postgres refuses with SQLSTATE 428C9, surfaced as `sql.Error.Usage`.
+    There is no attribute for a generated or database-defaulted column. `T.create_table_sql`
+    emits `TEXT` for every wrapper type.
+11. **`sql.migrate` and Rails share a table name.** `sql.migrate` keeps
+    `schema_migrations (version, name, checksum)`. Rails has `schema_migrations (version)`. I
+    did not run them against one schema; do not.
+12. **`sql.insert_many` has no `ON CONFLICT`.** The upsert is one statement per row, queued in a
+    `sql.Batch` and sent in one round trip.
+13. **A borrowed view from a helper does not pass through a non-`Copy` result.**
+    `Jsonb.parse(text_of(v)?)?` in `from_val`:
+    `[access] rejected view_escapes: borrowed view (borrowed at expr 3)`. The five `Copy`
+    wrappers accept the same line; `Jsonb` needs `.to_owned()` first.
+14. **Adding the packages needs grants.** `blood pkg add sql.pg` stops with
+    `pkg: authority approval required (no files modified)` and prints the lines to paste. Pasting
+    all of them fails with `pkg: ./workspace.blood: 8:9: 'grants' names 'tls' twice`; two grants
+    were enough (they are in `../workspace.blood`).
+15. **A tape test cannot cover these codecs, and blocks four test modes.** A
+    `test "..." (seed: u64, mut t: std.Tape)` runs only on the VM, and the VM refuses
+    `pg.Timestamptz.to_text`: `refused ...: host effects require native execution` (the `pg.Date`
+    and `decimal` codecs do run there). Worse, with one tape test in the package,
+    `blood test store --release`, `--guard`, `--asan` and `--ubsan` each end
+    `refused=1` and exit 2 (`tape, search and trace require VM execution`). The two round-trip
+    property tests here are therefore plain seeded tests, `test "..." (seed: u64)` with
+    `std.rand.seeded(seed)`: eight seeds by default, more with `--seeds`.
+16. Small ones: `blood map --sig 'sql.*'` fails with `'store/' matched no files` until the
+    package has a source file. The `pg` README says `Conn.connect`; the function is `pg.connect`.
+    `std.text.show(sql.Error.Decode)` is `"Error.Decode"`. `dbg(x)` on a type without `Show` is
+    refused as a bare `type_mismatch` with no explanation.
+
+Not an obstacle: connecting. `Config.from_url` plus `sql.pg.Open` connected on the first try with
+SCRAM-SHA-256 over plain TCP (`sslmode=prefer` falls back when the server answers `N`).
+
+## Not tested
+
+- **TLS.** This server has `ssl = off`. `sslmode=require` fails as described above. No TLS
+  handshake was exercised, and the `pg` and `tls` packages call their own TLS and SCRAM crypto
+  "early pre-alpha and unaudited. Do not use them in production."
+- More than one connection, concurrent transactions, pool exhaustion, PgBouncer.
+- Large result sets and network latency. The benchmarks cover the text codec only.
+- Data written by Rails. Every row here was written by Blood.
+- Linux. Everything ran on macOS arm64.
+- IPv6. The `pg` README says it dials IPv4 only.
+
+## Toolchain
+
+| Command | Result |
+|---|---|
+| `blood check` | `ok: check` |
+| `blood lint money balance store` | `ok: 0 lint findings` |
+| `blood lint` (bare) | 9 advice findings, all in the `tls` dependency |
+| `blood lint --fix --dry-run store` | `ok: 0 lint findings`, nothing to fix |
+| `blood lint --dead store` | `total: 2 dead`, the two `bench_*` functions (0 once they are named with `--entry`); 42 definitions only tests use. |
+| `blood map --smells store` | `zero_prod_callers` lists every public function: true, no app calls this package yet. `max_cc=4` (`Balance.upsert_all`). |
+| `blood map --hotspots store` | Most-used definitions are `Uuid` (20 callers) and `Timestamp` (17). Highest complexity 4. |
+| `blood show --callers store.materialize` | Tests only. `Balance.upsert_all` has one production caller, `materialize`. |
+| `blood test store --guard`, `--asan`, `--ubsan`, `--release` | 33 passed each |
+| `blood test store --slowest 5` | Slowest is the fixture test, about 320 ms; the rest are under 200 ms |
+| `blood bench store` | Parse one numeric cell 6.9 ns; encode one numeric parameter 52 ns |
+| `BLOOD_NO_VERDICT_CACHE=1 blood test` | `passed=94 failed=0` (money 41, balance 20, store 33) |
+
+**Mutation check.** The tests were checked by breaking the code one line at a time: 75 changes in
+all, across the codecs (parser, type OIDs, range limits, the `Z` trick), the SQL (swapped columns,
+each `SET` line of the upsert, the purge condition and its account scope, sort orders, the
+currency filters, the zero fallback, the transaction), the schema (a sign in a generated column,
+a column's scale, the unique index, a default, the two foreign keys) and the sandbox layer. Every
+one now fails at least one test.
+
+The first version of the suite (22 tests) let 14 of the first 44 through. An independent audit
+added the tests that catch them: `Date.from_days` at both ends of its range; the wire type of
+each wrapper; same-day entry order; an upsert that changes every column of an existing row; a
+purge that must not reach another account; an account with a newer balance in another currency
+and one with none in its own; `for_account` by currency; column scales, defaults and the
+`ON DELETE CASCADE` on `balances`. The same audit found three things in the code: the account row
+was rewritten, and its `updated_at` moved, on every sync even when nothing changed; a timestamp
+outside the years 1 to 9999 could be written but never read back; and `Entry.for_account` was
+documented as returning same-day entries in insertion order, which it does not promise.
+
+### ci.sh
+
+`../ci.sh` exits 1 at its lint step. It requires bare `blood lint` to print
+`ok: 0 lint findings`. As soon as workspace code reaches the `tls` package, which every use of
+`pg` does, `blood lint` also reports that dependency's own findings:
+
+```
+tls.Cert: advice lint[large_copy_struct] (tls.Cert): `@derive(Copy)` struct `tls.Cert` is 120 bytes (limit 64 bytes)
+```
+
+There are nine, all in `tls`, none fixable from here. A two-line project that calls
+`tls.TrustStore.from_pem` reproduces it. `check` and the full uncached test run pass.
+
+Nothing outside this folder was changed to make the gate green; it needs a decision at the
+workspace root. Both fixes were run end to end in a throwaway copy of the workspace, and both end
+`ok listed=0 picked=94 executed=94 passed=94 failed=0 skipped=0 refused=0`:
+
+1. Have `ci.sh` lint the members by name: `blood lint money balance store`. It prints
+   `ok: 0 lint findings`, every rule stays on for our own code, and the list needs a new name
+   when a package is added.
+2. Add this file at the workspace root:
+
+   ```json
+   {"allow": ["large_copy_struct", "unmarked_copy", "unused_fails"]}
+   ```
+
+   The allow list is global: it also silences those three rules in `money`, `balance` and `store`.
+
+`blood-lint.json` is only read from the workspace root (a copy in this folder is ignored), and
+there is no per-package form.
+
+## Is this layer ready to build an application on?
+
+For the trial's question, yes: Blood can read and write this app's money data exactly, and the
+code to do it is small (about 620 lines of library, 1,490 of tests).
+
+For a production application, not yet:
+
+- The vendor says the TLS and SCRAM code is unaudited and not for production. A managed Postgres
+  that requires TLS depends on it.
+- Every non-trivial column type needs a hand-written wrapper, and `timestamp` has no library type
+  at all.
+- Failures lose their detail on the way up (item 8), which will hurt in operations.
+- Schema selection, generated columns in `sql.Table`, and upserts in bulk helpers are missing.
+- Blood is pre-alpha with no compatibility promise; this was written against 0.0.19 only.
+
+What worked better than expected: the first connection, exact decimals with no float anywhere,
+`sql"..."` parameters, transactions that roll back on any failure, the `provide` layering
+(the sandbox is a four-line layer that forwards `sql.Db`), and one-round-trip batches.

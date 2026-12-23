@@ -8,18 +8,31 @@ pub const DEFAULT_LOCALE: str = "en"
 /// `separator` before the `precision` fraction digits.
 pub struct FormatOptions {
     pub unit: str,
-    pub precision: u8,
+    pub precision: Precision,
     pub delimiter: str,
     pub separator: str,
     pub format: str,
 }
 
-/// The options `format` uses for `m` in `locale`: the currency's own, then the locale
-/// overrides (EUR in `nl`/`pt` reads `€ 1.000,12`; EUR in `en`/`en_IE` reads `€1,000.12`).
-/// Locales match by exact name. To override further, build on the result:
-/// `money.FormatOptions { precision: 0, ..m.format_options("en") }`.
-pub fn Money.format_options(m: Money, locale: str) -> FormatOptions {
-    let c = m.currency
+/// How a locale writes euro amounts, where it differs from the currency's own style.
+@derive(Copy)
+priv enum EuroStyle { Continental, English, Table }
+
+priv fn euro_style(locale: str) -> EuroStyle {
+    if locale == "nl" || locale == "pt" {
+        .Continental
+    } else if locale == "en" || locale == "en_IE" {
+        .English
+    } else {
+        .Table
+    }
+}
+
+/// The options for `c` in `locale`: the currency's own, then the locale overrides (EUR in
+/// `nl`/`pt` reads `€ 1.000,12`; EUR in `en`/`en_IE` reads `€1,000.12`). Locales match by
+/// exact name. To override further, build on the result:
+/// `money.FormatOptions { precision: 0, ..currency.format_options("en") }`.
+pub fn Currency.format_options(c: Currency, locale: str) -> FormatOptions {
     let base = FormatOptions {
         unit: c.unit(),
         precision: c.default_precision,
@@ -27,38 +40,53 @@ pub fn Money.format_options(m: Money, locale: str) -> FormatOptions {
         separator: c.separator.clone(),
         format: c.default_format.clone(),
     }
-    if c.iso_code != "EUR" { return base }
-    if locale == "nl" || locale == "pt" {
-        FormatOptions { delimiter: ".", separator: ",", format: "%u %n", ..base }
-    } else if locale == "en" || locale == "en_IE" {
-        FormatOptions { delimiter: ",", separator: ".", ..base }
-    } else {
-        base
+    if c.code != EURO { return base }
+    match euro_style(locale) {
+        .Continental => FormatOptions { delimiter: ".", separator: ",", format: "%u %n", ..base },
+        .English => FormatOptions { delimiter: ",", separator: ".", ..base },
+        .Table => base,
     }
+}
+
+/// The options `format` uses for `m` in `locale` (see `Currency.format_options`).
+pub fn Money.format_options(m: Money, locale: str) -> FormatOptions needs { Currencies } fails { UnknownCurrency } {
+    Currencies.get(m.currency)?.format_options(locale)
 }
 
 /// `m` as display text for `locale`, e.g. `$1,000.90`. Rounds half up (away from zero) to the
 /// currency's precision. A negative amount gets `-` before the whole text (`-$1,000.00`)
 /// unless it rounds to zero.
-pub fn Money.format(m: Money, locale: str) -> str fails { decimal.InvalidScale, std.Overflow } {
-    m.format_with(m.format_options(locale))?
+pub fn Money.format(m: Money, locale: str) -> str needs { Currencies } fails { UnknownCurrency, std.Overflow } {
+    m.format_with(m.format_options(locale)?)?
 }
 
 /// `m` as display text with explicit options (see `format_options`).
-pub fn Money.format_with(m: Money, options: FormatOptions) -> str fails { decimal.InvalidScale, std.Overflow } {
-    let rounded = m.amount.abs().rescale(options.precision, .HalfAwayFromZero)?
+pub fn Money.format_with(m: Money, options: FormatOptions) -> str fails { std.Overflow } {
+    // A `Precision` is a valid scale, so `InvalidScale` cannot be raised.
+    let rounded = m.amount.abs().rescale(options.precision, .HalfAwayFromZero) catch {
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
     let digits = rounded.to_str()
     let split = digits.find(".") ?? digits.len()
-    let whole: view str = digits[0..split]
-    let number = ""
-    for i in 0..whole.len() {
-        if i > 0 && (whole.len() - i) % 3 == 0 { number.push(options.delimiter) }
-        number.push(whole[i..i + 1])
-    }
+    let number = grouped(digits[0..split], options.delimiter)
     if split < digits.len() {
         number.push(options.separator)
-        number.push(digits[split + 1..digits.len()])
+        number.push(digits[split + 1..])
     }
     let text = options.format.replace("%n", number).replace("%u", options.unit)
-    if m.amount.is_negative() && !rounded.is_zero() { "-$text" } else { text }
+    if m.is_negative() && !rounded.is_zero() { "-$text" } else { text }
+}
+
+/// `whole` with `delimiter` between each group of three digits, counted from the right.
+priv fn grouped(whole: view str, delimiter: str) -> str
+    requires !whole.is_empty()
+    ensures { r => r.len() >= whole.len() }
+{
+    let number = ""
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { number.push(delimiter) }
+        number.push(whole[i..i + 1])
+    }
+    number
 }

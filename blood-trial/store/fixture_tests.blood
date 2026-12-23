@@ -1,0 +1,183 @@
+namespace store
+
+// Every case of ../fixtures/balance_forward.json, end to end: the Blood calculator's rows are
+// written with `materialize`, and what Postgres then holds is compared with the rows the Ruby
+// tests expect. The generated columns in particular are compared as Postgres computed them, where
+// the `balance` package's own fixture test recomputes them in Blood.
+
+priv const FIXTURE: str = "balance_forward.json"
+priv const EXPECTED_RUNS: u64 = 19
+// Expected rows found in Postgres and expected amounts compared with a stored column. The same
+// totals as `balance/fixture_tests.blood`, which pins them for the same reason: a field that is
+// misspelt in an expected row would otherwise go uncompared.
+priv const EXPECTED_ROWS: u64 = 48
+priv const EXPECTED_AMOUNTS: u64 = 664
+
+/// The amount columns an expected row may list, by their column names.
+priv const AMOUNT_COLUMNS: [str; 15] = [
+    "balance", "cash_balance", "start_cash_balance", "start_non_cash_balance",
+    "start_balance", "end_cash_balance", "end_non_cash_balance", "end_balance",
+    "cash_inflows", "cash_outflows", "non_cash_inflows", "non_cash_outflows",
+    "net_market_flows", "cash_adjustments", "non_cash_adjustments",
+]
+
+@derive(Copy)
+priv struct Tally {
+    runs: u64,
+    rows: u64,
+    amounts: u64,
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { NotFound } {
+    let field = v.get(key)?
+    let .Some(s) = field.as_str() else { fail NotFound {} }
+    s
+}
+
+priv fn amount(v: std.json.Value, key: str) -> decimal.Decimal fails { NotFound, Malformed, std.Overflow } {
+    decimal.Decimal.parse(text(v, key)?)?
+}
+
+priv fn offset_day(v: std.json.Value, today: i64) -> i64 fails { NotFound } {
+    let field = v.get("date_offset")?
+    let .Some(offset) = field.as_i64() else { fail NotFound {} }
+    today + offset
+}
+
+/// The stored value of the column called `column`.
+priv fn column_value(b: Balance, column: str) -> decimal.Decimal fails { NotFound } {
+    match column {
+        "balance" => b.balance.value,
+        "cash_balance" => {
+            let .Some(cash) = b.cash_balance else { fail NotFound {} }
+            cash.value
+        },
+        "start_cash_balance" => b.start_cash_balance.value,
+        "start_non_cash_balance" => b.start_non_cash_balance.value,
+        "start_balance" => b.start_balance.value,
+        "end_cash_balance" => b.end_cash_balance.value,
+        "end_non_cash_balance" => b.end_non_cash_balance.value,
+        "end_balance" => b.end_balance.value,
+        "cash_inflows" => b.cash_inflows.value,
+        "cash_outflows" => b.cash_outflows.value,
+        "non_cash_inflows" => b.non_cash_inflows.value,
+        "non_cash_outflows" => b.non_cash_outflows.value,
+        "net_market_flows" => b.net_market_flows.value,
+        "cash_adjustments" => b.cash_adjustments.value,
+        "non_cash_adjustments" => b.non_cash_adjustments.value,
+        _ => fail NotFound {},
+    }
+}
+
+priv fn read_entries(c: std.json.Value, today: i64) -> Vec<balance.Entry> fails { NotFound, Malformed, std.Overflow, balance.UnknownEntryKind } {
+    let list = c.get("entries")?
+    let entries: Vec<balance.Entry> = []
+    for i in 0..list.len() {
+        let e = list.at(i)?
+        let kind = balance.EntryKind.from_name(text(e, "type")?)?
+        // A valuation records the balance; the Ruby helper stores it as the entry amount.
+        let value = if kind.is_valuation() { amount(e, "balance")? } else { amount(e, "amount")? }
+        entries.push(balance.Entry { kind, date: offset_day(e, today)?, amount: value, currency: text(e, "currency")? })
+    }
+    entries
+}
+
+priv fn read_holdings(c: std.json.Value, today: i64) -> Vec<balance.Holding> fails { NotFound, Malformed, std.Overflow } {
+    let list = c.get("holdings")?
+    let holdings: Vec<balance.Holding> = []
+    for i in 0..list.len() {
+        let h = list.at(i)?
+        holdings.push(balance.Holding { date: offset_day(h, today)?, amount: amount(h, "amount")?, currency: text(h, "currency")? })
+    }
+    holdings
+}
+
+priv fn read_rates(c: std.json.Value, today: i64) -> Vec<balance.Quote> fails { NotFound, Malformed, std.Overflow, balance.NonPositiveRate } {
+    let list = c.get("exchange_rates")?
+    let rates: Vec<balance.Quote> = []
+    for i in 0..list.len() {
+        let r = list.at(i)?
+        rates.push(balance.Quote { from: text(r, "from")?, to: text(r, "to")?, date: offset_day(r, today)?, rate: balance.Rate.new(amount(r, "rate")?)? })
+    }
+    rates
+}
+
+/// One run: one case with one account. Calculates, materializes, and compares what Postgres
+/// stored with the case's expected rows.
+priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, mut tally: Tally) needs { sql.Db, std.test.Asserts } fails { sql.Error, NotFound, Malformed, std.Overflow, balance.UnknownAccountKind, balance.UnknownEntryKind, balance.NonPositiveRate } {
+    let now = Timestamp.parse("2025-03-10 09:00:00")?
+    let family = Uuid.parse("8f14e45f-ceea-467f-a9d1-0a1b2c3d4e5f")?
+    let stored_account = Account.insert(NewAccount { family_id: family, name: label.clone(), accountable_type: text(a, "type")?, currency: text(a, "currency")? }, now)?
+    // Postgres derives the classification from the type with its own CASE expression.
+    std.test.assert_eq_str("$label classification", stored_account.classification ?? "", text(a, "classification")?)
+
+    let ledger = balance.Account { kind: balance.AccountKind.from_name(text(a, "type")?)?, currency: text(a, "currency")? }
+    let rows = balance.forward_at(ledger, read_entries(c, today)?, read_holdings(c, today)?, read_rates(c, today)?, today)?
+    let done = materialize(stored_account.id, rows, now)?
+    std.test.assert_eq("$label rows written", done.upserted.to_u64(), rows.len())
+
+    let stored = Balance.for_account(stored_account.id, ledger.currency)?
+    let expected = c.get("expected")?
+    std.test.assert_eq("$label stored row count", stored.len(), expected.len())
+    let factor_field = a.get("expected_flows_factor")?
+    let .Some(flows_factor) = factor_field.as_i64() else { fail NotFound {} }
+    for i in 0..expected.len() {
+        let want = expected.at(i)?
+        let date = Date.from_days(offset_day(want, today)?)?
+        let found: u64 = 0
+        for row in stored {
+            if row.date != date { continue }
+            found += 1
+            std.test.assert_eq("$label flows_factor", row.flows_factor.to_i64(), flows_factor)
+            let compared: u64 = 0
+            for column in AMOUNT_COLUMNS {
+                if want.get_view(column).is_none() { continue }
+                let got = column_value(row, column)?
+                let wanted = amount(want, column)?
+                std.test.assert_eq("$label ${date.value.to_text()} $column: stored ${got.to_str()}, want ${wanted.to_str()}", got, wanted)
+                compared += 1
+            }
+            // Every field of the expected row was compared; `date_offset` is the one non-amount.
+            std.test.assert_eq("$label has an expected field the test does not know", compared + 1, want.len())
+            tally.amounts += compared
+            tally.rows += 1
+        }
+        std.test.assert_eq("$label rows stored for ${date.value.to_text()}", found, 1u64)
+    }
+
+    // The account carries the newest row's end balances, copied from the generated columns.
+    let .Some(synced) = Account.find(stored_account.id)? else { fail NotFound {} }
+    let newest = stored[stored.len() - 1]
+    assert synced.balance == .Some(newest.end_balance)
+    assert synced.cash_balance == .Some(newest.end_cash_balance)
+    tally.runs += 1
+}
+
+test "fixture: Postgres stores and computes every expected balance row" {
+    provide { std.sys.Host } {
+        let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE))?)?
+        let today = Date.from_ymd(2025, 3, 10)?.days()
+        let tally = Tally { runs: 0, rows: 0, amounts: 0 }
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let cases = root.get("cases")?
+            for ci in 0..cases.len() {
+                let c = cases.at(ci)?
+                let id = text(c, "id")?
+                if c.get_view("account").is_some() {
+                    check_run(id, c, c.get("account")?, today, mut tally)?
+                } else {
+                    let variants = c.get("account_variants")?
+                    for vi in 0..variants.len() {
+                        let a = variants.at(vi)?
+                        check_run("$id/${text(a, "variant_id")?}", c, a, today, mut tally)?
+                    }
+                }
+            }
+            assert count("accounts")? == 19
+        }
+        assert tally.runs == EXPECTED_RUNS
+        assert tally.rows == EXPECTED_ROWS
+        assert tally.amounts == EXPECTED_AMOUNTS
+    }
+}

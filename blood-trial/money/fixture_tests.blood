@@ -4,28 +4,24 @@ namespace money
 // input into a `Got`; `verify` compares it with the case's expectation. Nothing outside this
 // file knows about fixtures.
 
-const FIXTURE_NAME: str = "money.json"
-const TABLE_NAME: str = "currencies_full.json"
+priv const FIXTURE_NAME: str = "money.json"
 
-// Date handed to `exchange_to` when the case leaves the date null ("today" in Ruby).
-const TODAY: str = "2026-12-23"
-
-struct Skip { id: str, reason: str }
+priv struct Skip { id: str, reason: str }
 
 // Cases that are deliberately not executed, each with its reason. Empty: all 64 run.
-fn skip_list() -> Vec<Skip> {
+priv fn skip_list() -> Vec<Skip> {
     let skips: Vec<Skip> = []
     skips
 }
 
 @derive(std.Eq, std.Show)
-struct BadFixture { why: str }
+priv struct BadFixture { why: str }
 
 @derive(Copy)
-struct Tally { executed: u64, skipped: u64 }
+priv struct Tally { executed: u64, skipped: u64 }
 
 // What an operation produced. `Raised` carries the Ruby exception class the failure stands for.
-enum Got {
+priv enum Got {
     Amount(Money),
     Number(decimal.Decimal),
     Flag(bool),
@@ -35,59 +31,61 @@ enum Got {
     Raised(str),
 }
 
-fn member(v: std.json.Value, key: str) -> std.json.Value fails { BadFixture } {
+priv fn member(v: std.json.Value, key: str) -> std.json.Value fails { BadFixture } {
     let .Some(found) = v.get_view(key) else { fail BadFixture { why: "no member `$key`" } }
     found.to_owned()
 }
 
-fn text(v: std.json.Value, key: str) -> str fails { BadFixture } {
+priv fn text(v: std.json.Value, key: str) -> str fails { BadFixture } {
     let .Some(found) = member(v, key)?.as_str() else { fail BadFixture { why: "`$key` is not a string" } }
     found
 }
 
 // Null and absent both read as `.None`.
-fn optional_text(v: std.json.Value, key: str) -> Option<str> {
+priv fn optional_text(v: std.json.Value, key: str) -> Option<str> {
     let .Some(found) = v.get_view(key) else { return .None }
     found.as_str()
 }
 
-fn number(s: str) -> decimal.Decimal fails { BadFixture } {
+priv fn number(s: str) -> decimal.Decimal fails { BadFixture } {
     try { decimal.Decimal.parse_exact(s)? } catch {
         std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } => fail BadFixture { why: "`$s` is not a decimal" },
     }
 }
 
-fn optional_number(v: std.json.Value, key: str) -> Option<decimal.Decimal> fails { BadFixture } {
+priv fn optional_rate(v: std.json.Value, key: str) -> Option<Rate> fails { BadFixture } {
     let .Some(s) = optional_text(v, key) else { return .None }
-    .Some(number(s)?)
+    let value = number(s)?
+    .Some(Rate.new(value) catch { NegativeRate { .. } => fail BadFixture { why: "`$key` is a negative rate" } })
 }
 
 // `{"money": {"amount", "currency"}}` or `{"scalar": "<decimal>"}`.
-fn operand(table: CurrencyTable, v: std.json.Value) -> Operand fails { BadFixture, InvalidAmount, UnknownCurrency } {
+priv fn operand(v: std.json.Value) -> Operand needs { Currencies } fails { BadFixture, InvalidAmount, UnknownCurrency } {
     if v.get_view("money") is .Some(m) {
-        .Amount(Money.parse(table, text(m, "amount")?, .Some(text(m, "currency")?))?)
+        .Amount(Money.parse(text(m, "amount")?, .Some(text(m, "currency")?))?)
     } else {
         .Scalar(number(text(v, "scalar")?)?)
     }
 }
 
-fn money_value(table: CurrencyTable, input: std.json.Value) -> Money fails { BadFixture, InvalidAmount, UnknownCurrency } {
+priv fn money_value(input: std.json.Value) -> Money needs { Currencies } fails { BadFixture, InvalidAmount, UnknownCurrency } {
     let m = member(member(input, "value")?, "money")?
-    Money.parse(table, text(m, "amount")?, .Some(text(m, "currency")?))?
+    Money.parse(text(m, "amount")?, .Some(text(m, "currency")?))?
 }
 
-fn from_operand(move o: Operand) -> Got {
-    match move o {
+priv fn from_operand(o: Operand) -> Got {
+    match o {
         .Amount(m) => .Amount(m),
         .Scalar(n) => .Number(n),
     }
 }
 
-fn arithmetic(table: CurrencyTable, op: str, input: std.json.Value) -> Got
+priv fn arithmetic(op: str, input: std.json.Value) -> Got
+    needs { Currencies }
     fails { BadFixture, InvalidAmount, UnknownCurrency, std.Overflow, std.DivByZero }
 {
-    let left = operand(table, member(input, "left")?)?
-    let right = operand(table, member(input, "right")?)?
+    let left = operand(member(input, "left")?)?
+    let right = operand(member(input, "right")?)?
     try {
         if op == "add" {
             from_operand(left.add(right)?)
@@ -104,11 +102,12 @@ fn arithmetic(table: CurrencyTable, op: str, input: std.json.Value) -> Got
     }
 }
 
-fn comparison(table: CurrencyTable, op: str, input: std.json.Value) -> Got
+priv fn comparison(op: str, input: std.json.Value) -> Got
+    needs { Currencies }
     fails { BadFixture, InvalidAmount, UnknownCurrency }
 {
-    let left = operand(table, member(input, "left")?)?
-    let right = operand(table, member(input, "right")?)?
+    let left = operand(member(input, "left")?)?
+    let right = operand(member(input, "right")?)?
     if op == "equal" {
         return try { .Flag(left.equals(right)?) } catch { TypeMismatch { .. } => .Raised("TypeError") }
     }
@@ -127,81 +126,102 @@ fn comparison(table: CurrencyTable, op: str, input: std.json.Value) -> Got
     }
 }
 
-fn exchange(table: CurrencyTable, input: std.json.Value) -> Got
-    fails { BadFixture, InvalidAmount, UnknownCurrency, std.Overflow }
+// A null date means today, which `exchange_to` reads from the clock.
+priv fn convert(value: Money, to: Code, date: Option<std.time.Date>, fallback: Option<Rate>) -> Got
+    needs { Rates, std.sys.Clock }
+    fails { std.Overflow }
 {
-    let value = money_value(table, input)?
-    let to = table.find(text(input, "to")?)?
-    let date = optional_text(input, "date") ?? TODAY
-    let store_rate = optional_number(input, "store_rate")?
-    let fallback_rate = optional_number(input, "fallback_rate")?
-    try { .Amount(value.exchange_to(to, date, store_rate, fallback_rate)?) } catch {
+    try {
+        if date is .Some(day) { .Amount(value.exchange_on(to, day, fallback)?) } else { .Amount(value.exchange_to(to, fallback)?) }
+    } catch {
         ConversionError { .. } => .Raised("Money::ConversionError"),
         _ => ?,
     }
 }
 
-fn perform(table: CurrencyTable, op: str, input: std.json.Value) -> Got
-    fails { BadFixture, InvalidAmount, UnknownCurrency, std.Overflow, std.DivByZero, decimal.InvalidScale }
+// The case's `store_rate` is what the rate store holds: a store with that one answer, or an
+// empty one for null.
+priv fn exchange(input: std.json.Value) -> Got
+    needs { Currencies, std.sys.Clock }
+    fails { BadFixture, InvalidAmount, UnknownCurrency, std.Overflow }
+{
+    let value = money_value(input)?
+    let to = Code.of(text(input, "to")?)?
+    let date: Option<std.time.Date> = if optional_text(input, "date") is .Some(day) {
+        .Some(std.time.parse_date(day) catch { std.Malformed { .. } => fail BadFixture { why: "`$day` is not a date" } })
+    } else {
+        .None
+    }
+    let fallback = optional_rate(input, "fallback_rate")?
+    if optional_rate(input, "store_rate")? is .Some(stored) {
+        provide { Rates.Fixed(stored) } { convert(value, to, date, fallback)? }
+    } else {
+        provide { Rates.Empty } { convert(value, to, date, fallback)? }
+    }
+}
+
+priv fn perform(op: str, input: std.json.Value) -> Got
+    needs { Currencies, std.sys.Clock }
+    fails { BadFixture, InvalidAmount, UnknownCurrency, std.Overflow, std.DivByZero }
 {
     if op == "construct" {
         let amount = text(input, "amount")?
-        try { .Amount(Money.parse(table, amount, optional_text(input, "currency"))?) } catch {
+        try { .Amount(Money.parse(amount, optional_text(input, "currency"))?) } catch {
             UnknownCurrency { .. } => .Raised("Money::Currency::UnknownCurrencyError"),
             _ => ?,
         }
     } else if op == "equal" || op == "compare" {
-        comparison(table, op, input)?
+        comparison(op, input)?
     } else if op == "add" || op == "subtract" || op == "multiply" || op == "divide" {
-        arithmetic(table, op, input)?
+        arithmetic(op, input)?
     } else if op == "negate" {
-        .Amount(money_value(table, input)?.neg())
+        .Amount(money_value(input)?.neg())
     } else if op == "abs" {
-        .Amount(money_value(table, input)?.abs())
+        .Amount(money_value(input)?.abs())
     } else if op == "is_zero" {
-        .Flag(money_value(table, input)?.is_zero())
+        .Flag(money_value(input)?.is_zero())
     } else if op == "is_negative" {
-        .Flag(money_value(table, input)?.is_negative())
+        .Flag(money_value(input)?.is_negative())
     } else if op == "is_positive" {
-        .Flag(money_value(table, input)?.is_positive())
+        .Flag(money_value(input)?.is_positive())
     } else if op == "format" {
-        .Text(money_value(table, input)?.format(text(input, "locale")?)?)
+        .Text(money_value(input)?.format(text(input, "locale")?)?)
     } else if op == "exchange" {
-        exchange(table, input)?
+        exchange(input)?
     } else if op == "currency_count" {
-        .Count(table.len())
+        .Count(Currencies.len())
     } else if op == "currency_equal" {
-        .Flag(table.find(text(input, "left")?)? == table.find(text(input, "right")?)?)
+        .Flag(Currency.find(text(input, "left")?)? == Currency.find(text(input, "right")?)?)
     } else if op == "currency_lookup" {
-        try { .Meta(table.find(text(input, "code")?)?) } catch {
+        try { .Meta(Currency.find(text(input, "code")?)?) } catch {
             UnknownCurrency { .. } => .Raised("Money::Currency::UnknownCurrencyError"),
             _ => ?,
         }
     } else if op == "currency_step" {
-        .Number(table.find(text(input, "code")?)?.step()?)
+        .Number(Currency.find(text(input, "code")?)?.step())
     } else {
         fail BadFixture { why: "unknown operation `$op`" }
     }
 }
 
-fn check_text(id: str, field: str, got: str, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+priv fn check_text(id: str, field: str, got: str, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
     std.test.assert_eq_str("$id $field", got, text(expected, field)?)
 }
 
-fn check_count(id: str, field: str, got: u64, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+priv fn check_count(id: str, field: str, got: u64, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
     let .Some(want) = member(expected, field)?.as_u64() else { fail BadFixture { why: "`$field` is not a count" } }
     std.test.assert_eq("$id $field", got, want)
 }
 
 // Amounts compare numerically: scale is not significant.
-fn check_number(id: str, got: decimal.Decimal, want: decimal.Decimal) needs { std.test.Asserts } {
+priv fn check_number(id: str, got: decimal.Decimal, want: decimal.Decimal) needs { std.test.Asserts } {
     if got != want { std.test.fail_msg("$id: got $got, want $want") }
 }
 
-fn verify_meta(id: str, c: Currency, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+priv fn verify_meta(id: str, c: Currency, expected: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
     // Eleven fields are compared below; a twelfth in the fixture must not pass unnoticed.
     std.test.assert_eq("$id field count", expected.len(), 11)
-    check_text(id, "iso_code", c.iso_code, expected)?
+    check_text(id, "iso_code", c.code.to_str(), expected)?
     check_text(id, "name", c.name, expected)?
     check_text(id, "symbol", c.symbol, expected)?
     check_text(id, "separator", c.separator, expected)?
@@ -214,7 +234,7 @@ fn verify_meta(id: str, c: Currency, expected: std.json.Value) needs { std.test.
     std.test.assert_eq("$id smallest_denomination", c.smallest_denomination, member(expected, "smallest_denomination")?.as_u64())
 }
 
-fn verify(id: str, got: Got, case: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+priv fn verify(id: str, got: Got, case: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
     if optional_text(case, "expected_error") is .Some(want) {
         if got is .Raised(name) {
             std.test.assert_eq_str("$id error", name, want)
@@ -248,12 +268,12 @@ fn verify(id: str, got: Got, case: std.json.Value) needs { std.test.Asserts } fa
         .Amount(m) => {
             let expected = member(case, "expected")?
             check_number(id, m.amount, number(text(expected, "amount")?)?)
-            check_text(id, "currency", m.currency.iso_code, expected)?
+            check_text(id, "currency", m.currency.to_str(), expected)?
             // exchange-03: the Ruby test asserts `result == 0`; check it in both operand orders.
             if optional_text(case, "expected_equals_scalar") is .Some(s) {
                 let zero = number(s)?
-                let forward = try { Operand.Amount(m.clone()).equals(.Scalar(zero))? } catch { TypeMismatch { .. } => false }
-                let reversed = try { Operand.Scalar(zero).equals(.Amount(m.clone()))? } catch { TypeMismatch { .. } => false }
+                let forward = try { Operand.Amount(m).equals(.Scalar(zero))? } catch { TypeMismatch { .. } => false }
+                let reversed = try { Operand.Scalar(zero).equals(.Amount(m))? } catch { TypeMismatch { .. } => false }
                 std.test.assert_msg(forward, "$id: result == $s")
                 std.test.assert_msg(reversed, "$id: $s == result")
             }
@@ -262,7 +282,7 @@ fn verify(id: str, got: Got, case: std.json.Value) needs { std.test.Asserts } fa
     }
 }
 
-fn skip_reason(id: str) -> Option<str> {
+priv fn skip_reason(id: str) -> Option<str> {
     for skip in skip_list() {
         if skip.id == id { return .Some(skip.reason.clone()) }
     }
@@ -270,14 +290,13 @@ fn skip_reason(id: str) -> Option<str> {
 }
 
 // Runs the cases of one operation group, or of all groups for `.None`.
-fn run(only: Option<str>) -> Tally
-    needs { std.sys.Fs, std.test.Asserts }
+priv fn run(only: Option<str>) -> Tally
+    needs { std.sys.Fs, std.sys.Clock, Currencies, std.test.Asserts }
     fails {
-        BadFixture, InvalidTable, InvalidAmount, UnknownCurrency, std.sys.IoError, std.Malformed, std.json.Bad,
-        std.Overflow, std.DivByZero, decimal.InvalidScale,
+        BadFixture, InvalidAmount, UnknownCurrency, std.sys.IoError, std.Malformed, std.json.Bad,
+        std.Overflow, std.DivByZero,
     }
 {
-    let table = CurrencyTable.load(fixture_path(TABLE_NAME))?
     let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE_NAME))?)?
     let groups = member(root, "groups")?
     let tally = Tally { executed: 0, skipped: 0 }
@@ -295,7 +314,7 @@ fn run(only: Option<str>) -> Tally
                 tally.skipped += 1
                 continue
             }
-            let got = perform(table, op, member(case, "input")?)?
+            let got = perform(op, member(case, "input")?)?
             verify(id, got, case)?
             tally.executed += 1
         }
@@ -303,11 +322,11 @@ fn run(only: Option<str>) -> Tally
     tally
 }
 
-fn run_group(op: str, want: u64)
-    needs { std.sys.Fs, std.test.Asserts }
+priv fn run_group(op: str, want: u64)
+    needs { std.sys.Fs, std.sys.Clock, Currencies, std.test.Asserts }
     fails {
-        BadFixture, InvalidTable, InvalidAmount, UnknownCurrency, std.sys.IoError, std.Malformed, std.json.Bad,
-        std.Overflow, std.DivByZero, decimal.InvalidScale,
+        BadFixture, InvalidAmount, UnknownCurrency, std.sys.IoError, std.Malformed, std.json.Bad,
+        std.Overflow, std.DivByZero,
     }
 {
     let tally = run(.Some(op.clone()))?
@@ -315,7 +334,7 @@ fn run_group(op: str, want: u64)
 }
 
 test "fixture: every case is executed or explicitly skipped" {
-    provide { std.sys.Host } {
+    provide { FixtureWorld } {
         let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE_NAME))?)?
         let declared = member(root, "case_count")?.as_u64() ?? 0
         let tally = run(.None)?
@@ -326,21 +345,21 @@ test "fixture: every case is executed or explicitly skipped" {
     }
 }
 
-test "fixture: construct" { provide { std.sys.Host } { run_group("construct", 6)? } }
-test "fixture: equal" { provide { std.sys.Host } { run_group("equal", 5)? } }
-test "fixture: compare" { provide { std.sys.Host } { run_group("compare", 6)? } }
-test "fixture: negate" { provide { std.sys.Host } { run_group("negate", 1)? } }
-test "fixture: add" { provide { std.sys.Host } { run_group("add", 4)? } }
-test "fixture: subtract" { provide { std.sys.Host } { run_group("subtract", 4)? } }
-test "fixture: multiply" { provide { std.sys.Host } { run_group("multiply", 3)? } }
-test "fixture: divide" { provide { std.sys.Host } { run_group("divide", 3)? } }
-test "fixture: abs" { provide { std.sys.Host } { run_group("abs", 2)? } }
-test "fixture: is_zero" { provide { std.sys.Host } { run_group("is_zero", 2)? } }
-test "fixture: is_negative" { provide { std.sys.Host } { run_group("is_negative", 2)? } }
-test "fixture: is_positive" { provide { std.sys.Host } { run_group("is_positive", 2)? } }
-test "fixture: format" { provide { std.sys.Host } { run_group("format", 11)? } }
-test "fixture: exchange" { provide { std.sys.Host } { run_group("exchange", 7)? } }
-test "fixture: currency_count" { provide { std.sys.Host } { run_group("currency_count", 1)? } }
-test "fixture: currency_equal" { provide { std.sys.Host } { run_group("currency_equal", 2)? } }
-test "fixture: currency_lookup" { provide { std.sys.Host } { run_group("currency_lookup", 2)? } }
-test "fixture: currency_step" { provide { std.sys.Host } { run_group("currency_step", 1)? } }
+test "fixture: construct" { provide { FixtureWorld } { run_group("construct", 6)? } }
+test "fixture: equal" { provide { FixtureWorld } { run_group("equal", 5)? } }
+test "fixture: compare" { provide { FixtureWorld } { run_group("compare", 6)? } }
+test "fixture: negate" { provide { FixtureWorld } { run_group("negate", 1)? } }
+test "fixture: add" { provide { FixtureWorld } { run_group("add", 4)? } }
+test "fixture: subtract" { provide { FixtureWorld } { run_group("subtract", 4)? } }
+test "fixture: multiply" { provide { FixtureWorld } { run_group("multiply", 3)? } }
+test "fixture: divide" { provide { FixtureWorld } { run_group("divide", 3)? } }
+test "fixture: abs" { provide { FixtureWorld } { run_group("abs", 2)? } }
+test "fixture: is_zero" { provide { FixtureWorld } { run_group("is_zero", 2)? } }
+test "fixture: is_negative" { provide { FixtureWorld } { run_group("is_negative", 2)? } }
+test "fixture: is_positive" { provide { FixtureWorld } { run_group("is_positive", 2)? } }
+test "fixture: format" { provide { FixtureWorld } { run_group("format", 11)? } }
+test "fixture: exchange" { provide { FixtureWorld } { run_group("exchange", 7)? } }
+test "fixture: currency_count" { provide { FixtureWorld } { run_group("currency_count", 1)? } }
+test "fixture: currency_equal" { provide { FixtureWorld } { run_group("currency_equal", 2)? } }
+test "fixture: currency_lookup" { provide { FixtureWorld } { run_group("currency_lookup", 2)? } }
+test "fixture: currency_step" { provide { FixtureWorld } { run_group("currency_step", 1)? } }

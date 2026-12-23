@@ -1,0 +1,100 @@
+namespace store
+
+// Test harness. Other checkouts use the same Postgres server at the same time, so every test
+// works in its session's temporary schema: Postgres gives each connection its own (`pg_temp_N`),
+// no other connection can see into it, and it is dropped when the connection closes. That holds
+// however the test ends, which matters here: a failed `assert` stops a native test without
+// running `defer`, so a schema that a test had to drop itself would be left behind.
+
+/// `DATABASE_URL` is not set, so there is no database to test against.
+@derive(Copy, Eq, Show)
+priv struct NoDatabaseUrl {}
+
+/// A pool configuration for `$DATABASE_URL` holding exactly one connection. `pg.Config` has no
+/// `options` or `search_path` setting and the pool has no on-connect hook, so `SET search_path`
+/// on a session is the only way to redirect unqualified table names, and one connection makes
+/// that session the only one.
+priv fn one_connection() -> sql.pg.PoolConfig needs { std.sys.Env, std.test.Asserts } fails { NoDatabaseUrl, pg.Error } {
+    let .Some(url) = std.sys.Env.var("DATABASE_URL") else {
+        // An uncaught failure in a test prints only "error unknown (tag N)", so say it in words.
+        std.test.fail_msg("DATABASE_URL is not set: export the URL of the Postgres server to test against")
+        fail NoDatabaseUrl {}
+    }
+    let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?)
+    sql.pg.PoolConfig { max_size: 1, ..config }
+}
+
+/// Makes the temporary schema the whole `search_path`, so `CREATE TABLE accounts` creates a
+/// temporary table and `public` is out of reach.
+priv fn use_temporary_schema() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"SET search_path TO pg_temp".exec()?
+}
+
+/// `sql.Db` confined to the connection's temporary schema. Every operation is forwarded to the
+/// layer below; opening the `provide` block is what switches the schema.
+priv layer Sandbox: sql.Db needs { sql.Db } fails { sql.Error } {
+    let _confined: () = use_temporary_schema()?
+    ..
+}
+
+/// One nullable column of every type the app's money tables use.
+@derive(sql.Row, Eq, Show)
+priv struct Cell {
+    id: Uuid
+    label: Option<str>
+    amount: Option<Numeric>
+    on_date: Option<Date>
+    ref_id: Option<Uuid>
+    note: Option<str>
+    flag: Option<bool>
+    doc: Option<Jsonb>
+    seen_at: Option<Timestamp>
+    at: Option<Timestamptz>
+}
+
+priv fn create_cells() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        CREATE TABLE cells (
+            id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+            label text UNIQUE,
+            amount numeric(19,4),
+            on_date date,
+            ref_id uuid,
+            note text,
+            flag boolean,
+            doc jsonb,
+            seen_at timestamp(6) without time zone,
+            at timestamp with time zone
+        )
+        """.exec()?
+}
+
+/// Inserts one row and returns it as Postgres stored it.
+priv fn insert_cell(cell: Cell) -> Cell needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO cells (label, amount, on_date, ref_id, note, flag, doc, seen_at, at)
+        VALUES (${cell.label}, ${cell.amount}, ${cell.on_date}, ${cell.ref_id}, ${cell.note},
+                ${cell.flag}, ${cell.doc}, ${cell.seen_at}, ${cell.at})
+        RETURNING id, label, amount, on_date, ref_id, note, flag, doc, seen_at, at
+        """.returning_one<Cell>()?
+}
+
+/// A cell with every column NULL. The `id` here is ignored: Postgres generates the stored one.
+priv fn empty_cell() -> Cell {
+    Cell {
+        id: Uuid { value: pg.Uuid.nil() },
+        label: .None,
+        amount: .None,
+        on_date: .None,
+        ref_id: .None,
+        note: .None,
+        flag: .None,
+        doc: .None,
+        seen_at: .None,
+        at: .None,
+    }
+}
+
+priv fn count(table: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM ${sql.ident(table)}".scalar<i64>()?
+}

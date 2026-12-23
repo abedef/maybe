@@ -1,20 +1,65 @@
 namespace money
 
-/// ISO code of the currency a Money gets when the caller names none.
-pub const DEFAULT_CURRENCY: str = "USD"
-
-/// A currency code that the table does not hold. `code` is what the caller asked for.
+/// Text that names no currency: not a well-formed code, or a code the table does not hold.
+/// `code` is what the caller asked for.
 @derive(std.Eq, std.Show)
 pub struct UnknownCurrency { pub code: str }
 
-/// Currency data that could not be loaded: `reason` says which entry or field was wrong.
-@derive(std.Eq, std.Show)
-pub struct InvalidTable { pub reason: str }
+/// How many decimal places a currency displays, and the most a `decimal.Decimal` can hold.
+pub type Precision = u8 where self <= 28
+
+/// A currency's ISO code: one to eight ASCII letters or digits, upper-case, packed into one
+/// word so that it copies and compares like a number. Codes order as their text does.
+/// The only public sources are `Code.of`, which checks the code against the provided
+/// `Currencies`, and the `code` of a `Currency` read from a table.
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Code { priv packed: u64 }
+
+/// The longest code, in bytes.
+pub const Code.MAX_LEN: u64 = 8
+
+/// The currency a Money gets when the caller names none: USD.
+pub const DEFAULT_CURRENCY: Code = Code { packed: 0x5553_4400_0000_0000 }
+
+// The one currency whose format depends on the locale (see `Currency.format_options`).
+priv const EURO: Code = Code { packed: 0x4555_5200_0000_0000 }
+
+/// The code `text` spells, in any letter case; `.None` when `text` is not a well-formed code.
+/// Says nothing about whether a table holds it, so it stays inside the package.
+priv fn parse_code(text: str) -> Option<Code> {
+    let bytes: [u8] = text
+    if bytes.is_empty() || bytes.len() > Code.MAX_LEN { return .None }
+    let packed: u64 = 0
+    for i in 0..bytes.len() {
+        if !std.text.is_ascii_alnum(bytes[i]) { return .None }
+        packed |= std.text.ascii_upper(bytes[i]).to_u64() << ((7 - i) * 8)
+    }
+    .Some(Code { packed })
+}
+
+/// The code's text, such as `USD`.
+pub fn Code.to_str(c: Code) -> str
+    ensures { r => r.len() >= 1 && r.len() <= Code.MAX_LEN }
+{
+    let text = ""
+    c.show(mut text)
+    text
+}
+
+impl std.Show for Code {
+    fn show(x: Self, mut s: str) {
+        for i in 0..Code.MAX_LEN {
+            let byte = (x.packed >> ((7 - i) * 8)).to_u8()
+            if byte == 0 || byte >= 128 { return }
+            std.text.push_ascii(mut s, byte)
+        }
+    }
+}
 
 /// One currency and its display metadata, as read from the currency table.
-/// Two currencies are equal when their ISO codes are equal, and order by ISO code.
+/// Two currencies are equal when their codes are equal, and order by code.
 pub struct Currency {
-    pub iso_code: str,
+    pub code: Code,
     pub name: str,
     pub symbol: str,
     pub priority: u64,
@@ -26,158 +71,32 @@ pub struct Currency {
     pub separator: str,
     pub delimiter: str,
     pub default_format: str,
-    pub default_precision: u8,
+    pub default_precision: Precision,
 }
 
 impl std.Eq for Currency {
-    fn eq(a: Self, b: Self) -> bool { a.iso_code == b.iso_code }
+    fn eq(a: Self, b: Self) -> bool { a.code == b.code }
 }
 
 impl std.Ord for Currency {
-    fn cmp(a: Self, b: Self) -> Ordering { std.text.cmp(a.iso_code, b.iso_code) }
+    fn cmp(a: Self, b: Self) -> Ordering { std.Ord.cmp(a.code, b.code) }
     fn unordered(_v: Self) -> bool { false }
 }
 
 /// The smallest amount the currency displays: 10^-default_precision (0.01 for USD, 1 for JPY).
-pub fn Currency.step(c: Currency) -> decimal.Decimal fails { decimal.InvalidScale } {
-    decimal.Decimal.from_u64_scale(1, c.default_precision)?
+pub fn Currency.step(c: Currency) -> decimal.Decimal
+    ensures { r => r.is_positive() }
+{
+    // A `Precision` is a valid scale, so the fallback is never taken.
+    decimal.Decimal.from_u64_scale(1, c.default_precision) ?? decimal.Decimal.ONE
 }
 
 /// The unit shown when formatting: the symbol, except that a `$` symbol on a currency other
-/// than USD is prefixed with the first two letters of the ISO code (`CA$`).
+/// than USD is prefixed with the first two letters of the code (`CA$`).
 pub fn Currency.unit(c: Currency) -> str {
-    if c.symbol == "$" && c.iso_code != "USD" && c.iso_code.len() >= 2 && c.iso_code.is_char_boundary(2) {
-        let head: view str = c.iso_code[0..2]
-        "${head}${c.symbol}"
-    } else {
-        c.symbol.clone()
-    }
-}
-
-/// Every known currency, looked up by ISO code in any letter case.
-pub struct CurrencyTable {
-    priv by_code: Map<str, Currency>,
-}
-
-/// Reads a table from JSON text shaped `{ "currencies": { "<code>": { ...fields } } }`.
-/// The member name is the lookup key (letter case ignored). `minor_unit`, `iso_numeric`,
-/// `html_code` and `smallest_denomination` may be null or absent; the other fields are required.
-pub fn CurrencyTable.from_json(text: str) -> CurrencyTable fails { InvalidTable } {
-    let root = try { std.json.Value.parse(text)? } catch {
-        std.json.Bad { at, .. } => fail InvalidTable { reason: "not JSON at byte $at" },
-    }
-    let .Some(entries) = root.get_view("currencies") else {
-        fail InvalidTable { reason: "no `currencies` member" }
-    }
-    let by_code: Map<str, Currency> = Map.new()
-    if entries is .Object { keys, values } {
-        for i in 0..keys.len() {
-            let key = std.text.ascii_lower_str(keys[i])
-            let currency = read_currency(values[i], key)?
-            by_code.insert(move key, move currency)
-        }
-    } else {
-        fail InvalidTable { reason: "`currencies` is not an object" }
-    }
-    CurrencyTable { by_code }
-}
-
-/// Reads a table from a JSON file (see `from_json`).
-pub fn CurrencyTable.load(path: str) -> CurrencyTable needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidTable } {
-    let text = std.sys.Fs.read_text(path)?
-    CurrencyTable.from_json(text)?
-}
-
-/// How many currencies the table holds.
-pub fn CurrencyTable.len(t: CurrencyTable) -> u64 { t.by_code.len() }
-
-/// Whether `code` (any letter case) names a currency in the table.
-pub fn CurrencyTable.contains(t: CurrencyTable, code: str) -> bool {
-    t.by_code.contains(std.text.ascii_lower_str(code))
-}
-
-/// The currency with ISO code `code`, in any letter case.
-pub fn CurrencyTable.find(t: CurrencyTable, code: str) -> Currency fails { UnknownCurrency } {
-    let .Some(found) = t.by_code.get_view(std.text.ascii_lower_str(code)) else {
-        fail UnknownCurrency { code: code.clone() }
-    }
-    found.to_owned()
-}
-
-/// The currency a Money gets when none is named (`DEFAULT_CURRENCY`).
-pub fn CurrencyTable.default_currency(t: CurrencyTable) -> Currency fails { UnknownCurrency } {
-    t.find(DEFAULT_CURRENCY)?
-}
-
-/// Every currency ordered for a picker: by priority, then by name.
-pub fn CurrencyTable.as_options(t: CurrencyTable) -> Vec<Currency> {
-    let all: Vec<Currency> = []
-    t.by_code.for_each { _code, currency => all.push(currency.clone()) }
-    all.sort_by { (a: Currency, b: Currency) -> Ordering =>
-        if a.priority != b.priority { a.priority.cmp(b.priority) } else { std.text.cmp(a.name, b.name) }
-    }
-    all
-}
-
-/// The `count` currencies with the lowest priority numbers, in table order among equals.
-pub fn CurrencyTable.popular(t: CurrencyTable, count: u64) -> Vec<Currency> {
-    let all: Vec<Currency> = []
-    t.by_code.for_each { _code, currency => all.push(currency.clone()) }
-    all.sort_by { (a: Currency, b: Currency) -> Ordering => a.priority.cmp(b.priority) }
-    if all.len() > count { all.truncate(count) }
-    all
-}
-
-fn read_currency(entry: std.json.Value, key: str) -> Currency fails { InvalidTable } {
-    let precision = count_field(entry, key, "default_precision")?
-    if precision > decimal.Decimal.MAX_SCALE.to_u64() {
-        fail InvalidTable { reason: "$key: default_precision $precision is above 28" }
-    }
-    Currency {
-        iso_code: text_field(entry, key, "iso_code")?,
-        name: text_field(entry, key, "name")?,
-        symbol: text_field(entry, key, "symbol")?,
-        priority: count_field(entry, key, "priority")?,
-        iso_numeric: optional_text_field(entry, "iso_numeric"),
-        html_code: optional_text_field(entry, "html_code"),
-        minor_unit: optional_text_field(entry, "minor_unit"),
-        minor_unit_conversion: count_field(entry, key, "minor_unit_conversion")?,
-        smallest_denomination: optional_count_field(entry, "smallest_denomination"),
-        separator: text_field(entry, key, "separator")?,
-        delimiter: text_field(entry, key, "delimiter")?,
-        default_format: text_field(entry, key, "default_format")?,
-        default_precision: precision.to_u8(),
-    }
-}
-
-fn text_field(entry: std.json.Value, key: str, field: str) -> str fails { InvalidTable } {
-    let .Some(member) = entry.get_view(field) else {
-        fail InvalidTable { reason: "$key: `$field` is missing" }
-    }
-    let .Some(text) = member.as_str() else {
-        fail InvalidTable { reason: "$key: `$field` is not a string" }
-    }
-    text
-}
-
-fn count_field(entry: std.json.Value, key: str, field: str) -> u64 fails { InvalidTable } {
-    let .Some(member) = entry.get_view(field) else {
-        fail InvalidTable { reason: "$key: `$field` is missing" }
-    }
-    let .Some(count) = member.as_u64() else {
-        fail InvalidTable { reason: "$key: `$field` is not a whole number" }
-    }
-    count
-}
-
-// Null, absent and non-string values all read as "not set".
-fn optional_text_field(entry: std.json.Value, field: str) -> Option<str> {
-    let .Some(member) = entry.get_view(field) else { return .None }
-    member.as_str()
-}
-
-// Null, absent and non-numeric values (the source table has a few `""`) read as "not set".
-fn optional_count_field(entry: std.json.Value, field: str) -> Option<u64> {
-    let .Some(member) = entry.get_view(field) else { return .None }
-    member.as_u64()
+    if c.symbol != "$" || c.code == DEFAULT_CURRENCY { return c.symbol.clone() }
+    let code = c.code.to_str()
+    if code.len() < 2 { return c.symbol.clone() }
+    let head: view str = code[0..2]
+    "${head}${c.symbol}"
 }

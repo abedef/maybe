@@ -1,0 +1,71 @@
+namespace balance
+
+/// What one unit of a currency is worth in another: always more than zero.
+@derive(Copy, Eq, Show)
+pub struct Rate {
+    priv value: decimal.Decimal,
+}
+
+/// A rate of zero or less. It would erase an amount or flip its sign.
+@derive(Copy, Eq, Show)
+pub struct NonPositiveRate {
+    pub value: decimal.Decimal,
+}
+
+pub fn Rate.new(value: decimal.Decimal) -> Rate fails { NonPositiveRate } {
+    if !value.is_positive() { fail NonPositiveRate { value } }
+    Rate { value }
+}
+
+pub fn Rate.value(r: Rate) -> decimal.Decimal {
+    r.value
+}
+
+/// `amount` at this rate, as the ledger stores it: one rounding, to `SCALE` places, half away
+/// from zero.
+pub fn Rate.convert(r: Rate, amount: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    try { amount.mul_rounded(r.value, SCALE, .HalfAwayFromZero)? } catch {
+        // `Scale` admits only scales `Decimal` accepts, so this arm never runs.
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// A rate for one currency pair on one day: one unit of `from` is worth `rate` units of `to`.
+@derive(Show)
+pub struct Quote {
+    pub from: str,
+    pub to: str,
+    pub date: i64,
+    pub rate: Rate,
+}
+
+/// Where exchange rates come from (`ExchangeRate.find_or_fetch_rate` in the Ruby app).
+pub service ExchangeRates {
+    /// What one unit of `from` is worth in `to` on exactly `date`, or `.None` when no rate is
+    /// known. Currency codes compare without regard to ASCII case.
+    fn find(from: str, to: str, date: i64) -> Option<Rate>;
+}
+
+/// Rates from a list of quotes. When a pair and date are listed twice, the first is used.
+pub layer ExchangeRates.Memory(quotes: [Quote]): ExchangeRates {
+    fn find(from: str, to: str, date: i64) -> Option<Rate> {
+        for q in quotes {
+            if q.date == date && same_currency(q.from, from) && same_currency(q.to, to) {
+                return .Some(q.rate)
+            }
+        }
+        .None
+    }
+}
+
+/// No rate is known for any pair.
+pub layer ExchangeRates.Empty: ExchangeRates {
+    fn find(_from: str, _to: str, _date: i64) -> Option<Rate> {
+        .None
+    }
+}
+
+priv fn same_currency(a: str, b: str) -> bool {
+    std.text.eq_ignore_ascii_case(a, b)
+}

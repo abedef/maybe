@@ -1,0 +1,51 @@
+namespace store
+
+/// A row of `entries`.
+@derive(sql.Row, Eq, Show)
+pub struct Entry {
+    pub id: Uuid
+    pub account_id: Uuid
+    pub entryable_type: Option<str>
+    pub amount: Numeric
+    pub currency: Option<str>
+    pub date: Option<Date>
+    pub name: str
+    pub notes: Option<str>
+    pub excluded: Option<bool>
+    pub created_at: Timestamp
+    pub updated_at: Timestamp
+}
+
+/// What the caller chooses when creating an entry.
+pub struct NewEntry {
+    pub account_id: Uuid
+    pub entryable_type: str
+    pub amount: Numeric
+    pub currency: str
+    pub date: Date
+    pub name: str
+    pub notes: Option<str> = .None
+}
+
+/// The columns of `Entry`, in one place for every statement that reads them.
+priv fn entry_columns() -> sql.Query {
+    sql.frag("id, account_id, entryable_type, amount, currency, date, name, notes, excluded, created_at, updated_at")
+}
+
+/// Inserts an entry and returns the stored row.
+pub fn Entry.insert(new: NewEntry, now: Timestamp) -> Entry needs { sql.Db } fails { sql.Error } {
+    sql"""
+        INSERT INTO entries (account_id, entryable_type, amount, currency, date, name, notes, created_at, updated_at)
+        VALUES (${new.account_id}, ${new.entryable_type}, ${new.amount}, ${new.currency}, ${new.date}, ${new.name}, ${new.notes}, $now, $now)
+        RETURNING ${entry_columns()}
+        """.returning_one<Entry>()?
+}
+
+/// An account's entries, oldest first. Entries on the same day are ordered by `created_at`, and
+/// two with the same `created_at` by `id`, which is random: that last order is stable but arbitrary.
+pub fn Entry.for_account(account_id: Uuid) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT ${entry_columns()} FROM entries WHERE account_id = $account_id
+        ORDER BY date, created_at, id
+        """.query_as<Entry>()?
+}

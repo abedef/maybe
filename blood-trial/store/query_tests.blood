@@ -1,0 +1,165 @@
+namespace store
+
+// Parameters, transactions and typed failures.
+
+/// Why a test transaction gave up.
+@derive(Copy, Eq, Show)
+priv struct Abandoned {}
+
+priv fn insert_label(label: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO cells (label) VALUES ($label)".exec()?
+}
+
+/// Inserts two labels in one transaction: both are stored, or neither.
+priv fn insert_pair(first: str, second: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            insert_label(first)?
+            insert_label(second)?
+        }
+    }?
+}
+
+/// Inserts a label, then abandons the transaction.
+priv fn insert_then_abandon(label: str) needs { sql.Db } fails { sql.Error, Abandoned } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            insert_label(label)?
+            fail Abandoned {}
+        }
+    }?
+}
+
+test "an interpolated value becomes a numbered parameter, never SQL text" {
+    // No database: building a query is pure.
+    let hostile = "x'); DROP TABLE cells; --"
+    let amount = Numeric.parse("12.3400")?
+    let query = sql"SELECT id FROM cells WHERE note = $hostile AND amount = $amount"
+    let built = query.build(.Postgres)?
+    assert built.0 == "SELECT id FROM cells WHERE note = $$1 AND amount = $$2"
+    assert built.1.len() == 2
+    assert built.1[0] == sql.text(hostile)
+    // The decimal travels as text tagged with the numeric type OID (1700), not as a float.
+    assert built.1[1] == sql.ext(.Postgres, 1700, false, b"12.3400")
+}
+
+test "a hostile string is stored as data" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            let hostile = "x'); DROP TABLE cells; --"
+            let back = insert_cell(Cell { note: .Some(hostile.clone()), ..empty_cell() })?
+            assert back.note == .Some(hostile.clone())
+            assert count("cells")? == 1
+            assert sql"SELECT count(*) FROM cells WHERE note = $hostile".scalar<i64>()? == 1
+
+            // The plain-string form binds too: `?` here, or Postgres's own `$$1`.
+            let found = sql.scalar<i64>("SELECT count(*) FROM cells WHERE note = ?", [sql.text(hostile)])?
+            assert found == 1
+            let numbered = sql.scalar<i64>("SELECT count(*) FROM cells WHERE note = $$1", [sql.text(hostile)])?
+            assert numbered == 1
+            let missing = sql.scalar<i64>("SELECT count(*) FROM cells WHERE note = ?", [sql.text("x")])?
+            assert missing == 0
+        }
+    }
+}
+
+test "a transaction that returns commits" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            insert_pair("a", "b")?
+            assert count("cells")? == 2
+            assert sql"SELECT count(*) FROM cells WHERE label IN ('a', 'b')".scalar<i64>()? == 2
+        }
+    }
+}
+
+test "a transaction whose body fails rolls back" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            insert_label("kept")?
+
+            // The body gives up after a successful insert: that insert is undone and the
+            // body's own failure comes out.
+            let outcome = try {
+                insert_then_abandon("lost")?
+                "committed"
+            } catch {
+                Abandoned { .. } => "abandoned",
+                _ => ?,
+            }
+            assert outcome == "abandoned"
+            assert count("cells")? == 1
+
+            // A statement fails halfway: the first insert of the pair is undone as well.
+            assert (try insert_pair("new", "kept")).err() == .Some(sql.Error.UniqueViolation)
+            assert count("cells")? == 1
+            assert sql"SELECT label FROM cells".scalar<str>()? == "kept"
+
+            // The connection is usable afterwards.
+            insert_pair("c", "d")?
+            assert count("cells")? == 3
+        }
+    }
+}
+
+test "a unique violation is a typed failure that names the constraint" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            insert_label("once")?
+            let outcome = try {
+                insert_label("once")?
+                "inserted"
+            } catch {
+                sql.Error.UniqueViolation => "duplicate",
+                _ => ?,
+            }
+            assert outcome == "duplicate"
+            assert count("cells")? == 1
+
+            // `sql.Error` carries no text. The server's own report is on the `Pg` service.
+            let .Some(server) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert server.code == "23505"
+            assert server.constraint == "cells_label_key"
+            assert server.table == "cells"
+            assert server.detail == "Key (label)=(once) already exists."
+
+            // Other constraint kinds get their own variants.
+            let _ = sql"CREATE TABLE notes (cell_id uuid NOT NULL REFERENCES cells (id), body text NOT NULL)".exec()?
+            let nobody = Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?
+            assert (try sql"INSERT INTO notes (cell_id, body) VALUES ($nobody, 'x')".exec()).err() == .Some(sql.Error.ForeignKeyViolation)
+            let nothing: Option<str> = .None
+            let id = sql"SELECT id FROM cells".scalar<Uuid>()?
+            assert (try sql"INSERT INTO notes (cell_id, body) VALUES ($id, $nothing)".exec()).err() == .Some(sql.Error.Constraint)
+            assert (try sql"SELECT * FROM no_such_table".exec()).err() == .Some(sql.Error.Usage)
+        }
+    }
+}
+
+test "a sandbox table is invisible to every other connection" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            create_cells()?
+            insert_label("mine")?
+            assert sql"SELECT to_regclass('cells') IS NOT NULL".scalar<bool>()?
+            // It is a temporary table, and nothing landed in `public`.
+            assert sql"SELECT relpersistence::text FROM pg_class WHERE oid = to_regclass('cells')".scalar<str>()? == "t"
+            assert sql"SELECT to_regclass('public.cells') IS NULL".scalar<bool>()?
+
+            // A second connection, opened while the first still holds its table, sees nothing,
+            // sandboxed or not.
+            provide { sql.pg.Open(one_connection()?) } {
+                assert sql"SELECT to_regclass('cells') IS NULL".scalar<bool>()?
+            }
+            provide { sql.pg.Open(one_connection()?), Sandbox } {
+                assert sql"SELECT to_regclass('cells') IS NULL".scalar<bool>()?
+                create_cells()?
+                assert count("cells")? == 0
+            }
+            assert count("cells")? == 1
+        }
+    }
+}

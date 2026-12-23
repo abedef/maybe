@@ -56,11 +56,11 @@ priv fn day(v: std.json.Value, today: i64) -> i64 fails { NotFound } {
     today + offset
 }
 
-priv fn read_account(a: std.json.Value) -> Account fails { NotFound, UnknownAccountType } {
+priv fn read_account(a: std.json.Value) -> Account fails { NotFound, UnknownAccountKind } {
     Account { kind: AccountKind.from_name(text(a, "type")?)?, currency: text(a, "currency")? }
 }
 
-priv fn read_entries(c: std.json.Value, today: i64) -> Vec<Entry> needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownEntryType } {
+priv fn read_entries(c: std.json.Value, today: i64) -> Vec<Entry> needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownEntryKind } {
     let list = c.get("entries")?
     let entries: Vec<Entry> = []
     for i in 0..list.len() {
@@ -87,14 +87,14 @@ priv fn read_holdings(c: std.json.Value, today: i64) -> Vec<Holding> fails { Not
     holdings
 }
 
-priv fn read_rates(c: std.json.Value, today: i64) -> Vec<Rate> fails { NotFound, Malformed, std.Overflow } {
+priv fn read_quotes(c: std.json.Value, today: i64) -> Vec<Quote> fails { NotFound, Malformed, std.Overflow, NonPositiveRate } {
     let list = c.get("exchange_rates")?
-    let rates: Vec<Rate> = []
+    let quotes: Vec<Quote> = []
     for i in 0..list.len() {
         let r = list.at(i)?
-        rates.push(Rate { from: text(r, "from")?, to: text(r, "to")?, date: day(r, today)?, rate: amount(r, "rate")? })
+        quotes.push(Quote { from: text(r, "from")?, to: text(r, "to")?, date: day(r, today)?, rate: Rate.new(amount(r, "rate")?)? })
     }
-    rates
+    quotes
 }
 
 /// Asserts `got` against the expected row's field when the Ruby test asserts that field.
@@ -109,7 +109,8 @@ priv fn expect_amount(label: str, expected: std.json.Value, key: str, got: decim
 /// Checks one calculated row against its expected row. Returns how many expected amounts it
 /// compared.
 priv fn check_row(label: str, row: Row, expected: std.json.Value, flows_factor: i64) -> u64 needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow } {
-    std.test.assert_eq("$label flows_factor", row.flows_factor, flows_factor)
+    let row_factor: i64 = row.flows_factor
+    std.test.assert_eq("$label flows_factor", row_factor, flows_factor)
     let compared: u64 = 0
 
     compared += expect_amount(label, expected, "balance", row.balance)?
@@ -159,20 +160,21 @@ priv fn check_row(label: str, row: Row, expected: std.json.Value, flows_factor: 
 
 /// One run: a case with one account, at one value of today. Adds the rows and amounts it checked
 /// to `tally`.
-priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, mut tally: Tally) needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountType, UnknownEntryType } {
+priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, mut tally: Tally) needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
     let account = read_account(a)?
     let want_asset = text(a, "classification")? == "asset"
     std.test.assert_eq("$label classification", account.classification() is .Asset, want_asset)
-    let want_type: BalanceType = match text(a, "balance_type")? {
+    let want_type: Composition = match text(a, "balance_type")? {
         "cash" => .Cash,
         "non_cash" => .NonCash,
         "investment" => .Investment,
         _ => fail NotFound {},
     }
-    std.test.assert_eq("$label balance_type", account.balance_type(), want_type)
+    std.test.assert_eq("$label balance_type", account.composition(), want_type)
     let factor_field = a.get("expected_flows_factor")?
     let .Some(flows_factor) = factor_field.as_i64() else { fail NotFound {} }
-    std.test.assert_eq("$label account flows_factor", account.flows_factor(), flows_factor)
+    let account_factor: i64 = account.flows_factor()
+    std.test.assert_eq("$label account flows_factor", account_factor, flows_factor)
 
     std.test.assert_eq_str("$label assert_dates", text(c, "assert_dates")?, "exact_set")
     let security_prices = c.get("security_prices")?
@@ -180,8 +182,13 @@ priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, 
 
     let entries = read_entries(c, today)?
     let holdings = read_holdings(c, today)?
-    let rates = read_rates(c, today)?
-    let rows = calculate(account, entries, holdings, rates, today)?
+    let quotes = read_quotes(c, today)?
+    // The fixture supplies today and the rates, so they are the layers of this run.
+    let rows = provide { Calendar.Fixed(today), ExchangeRates.Memory(quotes) } {
+        forward(account, entries, holdings)?
+    }
+    // The same calculation from data alone.
+    std.test.assert_msg(forward_at(account, entries, holdings, quotes, today)? == rows, "$label forward_at gives the same rows")
 
     // Exact set of dates: every expected date has exactly one row and there are no other rows.
     let expected = c.get("expected")?
@@ -208,7 +215,7 @@ priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, 
     }
 }
 
-priv fn run_fixture(today: i64) -> Tally needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, UnknownAccountType, UnknownEntryType } {
+priv fn run_fixture(today: i64) -> Tally needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
     let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE))?)?
     // The header states the format and the two row invariants that check_row asserts. If the
     // fixture changes either, this test has to change with it.
@@ -265,7 +272,7 @@ priv fn run_fixture(today: i64) -> Tally needs { std.sys.Fs, std.test.Asserts } 
 }
 
 test "fixture: all 14 cases and 19 runs pass, none skipped" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let tally = run_fixture(0)?
         assert tally.cases == EXPECTED_CASES
         assert tally.runs == EXPECTED_RUNS
@@ -277,7 +284,7 @@ test "fixture: all 14 cases and 19 runs pass, none skipped" {
 }
 
 test "fixture: results do not depend on which day number today is" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let late = run_fixture(20810)?
         assert late.cases == EXPECTED_CASES
         assert late.runs == EXPECTED_RUNS

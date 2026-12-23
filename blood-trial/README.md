@@ -3,7 +3,7 @@
 A time-boxed test of whether the financial core of this app can be ported to
 [Blood](https://blood-lang.org) (repository: `anomalyco/blood`, pre-alpha).
 
-Status: `Money` and the forward balance calculator are ported and pass every fixture case on blood 0.0.19 (`money/`: 41 tests, `balance/`: 20 tests). Each package has its own README listing the differences from Ruby. Run `blood check && blood lint && blood test` inside a package folder.
+Status: `Money`, the forward balance calculator and a PostgreSQL layer are written in Blood 0.0.19 and pass 161 tests (`money/` with `money/laws/`: 78, `balance/`: 50, `store/`: 33). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
 
 ## Contents
 
@@ -35,4 +35,5 @@ Status: `Money` and the forward balance calculator are ported and pass every fix
 1. Done: read the Blood `traps` and `ffi` guide pages (`notes/`).
 2. Done: export and verify test cases (`fixtures/`, `spec/`).
 3. Done: `Money` (`money/`) and the forward calculator (`balance/`) ported and audited with mutation checks.
-4. Round-trip `numeric(19,4)`, `date` and `uuid` through Blood's `pg` package. Needs PostgreSQL running.
+4. Done: `store/` round-trips `numeric(19,4)`, `date`, `uuid`, `jsonb`, timestamps and NULL through Blood's `sql.pg`, and writes balances the way the Rails materializer does.
+5. Done: `money/` and `balance/` reworked to idiomatic Blood (services, refined types, contracts, property tests) and re-audited.

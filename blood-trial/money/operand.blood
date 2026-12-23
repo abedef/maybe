@@ -1,112 +1,99 @@
 namespace money
 
-/// An operation given operands it does not accept, such as Money times Money. `operation` is
-/// `add`, `sub`, `mul`, `div`, `equals` or `cmp`.
-@derive(std.Eq, std.Show)
-pub struct TypeMismatch { pub operation: str, pub reason: str }
+/// An operation given operands it does not accept: one of the pairings the Ruby operators
+/// raise `TypeError` for. `kind` says which.
+@derive(Copy, std.Eq, std.Show)
+pub struct TypeMismatch { pub kind: TypeMismatch.Kind }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TypeMismatch.Kind {
+    /// Money times Money: multiply by a number instead.
+    MoneyTimesMoney
+    /// A number divided by Money.
+    NumberOverMoney
+    /// A number on the left of `<`, `<=`, `>` or `>=` with Money on the right.
+    NumberBeforeMoney
+    /// Money compared with a number other than zero.
+    NonZeroNumber
+}
 
 /// Either side of an arithmetic or comparison expression whose shape is only known at run
 /// time (a rule, a formula, an imported row): a Money or a plain number. These operations
 /// follow the Ruby operators exactly, including which pairings are type errors. Code that
 /// knows its types should call the `Money` methods, where those pairings cannot be written.
+@derive(Copy)
 pub enum Operand {
-    Amount(Money),
-    Scalar(decimal.Decimal),
+    Amount(Money)
+    Scalar(decimal.Decimal)
 }
 
 /// `left + right`. Money on either side gives Money in that Money's currency (the left one
 /// for two); two numbers give a number.
 pub fn Operand.add(left: Operand, right: Operand) -> Operand fails { std.Overflow } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(b) => .Amount(a.add(b)?),
-            .Scalar(n) => .Amount(a.add_scalar(n)?),
-        },
-        .Scalar(n) => match right {
-            .Amount(b) => .Amount(b.add_scalar(n)?),
-            .Scalar(k) => .Scalar(n.checked_add(k)?),
-        },
+    match (left, right) {
+        (.Amount(a), .Amount(b)) => .Amount(a.add(b)?),
+        (.Amount(a), .Scalar(n)) => .Amount(a.add_scalar(n)?),
+        (.Scalar(n), .Amount(b)) => .Amount(b.add_scalar(n)?),
+        (.Scalar(n), .Scalar(k)) => .Scalar(n.checked_add(k)?),
     }
 }
 
 /// `left - right`. As in Ruby, a number minus Money computes Money minus the number:
 /// 1000 - Money(300) is Money(-700).
 pub fn Operand.sub(left: Operand, right: Operand) -> Operand fails { std.Overflow } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(b) => .Amount(a.sub(b)?),
-            .Scalar(n) => .Amount(a.sub_scalar(n)?),
-        },
-        .Scalar(n) => match right {
-            .Amount(b) => .Amount(b.sub_scalar(n)?),
-            .Scalar(k) => .Scalar(n.checked_sub(k)?),
-        },
+    match (left, right) {
+        (.Amount(a), .Amount(b)) => .Amount(a.sub(b)?),
+        (.Amount(a), .Scalar(n)) => .Amount(a.sub_scalar(n)?),
+        (.Scalar(n), .Amount(b)) => .Amount(b.sub_scalar(n)?),
+        (.Scalar(n), .Scalar(k)) => .Scalar(n.checked_sub(k)?),
     }
 }
 
 /// `left * right`. Money times Money is a type error.
 pub fn Operand.mul(left: Operand, right: Operand) -> Operand fails { TypeMismatch, std.Overflow } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(_) => fail TypeMismatch { operation: "mul", reason: "can't multiply Money by Money, use a number instead" },
-            .Scalar(n) => .Amount(a.mul(n)?),
-        },
-        .Scalar(n) => match right {
-            .Amount(b) => .Amount(b.mul(n)?),
-            .Scalar(k) => .Scalar(n.checked_mul(k)?),
-        },
+    match (left, right) {
+        (.Amount(_), .Amount(_)) => fail TypeMismatch { kind: .MoneyTimesMoney },
+        (.Amount(a), .Scalar(n)) => .Amount(a.mul(n)?),
+        (.Scalar(n), .Amount(b)) => .Amount(b.mul(n)?),
+        (.Scalar(n), .Scalar(k)) => .Scalar(n.checked_mul(k)?),
     }
 }
 
 /// `left / right`. Money by a number is Money, Money by Money a plain ratio, and a number by
 /// Money a type error. Quotients round as `Money.div` does.
 pub fn Operand.div(left: Operand, right: Operand) -> Operand fails { TypeMismatch, std.DivByZero, std.Overflow } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(b) => .Scalar(a.ratio(b)?),
-            .Scalar(n) => .Amount(a.div(n)?),
-        },
-        .Scalar(n) => match right {
-            .Amount(_) => fail TypeMismatch { operation: "div", reason: "can't divide a number by Money" },
-            .Scalar(k) => .Scalar(n.div_with(k, DIVISION_ROUNDING)?),
-        },
+    match (left, right) {
+        (.Amount(a), .Amount(b)) => .Scalar(a.ratio(b)?),
+        (.Amount(a), .Scalar(n)) => .Amount(a.div(n)?),
+        (.Scalar(_), .Amount(_)) => fail TypeMismatch { kind: .NumberOverMoney },
+        (.Scalar(n), .Scalar(k)) => .Scalar(n.div_with(k, DIVISION_ROUNDING)?),
     }
 }
 
 /// `left == right`. Money equals Money on amount and currency. The only number Money may be
 /// compared with is zero, on either side; any other number is a type error.
 pub fn Operand.equals(left: Operand, right: Operand) -> bool fails { TypeMismatch } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(b) => a == b,
-            .Scalar(n) => cmp_with_number(a, n, "equals")? is .Equal,
-        },
-        .Scalar(n) => match right {
-            .Amount(b) => cmp_with_number(b, n, "equals")? is .Equal,
-            .Scalar(k) => n == k,
-        },
+    match (left, right) {
+        (.Amount(a), .Amount(b)) => a == b,
+        (.Amount(a), .Scalar(n)) => cmp_with_zero(a, n)? is .Equal,
+        (.Scalar(n), .Amount(b)) => cmp_with_zero(b, n)? is .Equal,
+        (.Scalar(n), .Scalar(k)) => n == k,
     }
 }
 
 /// `left <=> right`, for `<`, `<=`, `>` and `>=`. Money orders against Money by amount, then
-/// ISO code, and against a number only when the number is zero and on the right: a number on
+/// code, and against a number only when the number is zero and on the right: a number on
 /// the left of Money is a type error, as is any non-zero number.
 pub fn Operand.cmp(left: Operand, right: Operand) -> Ordering fails { TypeMismatch } {
-    match left {
-        .Amount(a) => match right {
-            .Amount(b) => std.Ord.cmp(a, b),
-            .Scalar(n) => cmp_with_number(a, n, "cmp")?,
-        },
-        .Scalar(n) => match right {
-            .Amount(_) => fail TypeMismatch { operation: "cmp", reason: "a number can't be ordered against Money" },
-            .Scalar(k) => n.cmp(k),
-        },
+    match (left, right) {
+        (.Amount(a), .Amount(b)) => std.Ord.cmp(a, b),
+        (.Amount(a), .Scalar(n)) => cmp_with_zero(a, n)?,
+        (.Scalar(_), .Amount(_)) => fail TypeMismatch { kind: .NumberBeforeMoney },
+        (.Scalar(n), .Scalar(k)) => n.cmp(k),
     }
 }
 
-fn cmp_with_number(m: Money, n: decimal.Decimal, operation: str) -> Ordering fails { TypeMismatch } {
-    if !n.is_zero() {
-        fail TypeMismatch { operation: operation.clone(), reason: "Money can only be compared with other Money, except for 0" }
-    }
+priv fn cmp_with_zero(m: Money, n: decimal.Decimal) -> Ordering fails { TypeMismatch } {
+    if !n.is_zero() { fail TypeMismatch { kind: .NonZeroNumber } }
     m.amount.cmp(n)
 }

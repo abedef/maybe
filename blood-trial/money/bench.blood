@@ -1,0 +1,40 @@
+namespace money
+
+// Benchmarks for `blood bench`: the two paths a balance calculation spends its time in.
+// A bench function takes no services, so `bench_format` formats through the pure
+// `format_with`, which is what `Money.format` calls once `Currencies` has answered.
+
+priv const BENCH_TABLE: str = r#"{"currencies": {"usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit_conversion": 100, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2}}}"#
+
+/// Adding one Money to a running total.
+pub fn bench_add(mut b: std.perf.Bencher) -> u64 {
+    let step = Money.new(decimal.Decimal.from_u64_scale(123_456, 2) ?? decimal.Decimal.ONE, DEFAULT_CURRENCY)
+    let total = Money.new(decimal.Decimal.ZERO, DEFAULT_CURRENCY)
+    while b.step() {
+        total = total.add(step) ?? total
+    }
+    total.amount.mantissa_lo()
+}
+
+/// Ordering two Money values.
+pub fn bench_cmp(mut b: std.perf.Bencher) -> u64 {
+    let small = Money.new(decimal.Decimal.from_u64_scale(123_456, 2) ?? decimal.Decimal.ONE, DEFAULT_CURRENCY)
+    let large = Money.new(decimal.Decimal.ONE_THOUSAND, DEFAULT_CURRENCY)
+    let less: u64 = 0
+    while b.step() {
+        if (small < large).black_box() { less += 1 }
+    }
+    less
+}
+
+/// Formatting `$1,234,567.89` with options looked up once.
+pub fn bench_format(mut b: std.perf.Bencher) -> u64 {
+    let table = CurrencyTable.from_json(BENCH_TABLE) catch { InvalidTable { .. } => return 0 }
+    let options = (table.get(DEFAULT_CURRENCY) catch { UnknownCurrency { .. } => return 0 }).format_options(DEFAULT_LOCALE)
+    let m = Money.new(decimal.Decimal.from_u64_scale(1_234_567_891, 3) ?? decimal.Decimal.ONE, DEFAULT_CURRENCY)
+    let bytes: u64 = 0
+    while b.step() {
+        bytes += (m.format_with(options) ?? "").len()
+    }
+    bytes
+}

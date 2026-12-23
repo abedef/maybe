@@ -1,0 +1,301 @@
+namespace balance
+
+// Laws of `forward` over generated ledgers. Each test takes a seed and a `std.Tape`; the runner
+// tries seeds 0..7 (more with `blood test --seeds 0:200` or `--fuzz 2000`), shrinks a failing
+// ledger and prints a `bt1_` token for `blood test --replay`.
+//
+// Tape tests run on the VM engine, which refuses a layer that holds a `Vec` or a slice ("host
+// effects require native execution"), so these laws take their rates from `ExchangeRates.Made`,
+// whose only state is a number, and not from `ExchangeRates.Memory`. The last test in this file
+// is the exception: it makes its own tapes with `std.tape.fresh`, so it runs natively and can
+// provide `ExchangeRates.Memory`.
+
+/// Rates made up from the pair, the date and `salt`: none for one lookup in five, otherwise
+/// 0.7, 1.1, 1.5 or 1.9. Currency codes count without regard to case, as everywhere.
+pub layer ExchangeRates.Made(salt: u64): ExchangeRates {
+    fn find(from: str, to: str, date: i64) -> Option<Rate> {
+        let pair = (from.byte(0) | 32).to_i64() + 7 * (to.byte(0) | 32).to_i64()
+        let pick = ((date + pair + (salt % 5).to_i64()) % 5 + 5) % 5
+        if pick == 0 { return .None }
+        (try Rate.new(decimal.Decimal.from_i64_scale(3 + 4 * pick, 1) ?? decimal.Decimal.ONE)).ok()
+    }
+}
+
+/// Every pair trades at exactly 1 on every day.
+pub layer ExchangeRates.Par: ExchangeRates {
+    fn find(_from: str, _to: str, _date: i64) -> Option<Rate> {
+        (try Rate.new(decimal.Decimal.ONE)).ok()
+    }
+}
+
+/// One generated calculation: an account, its ledger, today, and the salt of its rates.
+priv struct Case {
+    account: Account,
+    entries: Vec<Entry>,
+    holdings: Vec<Holding>,
+    today: i64,
+    salt: u64,
+}
+
+priv fn Case.rows(c: Case) -> Vec<Row> fails { std.Overflow } {
+    provide { Calendar.Fixed(c.today), ExchangeRates.Made(c.salt) } {
+        forward(c.account, c.entries, c.holdings)?
+    }
+}
+
+/// Up to 5 decimal places, so that some amounts have to be rounded to `SCALE`. One amount in
+/// eight is zero, and two in eight end in a 5 at the fifth place: an exact tie, the only place
+/// where rounding modes differ. Drawn evenly, a ledger almost never holds either.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    match t.pick(8) {
+        0 => decimal.Decimal.ZERO,
+        1 | 2 => decimal.Decimal.from_i64_scale(t.int_span(-200_000, 200_000) * 10 + 5, 5) ?? decimal.Decimal.ZERO,
+        _ => {
+            let mantissa = t.int_span(-2_000_000, 2_000_000)
+            decimal.Decimal.from_i64_scale(mantissa, t.pick(6).to_u8()) ?? decimal.Decimal.ZERO
+        },
+    }
+}
+
+priv fn draw_currency(mut t: std.Tape) -> str {
+    match t.pick(4) {
+        0 | 1 => "USD",
+        2 => "EUR",
+        _ => "gbp",
+    }
+}
+
+priv fn draw_entry(mut t: std.Tape, today: i64) -> Entry {
+    Entry { kind: t.draw<EntryKind>(), date: today + t.int_span(-6, 6), amount: draw_amount(mut t), currency: draw_currency(mut t) }
+}
+
+priv fn draw_holding(mut t: std.Tape, today: i64) -> Holding {
+    Holding { date: today + t.int_span(-7, 7), amount: draw_amount(mut t), currency: draw_currency(mut t) }
+}
+
+/// Any account, with entries and holdings crowded into the fortnight around today so that
+/// dates collide.
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let today = t.int_span(-30_000, 30_000)
+    Case {
+        account: Account { kind: t.draw<AccountKind>(), currency: draw_currency(mut t) },
+        entries: t.vec<Entry>(8) { mut t => draw_entry(mut t, today) },
+        holdings: t.vec<Holding>(5) { mut t => draw_holding(mut t, today) },
+        today,
+        salt: t.pick(5),
+    }
+}
+
+/// The first and last day the specification gives a case, worked out from its dates alone.
+priv fn expected_span(c: Case) -> (i64, i64) {
+    let start: Option<i64> = .None
+    let end: Option<i64> = .None
+    for e in c.entries {
+        let from = if e.kind.is_valuation() { e.date } else { e.date - 1 }
+        if (start ?? from) >= from { start = .Some(from) }
+        if (end ?? e.date) <= e.date { end = .Some(e.date) }
+    }
+    for e in c.entries {
+        if e.kind is .OpeningAnchor {
+            start = .Some(e.date)
+            break
+        }
+    }
+    for h in c.holdings {
+        if (end ?? h.date) <= h.date { end = .Some(h.date) }
+    }
+    (start ?? c.today, end ?? c.today)
+}
+
+/// How many ledgers one seed of the reference law draws. Nine account kinds times five entry
+/// kinds, with and without holdings and rates, is far more than the eight ledgers that eight
+/// seeds of one ledger each would give.
+priv const LEDGERS_PER_SEED: u64 = 24
+
+test "forward agrees with the day-by-day reference" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let reference = provide { ExchangeRates.Made(c.salt) } {
+            reference_forward(c.account, c.entries, c.holdings, c.today)?
+        }
+        assert c.rows()? == reference
+    }
+}
+
+test "one row per day, with no gaps, from the opening date to the end date" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let rows = c.rows()?
+    let (start, end) = expected_span(c)
+    let days: i64 = if end < start { 0 } else { end - start + 1 }
+    assert rows.len().to_i64() == days
+    for i in 0..rows.len() {
+        assert rows[i].date == start + i.to_i64()
+    }
+}
+
+test "each row starts from the balances the row before ended with" (seed: u64, mut t: std.Tape) {
+    let rows = draw_case(mut t).rows()?
+    for i in 1..rows.len() {
+        let before = rows[i - 1]
+        assert rows[i].start_cash_balance == before.cash_balance
+        assert rows[i].start_non_cash_balance == before.balance.checked_sub(before.cash_balance)?
+        assert rows[i].start_balance()? == before.balance
+    }
+}
+
+test "every row carries the account's currency and flows factor, and no flow is negative" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let factor: i64 = match c.account.classification() {
+        .Asset => 1,
+        .Liability => -1,
+    }
+    for row in c.rows()? {
+        assert row.flows_factor == factor
+        assert row.currency == c.account.currency
+        assert !row.cash_inflows.is_negative() && !row.cash_outflows.is_negative()
+        assert !row.non_cash_inflows.is_negative() && !row.non_cash_outflows.is_negative()
+    }
+}
+
+test "cash_balance equals the end_cash_balance column on every row" (seed: u64, mut t: std.Tape) {
+    // This identity always holds. `balance == end_balance` does not (see the README), except on
+    // accounts with no cash side, where the non-cash adjustment absorbs every difference.
+    let c = draw_case(mut t)
+    for row in c.rows()? {
+        assert row.cash_balance == row.end_cash_balance()?
+        if c.account.composition() is .NonCash {
+            assert row.balance == row.end_balance()?
+            assert row.cash_balance.is_zero()
+        }
+    }
+}
+
+test "with no entries after the anchor the balance never changes" (seed: u64, mut t: std.Tape) {
+    // Holdings stretch the range to later days, and mean nothing to an account that is not an
+    // investment. Entries before the anchor are outside the range.
+    let kind = t.draw<AccountKind>()
+    t.assume(!(kind.composition() is .Investment))
+    let anchored = t.int_span(-1000, 1000)
+    let opening = draw_amount(mut t)
+    let entries = t.vec<Entry>(4) { mut t =>
+        Entry { kind: .Transaction, date: anchored - 1 - t.int_span(0, 5), amount: draw_amount(mut t), currency: "USD" }
+    }
+    entries.push(Entry { kind: .OpeningAnchor, date: anchored, amount: opening, currency: "USD" })
+    let holdings = t.vec<Holding>(4) { mut t =>
+        Holding { date: anchored + t.int_span(0, 9), amount: draw_amount(mut t), currency: "USD" }
+    }
+    let rows = provide { Calendar.Fixed(anchored + t.int_span(-3, 3)), ExchangeRates.Empty } {
+        forward(Account { kind, currency: "USD" }, entries, holdings)?
+    }
+    assert rows.len() >= 1 && rows[0].date == anchored
+    let balance = opening.round_dp_with(SCALE, .HalfAwayFromZero)?
+    for row in rows {
+        assert row.balance == balance
+        assert row.start_balance()? == balance
+        assert row.cash_inflows.is_zero() && row.cash_outflows.is_zero()
+        assert row.non_cash_inflows.is_zero() && row.non_cash_outflows.is_zero()
+        assert row.cash_adjustments.is_zero() && row.non_cash_adjustments.is_zero() && row.net_market_flows.is_zero()
+    }
+}
+
+test "the order entries and holdings are supplied in does not matter when entry dates differ" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    // Give every entry its own date, and keep at most one opening anchor: the first of several
+    // anchors, and the first of several valuations on one date, win by position.
+    let entries: Vec<Entry> = []
+    let date = c.today - 6
+    let anchored = false
+    for e in c.entries {
+        let kind = if e.kind is .OpeningAnchor && anchored { EntryKind.Reconciliation } else { e.kind }
+        if kind is .OpeningAnchor { anchored = true }
+        entries.push(Entry { kind, date, amount: e.amount, currency: e.currency.clone() })
+        date += 1 + t.int_span(0, 2)
+    }
+    let shuffled = entries.clone()
+    let n = shuffled.len()
+    for i in 1..n {
+        // Fisher-Yates, from the back.
+        shuffled.swap(n - i, t.pick(n - i + 1))
+    }
+    let backwards = c.holdings.clone()
+    backwards.reverse()
+    provide { Calendar.Fixed(c.today), ExchangeRates.Made(c.salt) } {
+        assert forward(c.account, shuffled, backwards)? == forward(c.account, entries, c.holdings)?
+    }
+}
+
+test "moving every date and today by the same number of days only moves the rows" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let by = t.int_span(-5000, 5000)
+    let moved = Case {
+        account: Account { kind: c.account.kind, currency: c.account.currency.clone() },
+        entries: [Entry { kind: e.kind, date: e.date + by, amount: e.amount, currency: e.currency.clone() } for e in c.entries],
+        holdings: [Holding { date: h.date + by, amount: h.amount, currency: h.currency.clone() } for h in c.holdings],
+        today: c.today + by,
+        salt: c.salt,
+    }
+    // No rates: `ExchangeRates.Made` reads the date, so its rates would move too.
+    let rows = provide { Calendar.Fixed(c.today), ExchangeRates.Empty } { forward(c.account, c.entries, c.holdings)? }
+    let later = provide { Calendar.Fixed(moved.today), ExchangeRates.Empty } { forward(moved.account, moved.entries, moved.holdings)? }
+    assert later.len() == rows.len()
+    for i in 0..rows.len() {
+        assert later[i] == Row { date: rows[i].date + by, currency: rows[i].currency.clone(), ..rows[i] }
+    }
+}
+
+test "today only matters to a ledger with no entries" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    t.assume(!c.entries.is_empty())
+    let another_day = c.today + t.int_span(-400, 400)
+    let rows = provide { Calendar.Fixed(another_day), ExchangeRates.Made(c.salt) } {
+        forward(c.account, c.entries, c.holdings)?
+    }
+    assert rows == c.rows()?
+}
+
+test "a rate of exactly 1 is the same as no rate" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let at_par = provide { Calendar.Fixed(c.today), ExchangeRates.Par } { forward(c.account, c.entries, c.holdings)? }
+    let unpriced = provide { Calendar.Fixed(c.today), ExchangeRates.Empty } { forward(c.account, c.entries, c.holdings)? }
+    assert at_par == unpriced
+}
+
+/// Quotes into the account currency for about two in three of a case's entries and holdings,
+/// each on the item's own date: 0.7, 1.1, 1.5 or 1.9.
+priv fn draw_quotes(mut t: std.Tape, c: Case) -> Vec<Quote> fails { decimal.InvalidScale, NonPositiveRate } {
+    let quotes: Vec<Quote> = []
+    for e in c.entries {
+        if t.pick(3) == 0 { continue }
+        let rate = Rate.new(decimal.Decimal.from_i64_scale(3 + 4 * t.int_span(1, 4), 1)?)?
+        quotes.push(Quote { from: e.currency.clone(), to: c.account.currency.clone(), date: e.date, rate })
+    }
+    for h in c.holdings {
+        if t.pick(3) == 0 { continue }
+        let rate = Rate.new(decimal.Decimal.from_i64_scale(3 + 4 * t.int_span(1, 4), 1)?)?
+        quotes.push(Quote { from: h.currency.clone(), to: c.account.currency.clone(), date: h.date, rate })
+    }
+    quotes
+}
+
+test "forward_at agrees with the reference on 300 ledgers, with rates from ExchangeRates.Memory" {
+    // This test makes its own tapes, so it runs natively: the runner neither shrinks a failure
+    // nor prints a replay token, but the message names the seed, the rates come from the real
+    // `ExchangeRates.Memory`, and `blood test --guard` and `--asan` cover it.
+    let quoted: u64 = 0
+    let days: u64 = 0
+    for seed in 0u64..300 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let quotes = draw_quotes(mut t, c)?
+        let reference = provide { ExchangeRates.Memory(quotes) } {
+            reference_forward(c.account, c.entries, c.holdings, c.today)?
+        }
+        let rows = forward_at(c.account, c.entries, c.holdings, quotes, c.today)?
+        std.test.assert_msg(rows == reference, "seed $seed: forward_at and the reference give different rows")
+        quoted += quotes.len()
+        days += rows.len()
+    }
+    // The ledgers were not empty and rates were on offer.
+    assert quoted > 300
+    assert days > 300
+}

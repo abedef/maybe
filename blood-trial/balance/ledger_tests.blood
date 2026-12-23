@@ -1,0 +1,18 @@
+namespace balance
+
+test "the ledger keeps 4 places, and a scale is one decimal.Decimal accepts" {
+    let places: u8 = SCALE
+    assert places == 4
+    assert Scale.check(0) is .Some(_)
+    assert Scale.check(decimal.Decimal.MAX_SCALE) is .Some(_)
+    assert Scale.check(decimal.Decimal.MAX_SCALE + 1) is .None
+}
+
+test "an amount is stored with 4 places, half away from zero" {
+    assert stored(dec("1.23445")?)? == dec("1.2345")?
+    assert stored(dec("-1.23445")?)? == dec("-1.2345")?
+    assert stored(dec("1.23455")?)? == dec("1.2346")?
+    assert stored(dec("1.23444")?)? == dec("1.2344")?
+    assert stored(dec("-0.00004")?)? == dec("0")?
+    assert stored(dec("7")?)? == dec("7")?
+}

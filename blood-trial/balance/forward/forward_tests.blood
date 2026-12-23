@@ -1,0 +1,282 @@
+namespace balance
+
+// Behaviour the fixture leaves out: rounding, missing rates, the date range, ties. Today comes
+// from `Calendar.Fixed` and rates from `ExchangeRates.Memory` or `ExchangeRates.Empty`.
+
+test "each converted amount is rounded to 4 places, half away from zero, before summing" {
+    // 0.0001 EUR * 0.5 = 0.00005, which rounds to 0.0001. Two of them make 0.0002; summing
+    // first and rounding after would give 0.0001.
+    let entries = [
+        entry(.Transaction, 10, "-0.0001", "EUR")?,
+        entry(.Transaction, 10, "-0.0001", "EUR")?,
+        entry(.Transaction, 11, "0.0001", "EUR")?,
+    ]
+    let quotes = [quote("EUR", "USD", 10, "0.5")?, quote("EUR", "USD", 11, "0.5")?]
+    provide { Calendar.Fixed(20), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 3
+        assert rows[0].date == 9
+        assert rows[1].cash_inflows == dec("0.0002")?
+        assert rows[1].balance == dec("0.0002")?
+        assert rows[2].cash_outflows == dec("0.0001")?
+        assert rows[2].balance == dec("0.0001")?
+    }
+}
+
+test "holdings are converted and rounded one by one" {
+    let holdings = [holding(6, "0.0001", "EUR")?, holding(6, "0.0001", "EUR")?]
+    let quotes = [quote("EUR", "USD", 6, "0.5")?]
+    provide { Calendar.Fixed(5), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Investment), [], holdings)?
+        assert rows.len() == 2
+        assert rows[1].balance == dec("0.0002")?
+        assert rows[1].cash_balance == dec("0")?
+        assert rows[1].net_market_flows == dec("0.0002")?
+        assert rows[1].end_balance()? == rows[1].balance
+    }
+}
+
+test "holdings on the opening date are taken out of the opening cash, as in Ruby" {
+    // No valuation on the first day, so cash starts at opening minus holdings and stays there.
+    // The row then breaks the balance == end_balance invariant, exactly as the Ruby rows would.
+    let holdings = [holding(5, "10", "USD")?]
+    provide { Calendar.Fixed(5), ExchangeRates.Empty } {
+        let rows = forward(usd(.Investment), [], holdings)?
+        assert rows.len() == 1
+        assert rows[0].start_cash_balance == dec("-10")?
+        assert rows[0].start_non_cash_balance == dec("10")?
+        assert rows[0].cash_balance == dec("-10")?
+        assert rows[0].balance == dec("0")?
+        assert rows[0].net_market_flows == dec("10")?
+        assert rows[0].end_balance()? == dec("10")?
+    }
+}
+
+test "a rate is looked up on the item's own date, and a missing rate counts as 1" {
+    let entries = [
+        entry(.Transaction, 10, "-100", "EUR")?,
+        entry(.Transaction, 11, "-100", "EUR")?,
+    ]
+    let quotes = [
+        quote("EUR", "USD", 10, "1.2")?,
+        // The wrong way round: never used.
+        quote("USD", "EUR", 11, "0.8")?,
+    ]
+    provide { Calendar.Fixed(20), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 3
+        assert rows[1].cash_inflows == dec("120")?
+        assert rows[2].cash_inflows == dec("100")?
+        assert rows[2].balance == dec("220")?
+    }
+}
+
+test "currency codes compare without regard to case" {
+    let entries = [entry(.Transaction, 10, "-100", "usd")?, entry(.Transaction, 10, "-100", "eur")?]
+    let quotes = [quote("EUR", "USD", 10, "2")?]
+    provide { Calendar.Fixed(20), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows[1].balance == dec("300")?
+        assert rows[1].currency == "USD"
+    }
+}
+
+test "the opening balance is the anchor's own amount; the day's row uses the converted one" {
+    // As in Ruby: opening_anchor_balance is the raw entry amount, while the valuation found
+    // for the day comes from the converted entries. The difference shows up as an adjustment.
+    let entries = [entry(.OpeningAnchor, 10, "100", "EUR")?]
+    let quotes = [quote("EUR", "USD", 10, "1.2")?]
+    provide { Calendar.Fixed(20), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 1
+        assert rows[0].start_cash_balance == dec("100")?
+        assert rows[0].cash_balance == dec("120")?
+        assert rows[0].cash_adjustments == dec("20")?
+    }
+}
+
+test "without an opening anchor the start is the earliest valuation or the day before the earliest other entry" {
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let late_valuation = [entry(.Transaction, 10, "5", "USD")?, entry(.Reconciliation, 12, "50", "USD")?]
+        let a = forward(usd(.Depository), late_valuation, [])?
+        assert a.len() == 4
+        assert a[0].date == 9
+        assert a[0].balance == dec("0")?
+        assert a[1].balance == dec("-5")?
+        assert a[3].balance == dec("50")?
+
+        let early_valuation = [entry(.Transaction, 10, "5", "USD")?, entry(.CurrentAnchor, 7, "50", "USD")?]
+        let b = forward(usd(.Depository), early_valuation, [])?
+        assert b.len() == 4
+        assert b[0].date == 7
+        assert b[0].start_cash_balance == dec("0")?
+        assert b[0].balance == dec("50")?
+        assert b[0].cash_adjustments == dec("50")?
+        assert b[3].balance == dec("45")?
+    }
+}
+
+test "entries before the opening anchor are outside the range" {
+    let entries = [entry(.Transaction, 3, "-10", "USD")?, entry(.OpeningAnchor, 5, "100", "USD")?]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 1
+        assert rows[0].date == 5
+        assert rows[0].balance == dec("100")?
+    }
+}
+
+test "with no entries the range runs from today to the last holding, and may be empty" {
+    provide { Calendar.Fixed(10), ExchangeRates.Empty } {
+        let future = [holding(12, "10", "USD")?]
+        let a = forward(usd(.Investment), [], future)?
+        assert a.len() == 3
+        assert a[0].date == 10
+        assert a[2].balance == dec("10")?
+        assert a[2].net_market_flows == dec("10")?
+
+        let past = [holding(8, "10", "USD")?]
+        let b = forward(usd(.Investment), [], past)?
+        assert b.is_empty()
+    }
+}
+
+test "the first valuation listed for a date wins" {
+    let entries = [entry(.Reconciliation, 5, "70", "USD")?, entry(.Reconciliation, 5, "90", "USD")?]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 1
+        assert rows[0].balance == dec("70")?
+    }
+}
+
+test "a crypto account behaves as an investment account: a sale moves value from holdings to cash" {
+    let entries = [entry(.OpeningAnchor, 1, "1000", "USD")?, entry(.Trade, 2, "-400", "USD")?]
+    let holdings = [holding(1, "1000", "USD")?, holding(2, "650", "USD")?]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Crypto), entries, holdings)?
+        assert rows.len() == 2
+        assert rows[0].cash_balance == dec("0")?
+        assert rows[1].cash_inflows == dec("400")?
+        assert rows[1].cash_outflows == dec("0")?
+        assert rows[1].non_cash_inflows == dec("0")?
+        assert rows[1].non_cash_outflows == dec("400")?
+        assert rows[1].net_market_flows == dec("50")?
+        assert rows[1].cash_balance == dec("400")?
+        assert rows[1].balance == dec("1050")?
+        assert rows[1].end_non_cash_balance()? == dec("650")?
+        assert rows[1].end_balance()? == rows[1].balance
+    }
+}
+
+test "amounts that are not converted are still rounded to 4 places, half away from zero" {
+    // The Ruby app reads these from decimal(19,4) columns, so it never sees more places.
+    let entries = [
+        entry(.OpeningAnchor, 1, "100.00005", "USD")?,
+        entry(.Transaction, 2, "-0.00005", "USD")?,
+        // No EUR rate: the rate counts as 1 and the amount is rounded all the same.
+        entry(.Transaction, 2, "-0.00005", "EUR")?,
+        entry(.Transaction, 3, "0.00004", "USD")?,
+    ]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 3
+        assert rows[0].start_cash_balance == dec("100.0001")?
+        assert rows[0].balance == dec("100.0001")?
+        assert rows[0].cash_adjustments == dec("0")?
+        assert rows[1].cash_inflows == dec("0.0002")?
+        assert rows[1].balance == dec("100.0003")?
+        assert rows[2].cash_outflows == dec("0")?
+        assert rows[2].cash_inflows == dec("0")?
+        assert rows[2].balance == dec("100.0003")?
+    }
+
+    let holdings = [holding(6, "0.00005", "USD")?, holding(6, "-0.00015", "GBP")?]
+    provide { Calendar.Fixed(5), ExchangeRates.Empty } {
+        let held = forward(usd(.Investment), [], holdings)?
+        assert held.len() == 2
+        assert held[1].balance == dec("-0.0001")?
+        assert held[1].net_market_flows == dec("-0.0001")?
+    }
+}
+
+test "the first opening anchor listed is the anchor" {
+    let entries = [entry(.OpeningAnchor, 5, "100", "USD")?, entry(.OpeningAnchor, 3, "70", "USD")?]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 1
+        assert rows[0].date == 5
+        assert rows[0].start_cash_balance == dec("100")?
+        assert rows[0].balance == dec("100")?
+    }
+}
+
+test "an amount in the account currency ignores every rate, and the first of two rates is used" {
+    let entries = [entry(.Transaction, 10, "-100", "usd")?, entry(.Transaction, 11, "-100", "EUR")?]
+    let quotes = [
+        // Ruby returns the amount as it is when the currencies match, without a rate lookup.
+        quote("USD", "USD", 10, "3")?,
+        quote("EUR", "USD", 11, "2")?,
+        quote("EUR", "USD", 11, "5")?,
+    ]
+    provide { Calendar.Fixed(20), ExchangeRates.Memory(quotes) } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 3
+        assert rows[1].cash_inflows == dec("100")?
+        assert rows[2].cash_inflows == dec("200")?
+        assert rows[2].balance == dec("300")?
+    }
+}
+
+test "a trade on a cash account also breaks balance == end_balance, as in Ruby" {
+    // A depository account has no holdings, so its non-cash balance stays at zero, yet the buy
+    // is still counted as a non-cash inflow. Only the cash identity survives.
+    let entries = [entry(.OpeningAnchor, 1, "100", "USD")?, entry(.Trade, 2, "30", "USD")?]
+    provide { Calendar.Fixed(100), ExchangeRates.Empty } {
+        let rows = forward(usd(.Depository), entries, [])?
+        assert rows.len() == 2
+        assert rows[1].balance == dec("70")?
+        assert rows[1].cash_balance == rows[1].end_cash_balance()?
+        assert rows[1].non_cash_inflows == dec("30")?
+        assert rows[1].end_balance()? == dec("100")?
+    }
+}
+
+test "a sum too large for a Decimal fails Overflow" {
+    // Two inflows on one day, each the largest amount a Decimal holds.
+    let entries = [
+        Entry { kind: .Transaction, date: 10, amount: decimal.Decimal.MIN, currency: "USD" },
+        Entry { kind: .Transaction, date: 10, amount: decimal.Decimal.MIN, currency: "USD" },
+    ]
+    let overflowed = try {
+        let _ = forward_at(usd(.Depository), entries, [], [], 0)?
+        false
+    } catch {
+        std.Overflow { .. } => true,
+    }
+    assert overflowed
+    // One of them alone is a balance like any other.
+    let rows = forward_at(usd(.Depository), entries[0..1], [], [], 0)?
+    assert rows.len() == 2
+    assert rows[1].balance == decimal.Decimal.MAX
+}
+
+/// A calculation allocates twice, whatever the size of the ledger: one buffer of days and one
+/// of rows.
+@budget(max_heap_allocs: 2)
+priv fn forward_within_budget(account: Account, entries: [Entry], holdings: [Holding]) -> u64 fails { std.Overflow } {
+    forward_at(account, entries, holdings, [], 0)?.len()
+}
+
+test "a ledger of three thousand entries allocates no more than a ledger of three" {
+    let entries: Vec<Entry> = [entry(.OpeningAnchor, 0, "1000", "USD")?]
+    let holdings: Vec<Holding> = []
+    for date: i64 in 1..=1000 {
+        entries.push(entry(.Transaction, date, "-2.5", "USD")?)
+        entries.push(entry(.Transaction, date, "1.25", "EUR")?)
+        entries.push(entry(.Trade, date, "10", "USD")?)
+        holdings.push(holding(date, "10", "USD")?)
+    }
+    assert forward_within_budget(usd(.Investment), entries, holdings)? == 1001
+    assert forward_within_budget(usd(.Investment), entries.view_of()[0..3], [])? == 2
+}

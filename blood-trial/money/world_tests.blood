@@ -1,0 +1,56 @@
+namespace money
+
+// What the tests provide for everything outside the program.
+
+priv const TABLE_NAME: str = "currencies_full.json"
+
+// What the test clock reads, so "today" is this day in every test.
+priv const TODAY: str = "2026-12-23"
+
+// A clock stopped at midnight UTC on `TODAY`. It is `pub` because a `priv` item with a dotted
+// name is visible only in its own file, and `services_tests.blood` provides it too.
+pub layer Clock.OnToday: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp {
+        let day = std.time.days_from_civil(std.time.parse_date(TODAY) ?? std.time.civil_from_days(0))
+        std.time.Timestamp { ns: day * 86_400_000_000_000 }
+    }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn fixture_table() -> CurrencyTable needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, InvalidTable } {
+    CurrencyTable.load(fixture_path(TABLE_NAME))?
+}
+
+priv layer Currencies.Fixture: Currencies
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, InvalidTable }
+{
+    let table: CurrencyTable = fixture_table()?
+    fn get(code: Code) -> Currency fails { UnknownCurrency } { table.get(code)? }
+    fn contains(code: Code) -> bool { table.contains(code) }
+    fn len() -> u64 { table.len() }
+    fn all() -> Vec<Currency> { table.to_vec() }
+}
+
+// The full 179-currency table, read from the fixture file through the real file system.
+priv bundle FullTable = { std.sys.SystemFs, Currencies.Fixture }
+
+// Everything a fixture run touches: `FullTable` plus the stopped clock. The rate store is
+// provided per exchange case, from the case's own `store_rate`.
+priv bundle FixtureWorld = { std.sys.SystemFs, Clock.OnToday, Currencies.Fixture }
+
+
+// A four-currency table held in the test binary, for tests that need no file system:
+// two-decimal USD and EUR, zero-decimal JPY and eight-decimal BTC.
+priv const SAMPLE_TABLE: str = r#"{"currencies": {
+  "usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2},
+  "eur": {"iso_code": "EUR", "name": "Euro", "symbol": "€", "priority": 2, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ",", "delimiter": ".", "default_format": "%u%n", "default_precision": 2},
+  "jpy": {"iso_code": "JPY", "name": "Japanese Yen", "symbol": "¥", "priority": 6, "minor_unit": null, "minor_unit_conversion": 1, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 0},
+  "btc": {"iso_code": "BTC", "name": "Bitcoin", "symbol": "₿", "priority": 100, "minor_unit": "Satoshi", "minor_unit_conversion": 100000000, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 8}
+}}"#
+
+priv const SAMPLE_CODES: [str; 4] = ["USD", "EUR", "JPY", "BTC"]
+
+priv fn sample_table() -> CurrencyTable fails { InvalidTable } { CurrencyTable.from_json(SAMPLE_TABLE)? }
