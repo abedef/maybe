@@ -13,6 +13,8 @@ pub struct Account {
     /// Computed by Postgres from `accountable_type`: `"asset"` or `"liability"`.
     pub classification: Option<str>
     pub status: Option<str>
+    /// Set when a data provider supplies the account's balance: the account is "linked".
+    pub plaid_account_id: Option<Uuid>
     pub locked_attributes: Option<Jsonb>
     pub created_at: Timestamp
     pub updated_at: Timestamp
@@ -28,7 +30,7 @@ pub struct NewAccount {
 
 /// The columns of `Account`, in one place for every statement that reads them.
 priv fn account_columns() -> sql.Query {
-    sql.frag("id, family_id, name, accountable_type, currency, balance, cash_balance, classification, status, locked_attributes, created_at, updated_at")
+    sql.frag("id, family_id, name, accountable_type, currency, balance, cash_balance, classification, status, plaid_account_id, locked_attributes, created_at, updated_at")
 }
 
 /// Inserts an account and returns the stored row, with its generated id and defaults.

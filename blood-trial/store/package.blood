@@ -4,6 +4,8 @@ Package {
     deps: [
         Dep { name: "balance", source: .Path { path: "../balance" } }
         Dep { name: "decimal", source: .Blood }
+        Dep { name: "holding", source: .Path { path: "../holding" } }
+        Dep { name: "money", source: .Path { path: "../money" } }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }

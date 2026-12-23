@@ -1,21 +1,132 @@
 # store
 
-> **After the merge into the workspace** (supersedes anything below that says otherwise):
-> `../ci.sh` now lints our own packages by name (`blood lint money money.laws balance store`),
-> so dependencies that fail Blood's lint (`verify`, `tls`) no longer block the gate. `ci.sh`
-> passes with 161 tests across the workspace. `store` was adapted to the reworked `balance` API (`forward_at`, `Quote`, `FlowsFactor`).
+Reads and writes this app's money data in PostgreSQL with exact decimals, and syncs an account the
+way the Rails materializers do: load its ledger, calculate its holdings and balances with the
+`holding` and `balance` packages, save both. It uses Blood's own `sql`, `sql.pg`, `pg` and `decimal`
+packages (blood 0.0.19) against PostgreSQL 16.16.
 
-Step 4 of the Blood porting trial: read and write this app's money data in PostgreSQL from Blood,
-with exact decimals. It uses Blood's own `sql`, `sql.pg`, `pg` and `decimal` packages (blood
-0.0.19) against PostgreSQL 16.16.
+Specification of the materializers: `../spec/materialize.md`. This README has two parts: the
+materializers first, then what the first version of the package found out about Postgres from Blood
+(its test and toolchain numbers are of that version).
 
-**Result:** it works. All 33 tests pass, 27 of them against a real server; with the server
-unreachable or `DATABASE_URL` unset, exactly those 27 fail. `numeric(19,4)`, `date`, `uuid`,
-`text`, `boolean`, `jsonb`, `timestamp`, `timestamptz` and NULL all round-trip exactly, and the
-generated columns on `balances` come back equal to what the Ruby tests expect for all 19 fixture
-runs. Two things did not go cleanly: no Postgres type beyond bool, integer, float, text and bytea
-maps out of the box, and the workspace's `ci.sh` cannot pass once a package depends on `pg` (see
-[ci.sh](#cish)).
+## Materializers
+
+```blood
+provide { sql.pg.Open(config), money.Currencies.File("currencies.json"), balance.Calendar.Utc } {
+    let report = store.sync_account(account_id, now)?
+    report.holdings.upserted   // rows written; report.balances.purged, ...
+}
+```
+
+| Item | What it is |
+|---|---|
+| `sync_account(id, now) -> Report` | `Account::Syncer#perform_sync` without the market data import: picks the strategy from the account's link |
+| `materialize_account(id, strategy, now) -> Report` | `Balance::Materializer`: holdings, balances and, forward only, the account's two amounts, in one transaction |
+| `materialize_holdings(id, strategy, now) -> Materialized` | `Holding::Materializer` alone |
+| `materialize(id, rows, now) -> Materialized` | The saving half for balance rows you already have, forward |
+| `Strategy` | `Forward`, `Reverse`; `account.strategy()` |
+| `Report { holdings, balances }`, `Materialized { upserted, purged }` | How many rows |
+| `LedgerError` | `NoAccount { id }`, `Missing { column }`, `UnknownKind { column, name }`, `UnusableRate { from, to, date, rate }` |
+| `Holding`, `Holding.for_account(id)` | The table's rows, every currency, oldest first |
+| `Holding.upsert_all(id, currency, rows, now)`, `Holding.purge_stale(id, first_day)` | One statement each |
+
+They need `sql.Db`, `balance.Calendar` (asked once per sync) and `money.Currencies`, and fail
+`sql.Error`, `std.Overflow`, `LedgerError` or `money.UnknownCurrency`. After a failure nothing has
+changed. Inside a caller's transaction they take part in it.
+
+The ledger is loaded before anything is calculated, because the calculators' price and rate services
+cannot fail and a query can. A sync sends 13 statements and one per day of balances, the latter in one
+round trip, however many entries, securities or prices there are. (Rails sends one query per security for prices and
+one per foreign amount for rates.) Ten years of ten securities, 5,000 trades and 36,410 prices, all
+in a foreign currency, take 1.1 to 1.5 s in an unoptimised build, most of it saving 36,410 holdings.
+
+Files: `materialize.blood` (the steps), `ledger.blood` (loading), `holdings.blood`, `balances.blood`,
+`accounts.blood`, `entries.blood` (tables), `types.blood` (column types), `schema.blood`.
+
+### Tests
+
+- `materialize_fixture_tests.blood`: 342 accounts and 469 syncs run by Rails. After each sync every
+  column of every row of both tables is compared as text, generated columns included, with which rows
+  were kept, which were written and whether the account was: 2,528 balances, 3,482 holdings, 79,811 values,
+  all pinned. An account next door and all other tables must not change; a failed sync must leave
+  nothing behind. Also the 4 cases of the Ruby tests, and a comparison of `schema.blood` with what
+  Postgres says of the Rails tables: 104 columns, their types, defaults and generated expressions,
+  unique indexes and foreign keys.
+- Four cases are refused here and not by Rails; they are listed with reasons, and must fail as listed
+  and change nothing (differences 1 and 2).
+- `materialize_tests.blood`: what each failure carries, the number of statements, a sync inside a
+  caller's transaction, ties, and three laws over generated ledgers: a forward sync does not depend on
+  what was saved before and repeats exactly; after it the account equals its newest balance and nothing
+  stale is left; a reverse sync writes no account and loses no holding.
+- `../tools/oracle/materialize_interop.sh` (needs the Rails container, not part of the gate): Rails makes
+  36 ledgers in its own tables, twice; each side syncs one copy, the results are equal, Rails reads
+  Blood's rows through its models, then each syncs the other's copy. Equal again, 2,810 rows, none replaced.
+
+### Differences from Ruby
+
+1. **Rates of zero or less are refused** (`UnusableRate`) where Rails multiplies by them: `balance.Rate`
+   must be positive and `money.Rate` not negative. A zero rate for a price is used, as in Rails. Only the
+   rates a sync needs are read.
+2. **Every trade's currency is checked**, also when a market price hides the trade's own.
+3. **No rate or price is fetched** from a provider, and no market data import runs first.
+4. **`created_at` of a new row is `now`**, like its `updated_at`. Rails leaves it to Postgres's clock. The
+   account's `updated_at` is `now` too, where Rails reads the clock again.
+5. **Today is asked for once.** Rails asks many times, and a sync over midnight can mix two days.
+6. **Ties** that Rails leaves to Postgres go to the row saved first (two prices or two holdings of a
+   security on one day in different currencies).
+7. **`materialize`**, for given rows, does not check the account's name; the others do, as `update!` does.
+8. An overflow while adding up (beyond 28 digits) is `std.Overflow`; one in a column is
+   `sql.Error.Decode`, Postgres's 22003. Rails has one error for both.
+
+The surprises in the Ruby itself, all reproduced, are in the specification: foreign holdings counted
+twice, reverse syncs that feed on their own output, stale holdings that no sync removes.
+
+### Blood features used and not used
+
+Used: services for the clock, currencies and database; private layers (`StoredPrices`, `StoredRates`)
+that serve loaded rows to the calculators; typed failures with payloads; `sql"..."` parameters,
+`@derive(sql.Row)`, `sql.tx` with `sql.InTx`; `sql.QueryBudget` to count statements in a test; seeded tests.
+
+Not used: `sql.insert_many` (no `ON CONFLICT`); tape tests and `verify` (they run on the VM, which has no
+network, so the laws are plain seeded tests without shrinking); refined types and contracts of its own (the
+rows arrive with those of `balance` and `holding`).
+
+### Blood problems met
+
+1. **A service that cannot fail cannot be backed by a database.** `balance.ExchangeRates.find` has no `fails`
+   row and a layer may not widen one, so a layer cannot run a query and pass on `sql.Error`. Hence the
+   loading up front. A service meant for a database layer should declare a failure.
+2. **`for` and comprehensions do not walk a `view Vec`.** `[p for p in found if ...]` with `found` from
+   `Map.get_view`: ``found `view std.Vec<holding.Price>`; a `for` walks an array, a slice, a `Vec` or an
+   `Iter` ``. `found.view_of()` works.
+3. **A `main` turns a library into an application for the linter.** With `pub fn main` in this package,
+   `blood lint` reported eight public functions as `unwired_export` ("built and never wired in"). The
+   command-line tool was dropped and the interop script drives a test instead.
+4. **No way to skip a test.** The interop test must do something useful when its database is not there, so
+   it runs the same steps in the sandbox.
+5. **No array parameters.** `pg` encodes `int[]` and `text[]` only. Dates, numbers and UUIDs go as a `text[]` that the
+   statement casts (`$days::date[]`); see `List` in `types.blood`.
+6. **A `catch` pattern cannot name an error type as a whole**: `sql.Error => ...` for an enum error is
+   ``a bare `sql.Error` is no variant of the matched type``. List the variants or use `_`.
+7. `sql.Error.Decode` stands for "number too large" and "cannot read this value" (item 8 below); the
+   fixture test asks `last_server_error()` for the code.
+
+### Toolchain
+
+| Command | Result |
+|---|---|
+| `blood lint store` | 0 findings |
+| `blood lint --dead store` | 2, the two `bench_*` functions; everything else is used by tests only, since no app calls this package yet |
+| `blood map --smells store` | Highest complexity 8, `calculate_holdings` |
+| `blood test store --guard`, `--asan`, `--release` | 49 passed each |
+| `blood test store/materialize_tests.blood --seeds 0:60` | the three laws pass |
+| `blood test store --slowest 5` | The three oracle tests, 15 to 18 s each on a machine with a load of 65; all 342 cases took about 10 s together on a quieter one. They are split because the runner stops a test at 60 s (30 s with `--release`) |
+| `blood bench store` | The two codec benchmarks, unchanged. The sync itself waits on Postgres; its time is above |
+
+Mutation check: 44 one-line changes to `materialize.blood`, `ledger.blood` and `holdings.blood` (each
+condition, sort order, `SET` line, purge bound and rate or price lookup). Every one fails at least one test.
+
+# The Postgres layer
 
 ## Public API
 
@@ -52,8 +163,8 @@ Postgres would store it and nothing here could read it back.
 
 Rows and queries:
 
-- `store.migrate() -> u64`: creates `accounts`, `entries` and `balances` (`schema.blood`) through
-  `sql.migrate`. Returns 3 the first time and 0 after. For tests only: Rails owns the real schema.
+- `store.migrate() -> u64`: creates the nine tables of `schema.blood` through `sql.migrate`. Returns 9
+  the first time and 0 after. For tests only: Rails owns the real schema.
 - `store.Account`, `store.NewAccount`, `Account.insert(new, now) -> Account`,
   `Account.find(id) -> Option<Account>`.
 - `store.Entry`, `store.NewEntry`, `Entry.insert(new, now) -> Entry`,
@@ -74,8 +185,7 @@ Rows and queries:
 Where `materialize` differs from the Ruby, or matches it in a way worth knowing:
 
 - Like `account.update!`, the account row is written only when one of the two amounts changes, so
-  a sync that changes nothing leaves `accounts.updated_at` alone. This follows how Rails treats an
-  unchanged record; it was not checked against a running Rails.
+  a sync that changes nothing leaves `accounts.updated_at` alone, as Rails does.
 - `updated_at` on the account is the caller's `now`, the same instant the balances get. Rails
   reads the clock a second time.
 - Two rows for the same date and currency in one call are both applied and the later one wins.
@@ -96,7 +206,7 @@ Two conventions the caller must know:
 
 ```sh
 export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:15708/blood_dev'
-blood test store            # 33 tests, about 3 s
+blood test store            # 49 tests; run it from `bin/dx test`, or after `eval "$(bin/dx env)"`
 blood lint store            # ok: 0 lint findings
 blood bench store           # two codec benchmarks
 ```
@@ -233,7 +343,6 @@ SCRAM-SHA-256 over plain TCP (`sslmode=prefer` falls back when the server answer
   "early pre-alpha and unaudited. Do not use them in production."
 - More than one connection, concurrent transactions, pool exhaustion, PgBouncer.
 - Large result sets and network latency. The benchmarks cover the text codec only.
-- Data written by Rails. Every row here was written by Blood.
 - Linux. Everything ran on macOS arm64.
 - IPv6. The `pg` README says it dials IPv4 only.
 

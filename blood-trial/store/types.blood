@@ -215,3 +215,22 @@ impl sql.ToVal for Timestamp {
 impl sql.Param for Timestamp {
     fn write_sql(x: Timestamp, mut b: sql.QueryBuilder) { b.push_to_val(x) }
 }
+
+/// Values of one column type sent as one parameter: a Postgres array literal, tagged `text[]`.
+/// The statement casts it (`$days::date[]`). Its items are numbers, dates, UUIDs and currency
+/// codes, none of which can hold a character that an array literal gives a meaning to.
+priv struct List {
+    literal: str
+}
+
+priv fn list_of(items: Vec<str>) -> List {
+    List { literal: "{${std.text.join(items, ",")}}" }
+}
+
+impl sql.ToVal for List {
+    fn to_val(v: List) -> sql.Val fails { sql.Error } { typed(pg.TEXT_ARRAY, v.literal) }
+}
+
+impl sql.Param for List {
+    fn write_sql(x: List, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}

@@ -1,0 +1,243 @@
+namespace store
+
+// `Balance::Materializer`, `Holding::Materializer` and the choice of strategy in `Account::Syncer`:
+// load an account's ledger, calculate its holdings and then its balances, and save both.
+
+/// Which way an account's history is calculated.
+@derive(Copy, Eq, Show)
+pub enum Strategy {
+    /// From the first entry on: accounts the user keeps by hand.
+    Forward
+    /// From the current balance back: accounts linked to a data provider.
+    Reverse
+}
+
+/// How many rows of one table a sync wrote and removed.
+@derive(Copy, Eq, Show)
+pub struct Materialized {
+    /// Rows inserted or updated.
+    pub upserted: i64
+    /// Rows deleted because the calculation no longer covers them.
+    pub purged: i64
+}
+
+/// What `materialize_account` did.
+@derive(Copy, Eq, Show)
+pub struct Report {
+    pub holdings: Materialized
+    pub balances: Materialized
+}
+
+/// `Reverse` for a linked account, `Forward` for any other.
+pub fn Account.strategy(a: Account) -> Strategy {
+    if a.plaid_account_id.is_some() { .Reverse } else { .Forward }
+}
+
+/// Calculates and saves the account's holdings and balances, with the strategy its link asks for:
+/// `Account::Syncer#perform_sync` without the import of market data that comes first in Rails.
+pub fn sync_account(account_id: Uuid, now: Timestamp) -> Report
+    needs { sql.Db, balance.Calendar, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let account = find_account(account_id)?
+    materialize_account(account_id, account.strategy(), now)?
+}
+
+/// `Balance::Materializer#materialize_balances`: calculates the account's holdings and saves them,
+/// then calculates its balances, which count the saved holdings, and saves those. For `Forward`
+/// it then copies the newest end balances onto the account; for `Reverse` the account's own
+/// balance is where the calculation starts, and it is left alone.
+///
+/// Everything happens in one transaction: on any failure nothing has changed. `now` becomes the
+/// `updated_at` of every row written. `balance.Calendar` is asked for today once.
+pub fn materialize_account(account_id: Uuid, strategy: Strategy, now: Timestamp) -> Report
+    needs { sql.Db, balance.Calendar, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let today = balance.Calendar.today()
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let account = find_account(account_id)?
+            let holdings = save_holdings(account, strategy, today, now)?
+            let rows = calculate_balances(account, strategy, today)?
+            let balances = save_balances(account_id, rows, now)?
+            if strategy is .Forward {
+                // Rails refuses to save an account without a name, changed or not.
+                if present(account.name, "accounts.name")?.trim().is_empty() { fail LedgerError.Missing { column: "accounts.name" } }
+                update_account_info(account_id, now)?
+            }
+            Report { holdings, balances }
+        }
+    }?
+}
+
+/// `Holding::Materializer#materialize_holdings`: calculates the account's holdings and saves them,
+/// in one transaction. For `Forward` it then deletes the holdings dated before the days covered and
+/// those of securities the account has never traded; `Reverse` deletes nothing.
+pub fn materialize_holdings(account_id: Uuid, strategy: Strategy, now: Timestamp) -> Materialized
+    needs { sql.Db, balance.Calendar, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let today = balance.Calendar.today()
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            save_holdings(find_account(account_id)?, strategy, today, now)?
+        }
+    }?
+}
+
+/// `Balance::Materializer#materialize_balances` for rows already calculated, forward: in one
+/// transaction, upsert them, delete balances outside their date range, and copy the newest end
+/// balances onto the account. Any failure rolls all three back. Holdings are not touched.
+pub fn materialize(account_id: Uuid, rows: [balance.Row], now: Timestamp) -> Materialized needs { sql.Db } fails { sql.Error } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let saved = save_balances(account_id, rows, now)?
+            update_account_info(account_id, now)?
+            saved
+        }
+    }?
+}
+
+priv fn find_account(id: Uuid) -> Account needs { sql.Db } fails { sql.Error, LedgerError } {
+    let .Some(account) = Account.find(id)? else { fail LedgerError.NoAccount { id } }
+    account
+}
+
+// --- holdings ------------------------------------------------------------------------------------
+
+priv fn save_holdings(account: Account, strategy: Strategy, today: i64, now: Timestamp) -> Materialized
+    needs { sql.Db, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let opened = first_entry(account.id)?
+    let rows = calculate_holdings(account, strategy, opened, today)?
+    // Without rows there is nothing to label, so an account with no currency gets this far.
+    let upserted = Holding.upsert_all(account.id, account.currency ?? "", rows, now)?
+    let purged: i64 = match strategy {
+        .Forward => Holding.purge_stale(account.id, Date.from_days((opened ?? today) - 1)?)?,
+        .Reverse => 0,
+    }
+    Materialized { upserted, purged }
+}
+
+priv fn calculate_holdings(account: Account, strategy: Strategy, opened: Option<i64>, today: i64) -> Vec<holding.Row>
+    needs { sql.Db, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let trades = load_trades(account.id)?
+    // Only the reverse calculator looks at what is already saved.
+    let held: Vec<holding.Row> = match strategy {
+        .Forward => [],
+        .Reverse => as_held(Holding.for_account(account.id)?)?,
+    }
+    // Rails does not look at the account's currency, which may be a bad one, until it has a price.
+    if trades.is_empty() && held.is_empty() { return [] }
+    let currency = money.Code.of(present(account.currency, "accounts.currency")?)?
+    let ledger = holding.Account { currency, first_entry: opened }
+
+    let securities: Set<str> = []
+    let wanted: Set<RateKey> = []
+    for t in trades {
+        securities.insert(t.security.clone())
+        wanted.insert(RateKey { from: t.price.currency.to_str(), date: today })
+    }
+    for h in held {
+        securities.insert(h.security.clone())
+        wanted.insert(RateKey { from: h.currency.to_str(), date: today })
+    }
+    let first = ledger.first_day(trades, today)
+    let prices = load_prices(securities, Date.from_days(first)?, Date.from_days(today)?)?
+    prices.for_each { _, listed =>
+        for p in listed { wanted.insert(RateKey { from: p.value.currency.to_str(), date: today }) }
+    }
+    let rates = load_price_rates(wanted, currency)?
+    provide { balance.Calendar.Fixed(today), StoredPrices(prices), money.Rates.Memory(move rates) } {
+        match strategy {
+            .Forward => holding.forward(ledger, trades)?,
+            .Reverse => holding.reverse(ledger, trades, held)?,
+        }
+    }
+}
+
+// --- balances ------------------------------------------------------------------------------------
+
+/// Upserts the rows and deletes the account's balances, in any currency, outside their dates.
+priv fn save_balances(account_id: Uuid, rows: [balance.Row], now: Timestamp) -> Materialized needs { sql.Db } fails { sql.Error } {
+    let upserted = Balance.upsert_all(account_id, rows, now)?
+    let purged = purge_stale(account_id, rows)?
+    Materialized { upserted, purged }
+}
+
+priv fn calculate_balances(account: Account, strategy: Strategy, today: i64) -> Vec<balance.Row>
+    needs { sql.Db, money.Currencies }
+    fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency }
+{
+    let currency = present(account.currency, "accounts.currency")?
+    let entries = load_entries(account.id)?
+    let holdings: Vec<balance.Holding> = []
+    for h in Holding.for_account(account.id)? {
+        holdings.push(balance.Holding { date: h.date.days(), amount: h.amount.value, currency: money.Code.of(h.currency)?.to_str() })
+    }
+    let kind = balance.AccountKind.from_name(present(account.accountable_type, "accounts.accountable_type")?) catch {
+        balance.UnknownAccountKind { name } => fail LedgerError.UnknownKind { column: "accounts.accountable_type", name },
+        _ => ?,
+    }
+    // With nothing to convert Rails never looks at the currency, and saves whatever it is.
+    let rates: Map<RateKey, balance.Rate> = if entries.is_empty() && holdings.is_empty() {
+        Map.new()
+    } else {
+        load_day_rates(entries, holdings, money.Code.of(currency)?)?
+    }
+    let ledger = balance.Account { kind, currency }
+    provide { balance.Calendar.Fixed(today), StoredRates(rates) } {
+        match strategy {
+            .Forward => balance.forward(ledger, entries, holdings)?,
+            .Reverse => balance.reverse(ledger, starting_balance(account, entries)?, entries, holdings)?,
+        }
+    }
+}
+
+/// The balance the reverse calculator falls back on when there is no current anchor. With one it
+/// is not used, and may be NULL.
+priv fn starting_balance(account: Account, entries: [balance.Entry]) -> decimal.Decimal fails { LedgerError } {
+    for e in entries {
+        if e.kind is .CurrentAnchor { return decimal.Decimal.ZERO }
+    }
+    present(account.balance, "accounts.balance")?.value
+}
+
+/// Purges around the calculated rows' date range. With no rows there is no range, and nothing
+/// is deleted. Ruby compares `date < NULL OR date > NULL` there, which matches no row either.
+priv fn purge_stale(account_id: Uuid, rows: [balance.Row]) -> i64 needs { sql.Db } fails { sql.Error } {
+    if rows.len() == 0 { return 0 }
+    let oldest = rows[0].date
+    let newest = rows[0].date
+    for row in rows {
+        oldest = std.num.min(oldest, row.date)
+        newest = std.num.max(newest, row.date)
+    }
+    Balance.purge_outside(account_id, Date.from_days(oldest)?, Date.from_days(newest)?)?
+}
+
+/// Copies the newest balance's Postgres-computed `end_balance` and `end_cash_balance` onto the
+/// account, or zero if it has no balance in its own currency. Like `account.update!` in Rails,
+/// it writes nothing, and leaves `updated_at` alone, when both amounts are already right.
+priv fn update_account_info(account_id: Uuid, now: Timestamp) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        UPDATE accounts SET
+            balance = COALESCE(latest.end_balance, 0),
+            cash_balance = COALESCE(latest.end_cash_balance, 0),
+            updated_at = $now
+        FROM (SELECT $account_id AS id) AS target
+        LEFT JOIN LATERAL (
+            SELECT b.end_balance, b.end_cash_balance
+            FROM balances b JOIN accounts a ON a.id = b.account_id
+            WHERE b.account_id = target.id AND b.currency = a.currency
+            ORDER BY b.date DESC LIMIT 1
+        ) AS latest ON true
+        WHERE accounts.id = target.id
+          AND (accounts.balance IS DISTINCT FROM COALESCE(latest.end_balance, 0)
+               OR accounts.cash_balance IS DISTINCT FROM COALESCE(latest.end_cash_balance, 0))
+        """.exec()?
+}

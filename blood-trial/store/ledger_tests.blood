@@ -69,13 +69,13 @@ priv fn check_matches(stored: Balance, row: balance.Row) needs { std.test.Assert
     assert stored.end_balance.value == row.end_balance()?
 }
 
-test "migrate creates the three tables once" {
+test "migrate creates the nine tables once" {
     provide { std.sys.Host } {
         provide { sql.pg.Open(one_connection()?), Sandbox } {
-            assert migrate()? == 3
+            assert migrate()? == 9
             assert migrate()? == 0
             let tables = sql.column<str>(sql"SELECT table_name::text FROM information_schema.tables WHERE table_schema = pg_my_temp_schema()::regnamespace::text ORDER BY table_name")?
-            assert tables == ["accounts", "balances", "entries", "schema_migrations"]
+            assert tables == ["accounts", "balances", "entries", "exchange_rates", "holdings", "schema_migrations", "securities", "security_prices", "trades", "valuations"]
             let generated = sql.column<str>(sql"SELECT column_name::text FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND is_generated = 'ALWAYS' ORDER BY table_name, column_name")?
             assert generated == ["classification", "end_balance", "end_cash_balance", "end_non_cash_balance", "start_balance"]
         }
@@ -566,9 +566,10 @@ test "the tables keep the Rails column types, defaults and foreign keys" {
         provide { sql.pg.Open(one_connection()?), Sandbox } {
             let _ = migrate()?
             // Every amount column, stored or generated, is numeric(19,4): 2 on accounts, 1 on
-            // entries, 15 on balances.
-            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric'".scalar<i64>()? == 18
-            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric' AND (numeric_precision <> 19 OR numeric_scale <> 4)".scalar<i64>()? == 0
+            // entries, 15 on balances, 3 on holdings, 2 on trades, 1 on security_prices. The one
+            // number that is not an amount, exchange_rates.rate, has no limit.
+            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric'".scalar<i64>()? == 25
+            assert sql"SELECT count(*) FROM information_schema.columns WHERE table_schema = pg_my_temp_schema()::regnamespace::text AND data_type = 'numeric' AND (numeric_precision = 19 AND numeric_scale = 4)".scalar<i64>()? == 24
 
             // A balance written with only its required columns gets the schema's defaults.
             let now = at("2025-03-01 12:00:00")?

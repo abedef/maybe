@@ -1,0 +1,69 @@
+namespace store
+
+/// A row of `holdings`: one security an account held at the end of one day.
+@derive(sql.Row, Eq, Show)
+pub struct Holding {
+    pub id: Uuid
+    pub account_id: Uuid
+    pub security_id: Uuid
+    pub date: Date
+    /// Less than zero when more was sold than the trades account for.
+    pub qty: Numeric
+    pub price: Numeric
+    pub amount: Numeric
+    pub currency: str
+    pub created_at: Timestamp
+    pub updated_at: Timestamp
+}
+
+/// An account's holdings in every currency, oldest first. Those of one day are in the order they
+/// were first saved.
+pub fn Holding.for_account(account_id: Uuid) -> Vec<Holding> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, account_id, security_id, date, qty, price, amount, currency, created_at, updated_at
+        FROM holdings WHERE account_id = $account_id
+        ORDER BY date, created_at, id
+        """.query_as<Holding>()?
+}
+
+/// Writes one holding per calculated row, in one statement. A row whose (account, security, date,
+/// currency) already exists has its quantity, price, amount and `updated_at` overwritten and keeps
+/// its `id` and `created_at`. Returns how many rows were written.
+///
+/// Every row is saved under `currency`, the account's own spelling of its code, as in Rails: an
+/// account kept in `usd` gets `usd` rows, while `holding.Row` always says `USD`. The securities
+/// must be UUIDs. Two rows for one security and date fail `sql.Error`, and nothing is written.
+pub fn Holding.upsert_all(account_id: Uuid, currency: str, rows: [holding.Row], now: Timestamp) -> i64 needs { sql.Db } fails { sql.Error } {
+    if rows.is_empty() { return 0 }
+    let dates: Vec<str> = Vec.with_capacity(rows.len())
+    for row in rows { dates.push(Date.from_days(row.date)?.value.to_text()) }
+    let days = list_of(dates)
+    let securities = list_of([row.security.clone() for row in rows])
+    let quantities = list_of([row.qty.to_str() for row in rows])
+    let prices = list_of([row.price.to_str() for row in rows])
+    let amounts = list_of([row.amount.to_str() for row in rows])
+    sql"""
+        INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, created_at, updated_at)
+        SELECT $account_id, r.security_id, r.date, r.qty, r.price, r.amount, $currency, $now, $now
+        FROM unnest($securities::uuid[], $days::date[], $quantities::numeric[], $prices::numeric[], $amounts::numeric[])
+            AS r (security_id, date, qty, price, amount)
+        ON CONFLICT (account_id, security_id, date, currency) DO UPDATE SET
+            qty = excluded.qty,
+            price = excluded.price,
+            amount = excluded.amount,
+            updated_at = excluded.updated_at
+        """.exec()?
+}
+
+/// Deletes the account's holdings dated before `first_day`, and those of a security it has never
+/// traded; with no trades at all, every one. Returns how many went. Holdings after today and in
+/// other currencies stay, as in Rails.
+pub fn Holding.purge_stale(account_id: Uuid, first_day: Date) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"""
+        DELETE FROM holdings h WHERE h.account_id = $account_id
+          AND (h.date < $first_day OR NOT EXISTS (
+              SELECT 1 FROM entries e JOIN trades t ON t.id = e.entryable_id
+              WHERE e.account_id = $account_id AND e.entryable_type = 'Trade' AND t.security_id = h.security_id
+          ))
+        """.exec()?
+}

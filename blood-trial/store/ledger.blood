@@ -1,0 +1,238 @@
+namespace store
+
+// What the calculators read, loaded from the database. Each query runs once per sync and its rows
+// are turned into the types of `balance` and `holding`, so the calculators never wait on Postgres:
+// their price and rate services cannot fail, and a query can.
+
+/// Why an account cannot be synced as its rows stand. Nothing has been written.
+@derive(Eq, Show)
+pub enum LedgerError {
+    /// There is no account with this id.
+    NoAccount { id: Uuid }
+    /// A column the calculation needs is NULL, or is a blank name, with which Rails refuses to
+    /// save an account.
+    Missing { column: str }
+    /// A type name in `column` that the calculators do not know.
+    UnknownKind { column: str, name: str }
+    /// A stored rate the calculators cannot use: below zero, or zero for an entry or a saved
+    /// holding. Rails multiplies by it.
+    UnusableRate { from: str, to: str, date: Date, rate: Numeric }
+}
+
+/// The value of a column that Rails always fills but the schema lets be NULL.
+priv fn present<T: std.Clone>(value: Option<T>, column: str) -> T fails { LedgerError } {
+    let .Some(found) = value else { fail LedgerError.Missing { column: column.clone() } }
+    found.clone()
+}
+
+// --- trades, entries and holdings ----------------------------------------------------------------
+
+@derive(sql.Row)
+priv struct TradeRow {
+    security_id: Uuid
+    date: Option<Date>
+    qty: Option<Numeric>
+    price: Option<Numeric>
+    currency: Option<str>
+}
+
+/// The account's trades, oldest first; those of one day in the order they were created.
+priv fn load_trades(account_id: Uuid) -> Vec<holding.Trade> needs { sql.Db, money.Currencies } fails { sql.Error, LedgerError, money.UnknownCurrency } {
+    let rows = sql"""
+        SELECT t.security_id, e.date, t.qty, t.price, t.currency
+        FROM entries e JOIN trades t ON t.id = e.entryable_id
+        WHERE e.account_id = $account_id AND e.entryable_type = 'Trade'
+        ORDER BY e.date, e.created_at, e.id
+        """.query_as<TradeRow>()?
+    let trades: Vec<holding.Trade> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let price = present(row.price, "trades.price")?.value
+        let currency = money.Code.of(present(row.currency, "trades.currency")?)?
+        trades.push(holding.Trade {
+            security: row.security_id.value.to_text(),
+            date: present(row.date, "entries.date")?.days(),
+            qty: present(row.qty, "trades.qty")?.value,
+            price: money.Money.new(price, currency),
+        })
+    }
+    trades
+}
+
+@derive(sql.Row)
+priv struct EntryRow {
+    entryable_type: Option<str>
+    kind: Option<str>
+    date: Option<Date>
+    amount: Numeric
+    currency: Option<str>
+}
+
+priv fn kind_of(row: EntryRow) -> balance.EntryKind fails { LedgerError } {
+    let entryable = present(row.entryable_type, "entries.entryable_type")?
+    match entryable {
+        "Transaction" => .Transaction,
+        "Trade" => .Trade,
+        // An entry that says it is a valuation counts as one even if its `valuations` row is gone.
+        "Valuation" => balance.EntryKind.from_name(row.kind ?? "reconciliation") catch {
+            balance.UnknownEntryKind { name } => fail LedgerError.UnknownKind { column: "valuations.kind", name },
+        },
+        _ => fail LedgerError.UnknownKind { column: "entries.entryable_type", name: entryable },
+    }
+}
+
+/// All the account's entries, the excluded ones too, with every currency in capitals.
+///
+/// Valuations come first, by id: of several anchors of one kind Rails takes the one with the
+/// lowest id, and the calculators take the first.
+priv fn load_entries(account_id: Uuid) -> Vec<balance.Entry> needs { sql.Db, money.Currencies } fails { sql.Error, LedgerError, money.UnknownCurrency } {
+    let rows = sql"""
+        SELECT e.entryable_type, v.kind, e.date, e.amount, e.currency
+        FROM entries e LEFT JOIN valuations v ON e.entryable_type = 'Valuation' AND v.id = e.entryable_id
+        WHERE e.account_id = $account_id
+        ORDER BY v.id NULLS LAST, e.date, e.created_at, e.id
+        """.query_as<EntryRow>()?
+    let entries: Vec<balance.Entry> = Vec.with_capacity(rows.len())
+    for row in rows {
+        let currency = money.Code.of(present(row.currency, "entries.currency")?)?
+        entries.push(balance.Entry {
+            kind: kind_of(row)?,
+            date: present(row.date, "entries.date")?.days(),
+            amount: row.amount.value,
+            currency: currency.to_str(),
+        })
+    }
+    entries
+}
+
+/// Saved holdings as the holdings calculator reads them, in the order given.
+priv fn as_held(saved: [Holding]) -> Vec<holding.Row> needs { money.Currencies } fails { money.UnknownCurrency } {
+    let held: Vec<holding.Row> = Vec.with_capacity(saved.len())
+    for h in saved {
+        held.push(holding.Row {
+            security: h.security_id.value.to_text(),
+            date: h.date.days(),
+            qty: h.qty.value,
+            price: h.price.value,
+            amount: h.amount.value,
+            currency: money.Code.of(h.currency)?,
+        })
+    }
+    held
+}
+
+/// The date of the account's first entry of any kind.
+priv fn first_entry(account_id: Uuid) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let first = sql"SELECT min(date) FROM entries WHERE account_id = $account_id".scalar<Option<Date>>()?
+    let .Some(date) = first else { return .None }
+    .Some(date.days())
+}
+
+// --- market prices -------------------------------------------------------------------------------
+
+@derive(sql.Row)
+priv struct PriceRow {
+    security_id: Uuid
+    date: Date
+    price: Numeric
+    currency: str
+}
+
+/// The stored market prices of `securities` from `from` to `to`, both included. Where a security
+/// has prices in two currencies on one day the one saved first is used; Rails does not say.
+priv fn load_prices(securities: Set<str>, from: Date, to: Date) -> Map<str, Vec<holding.Price>> needs { sql.Db, money.Currencies } fails { sql.Error, money.UnknownCurrency } {
+    let prices: Map<str, Vec<holding.Price>> = Map.new()
+    if securities.is_empty() { return prices }
+    let ids = list_of(securities.items())
+    let rows = sql"""
+        SELECT security_id, date, price, currency FROM security_prices
+        WHERE security_id = ANY ($ids::uuid[]) AND date BETWEEN $from AND $to
+        ORDER BY date, created_at, id
+        """.query_as<PriceRow>()?
+    for row in rows {
+        let value = money.Money.new(row.price.value, money.Code.of(row.currency)?)
+        let place = prices.ensure_str(row.security_id.value.to_text(), [])
+        prices.push_at(place, holding.Price { date: row.date.days(), value })
+    }
+    prices
+}
+
+/// Prices already loaded for the days a calculation covers.
+priv layer StoredPrices(prices: Map<str, Vec<holding.Price>>): holding.SecurityPrices {
+    fn between(security: str, from: i64, to: i64) -> Vec<holding.Price> {
+        let .Some(found) = prices.get_view(security) else { return [] }
+        [p for p in found.view_of() if p.date >= from && p.date <= to]
+    }
+}
+
+// --- exchange rates ------------------------------------------------------------------------------
+
+/// A currency, in capitals, on a day.
+@derive(Eq, Hash)
+priv struct RateKey {
+    from: str
+    date: i64
+}
+
+@derive(sql.Row)
+priv struct RateRow {
+    from_currency: str
+    date: Date
+    rate: Numeric
+}
+
+/// The stored rates into `to` for exactly the currencies and days in `wanted`. A rate that nobody
+/// asked for is not read, so it does not matter if it is a bad one.
+priv fn load_rates(wanted: Set<RateKey>, to: str) -> Vec<RateRow> needs { sql.Db } fails { sql.Error } {
+    let currencies: Vec<str> = []
+    let dates: Vec<str> = []
+    for key in wanted.items_view() {
+        if key.from == to { continue }
+        currencies.push(key.from.clone())
+        dates.push(Date.from_days(key.date)?.value.to_text())
+    }
+    if currencies.is_empty() { return [] }
+    let froms = list_of(currencies)
+    let days = list_of(dates)
+    sql"""
+        SELECT r.from_currency, r.date, r.rate
+        FROM exchange_rates r JOIN unnest($froms::text[], $days::date[]) AS w (currency, date)
+          ON r.from_currency = w.currency AND r.date = w.date
+        WHERE r.to_currency = $to
+        """.query_as<RateRow>()?
+}
+
+priv fn unusable(row: RateRow, to: str) -> LedgerError {
+    LedgerError.UnusableRate { from: row.from_currency.clone(), to: to.clone(), date: row.date, rate: row.rate }
+}
+
+/// Today's rates into `to` for the prices of holdings.
+priv fn load_price_rates(wanted: Set<RateKey>, to: money.Code) -> Vec<money.Quote> needs { sql.Db, money.Currencies } fails { sql.Error, LedgerError, money.UnknownCurrency } {
+    let quotes: Vec<money.Quote> = []
+    let target = to.to_str()
+    for row in load_rates(wanted, target)? {
+        let rate = money.Rate.new(row.rate.value) catch { money.NegativeRate { .. } => fail unusable(row, target) }
+        quotes.push(money.Quote { from: money.Code.of(row.from_currency)?, to, date: std.time.civil_from_days(row.date.days()), rate })
+    }
+    quotes
+}
+
+/// The rate into `to` of each entry's and holding's currency on its own day.
+priv fn load_day_rates(entries: [balance.Entry], holdings: [balance.Holding], to: money.Code) -> Map<RateKey, balance.Rate> needs { sql.Db } fails { sql.Error, LedgerError } {
+    let wanted: Set<RateKey> = []
+    for e in entries { wanted.insert(RateKey { from: e.currency.clone(), date: e.date }) }
+    for h in holdings { wanted.insert(RateKey { from: h.currency.clone(), date: h.date }) }
+    let rates: Map<RateKey, balance.Rate> = Map.new()
+    let target = to.to_str()
+    for row in load_rates(wanted, target)? {
+        let rate = balance.Rate.new(row.rate.value) catch { balance.NonPositiveRate { .. } => fail unusable(row, target) }
+        rates.insert(RateKey { from: row.from_currency.clone(), date: row.date.days() }, rate)
+    }
+    rates
+}
+
+/// Rates already loaded, all into the account's currency.
+priv layer StoredRates(rates: Map<RateKey, balance.Rate>): balance.ExchangeRates {
+    fn find(from: str, _to: str, date: i64) -> Option<balance.Rate> {
+        rates.lookup(RateKey { from: from.clone(), date })
+    }
+}

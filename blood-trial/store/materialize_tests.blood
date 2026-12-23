@@ -1,0 +1,407 @@
+namespace store
+
+// The materializers where the fixtures cannot reach: what a failure carries, how many statements a
+// sync sends, transactions of the caller's, the choices made where Rails leaves the order to
+// Postgres, and laws over generated ledgers.
+
+priv const TODAY: str = "2026-06-15"
+
+priv fn today() -> i64 fails { sql.Error } { Date.parse(TODAY)?.days() }
+
+priv fn add_security(ticker: str) -> Uuid needs { sql.Db } fails { sql.Error } {
+    let at = noon(today()?, 0, 0)
+    sql"INSERT INTO securities (ticker, created_at, updated_at) VALUES ($ticker, $at, $at) RETURNING id".scalar<Uuid>()?
+}
+
+priv fn add_transaction(account: Uuid, day: i64, amount: Numeric, currency: str) -> Uuid needs { sql.Db } fails { sql.Error } {
+    Entry.insert(NewEntry { account_id: account, entryable_type: "Transaction", amount, currency: currency.clone(), date: Date.from_days(day)?, name: "Entry" }, noon(day, 0, 0))?.id
+}
+
+priv fn add_valuation(account: Uuid, day: i64, amount: Numeric, kind: str) needs { sql.Db } fails { sql.Error } {
+    let (at, on) = (noon(day, 0, 0), Date.from_days(day)?)
+    let _ = sql"""
+        WITH v AS (INSERT INTO valuations (kind, created_at, updated_at) VALUES ($kind, $at, $at) RETURNING id)
+        INSERT INTO entries (account_id, entryable_type, entryable_id, amount, currency, date, name, created_at, updated_at)
+        SELECT $account, 'Valuation', id, $amount, 'USD', $on, 'Entry', $at, $at FROM v
+        """.exec()?
+}
+
+priv fn add_trade(account: Uuid, security: Uuid, day: i64, qty: Numeric, price: Numeric) needs { sql.Db } fails { sql.Error } {
+    let (at, on) = (noon(day, 0, 0), Date.from_days(day)?)
+    let _ = sql"""
+        WITH t AS (INSERT INTO trades (security_id, qty, price, currency, created_at, updated_at) VALUES ($security, $qty, $price, 'USD', $at, $at) RETURNING id, qty * price AS amount)
+        INSERT INTO entries (account_id, entryable_type, entryable_id, amount, currency, date, name, created_at, updated_at)
+        SELECT $account, 'Trade', id, amount, 'USD', $on, 'Entry', $at, $at FROM t
+        """.exec()?
+}
+
+priv fn add_price(security: Uuid, day: i64, price: Numeric, currency: str, saved: Timestamp) needs { sql.Db } fails { sql.Error } {
+    let on = Date.from_days(day)?
+    let _ = sql"INSERT INTO security_prices (security_id, date, price, currency, created_at, updated_at) VALUES ($security, $on, $price, $currency, $saved, $saved)".exec()?
+}
+
+/// `sync_account` on `TODAY`, at `second` seconds past noon.
+priv fn sync_at(account: Uuid, second: i64) -> Report needs { sql.Db, money.Currencies } fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency } {
+    provide { balance.Calendar.Fixed(today()?) } { sync_account(account, noon(today()?, second, 0))? }
+}
+
+/// The `LedgerError` a sync of `account` ends in.
+priv fn fault_of(account: Uuid) -> LedgerError needs { sql.Db, money.Currencies } fails { sql.Error, std.Overflow, money.UnknownCurrency } {
+    try {
+        let _ = sync_at(account, 1)?
+        LedgerError.Missing { column: "nothing: the sync worked" }
+    } catch {
+        LedgerError.NoAccount { id } => .NoAccount { id },
+        LedgerError.Missing { column } => .Missing { column },
+        LedgerError.UnknownKind { column, name } => .UnknownKind { column, name },
+        LedgerError.UnusableRate { from, to, date, rate } => .UnusableRate { from, to, date, rate },
+        _ => ?,
+    }
+}
+
+test "a sync that cannot be done says which row or column is to blame" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let on = today()?
+            let nobody = Uuid.parse("123e4567-e89b-42d3-a456-426614174000")?
+            assert fault_of(nobody)? == LedgerError.NoAccount { id: nobody }
+
+            let account = open_account("Brokerage", "Investment", noon(on, 0, 0))?.id
+            let security = add_security("AAPL")?
+            let entry = add_transaction(account, on - 1, num("5")?, "EUR")?
+            add_trade(account, security, on - 1, num("2")?, num("10")?)?
+
+            let day = Date.from_days(on - 1)?
+            let at = noon(on, 0, 0)
+            let _ = sql"INSERT INTO exchange_rates (from_currency, to_currency, date, rate, created_at, updated_at) VALUES ('EUR', 'USD', $day, 0, $at, $at)".exec()?
+            assert fault_of(account)? == LedgerError.UnusableRate { from: "EUR", to: "USD", date: day, rate: num("0")? }
+            let _ = sql"DELETE FROM exchange_rates".exec()?
+
+            // Each statement leaves the ledger broken in one way; the second puts it right again.
+            let broken: Vec<(str, str, LedgerError)> = [
+                ("UPDATE trades SET qty = NULL", "UPDATE trades SET qty = 2", .Missing { column: "trades.qty" }),
+                ("UPDATE trades SET price = NULL", "UPDATE trades SET price = 10", .Missing { column: "trades.price" }),
+                ("UPDATE trades SET currency = NULL", "UPDATE trades SET currency = 'USD'", .Missing { column: "trades.currency" }),
+                ("UPDATE entries SET currency = NULL", "UPDATE entries SET currency = 'USD'", .Missing { column: "entries.currency" }),
+                ("UPDATE entries SET entryable_type = 'Loan' WHERE entryable_type = 'Transaction'", "UPDATE entries SET entryable_type = 'Transaction' WHERE entryable_type = 'Loan'", .UnknownKind { column: "entries.entryable_type", name: "Loan" }),
+                ("UPDATE accounts SET accountable_type = 'Yacht'", "UPDATE accounts SET accountable_type = 'Investment'", .UnknownKind { column: "accounts.accountable_type", name: "Yacht" }),
+                ("UPDATE accounts SET accountable_type = NULL", "UPDATE accounts SET accountable_type = 'Investment'", .Missing { column: "accounts.accountable_type" }),
+                ("UPDATE accounts SET currency = NULL", "UPDATE accounts SET currency = 'USD'", .Missing { column: "accounts.currency" }),
+                ("UPDATE accounts SET name = ' '", "UPDATE accounts SET name = 'Brokerage'", .Missing { column: "accounts.name" }),
+            ]
+            for (damage, repair, fault) in broken {
+                let _ = sql.exec(damage, [])?
+                assert fault_of(account)? == fault
+                // Holdings are saved before most of these are met, and go back out with the rest.
+                assert count("holdings")? == 0
+                assert count("balances")? == 0
+                let _ = sql.exec(repair, [])?
+            }
+            let done = sync_at(account, 1)?
+            assert done == Report { holdings: Materialized { upserted: 2, purged: 0 }, balances: Materialized { upserted: 3, purged: 0 } }
+            let _ = sql"DELETE FROM entries WHERE id = $entry".exec()?
+        }
+    }
+}
+
+test "an entry whose valuation is gone counts as a reconciliation, and an unknown kind is refused" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let account = open_account("Checking", "Depository", noon(today()?, 0, 0))?.id
+            add_valuation(account, today()? - 1, num("70")?, "opening_anchor")?
+            let _ = sql"UPDATE valuations SET kind = 'guess'".exec()?
+            assert fault_of(account)? == LedgerError.UnknownKind { column: "valuations.kind", name: "guess" }
+            let _ = sql"DELETE FROM valuations".exec()?
+            assert sync_at(account, 1)?.balances == Materialized { upserted: 1, purged: 0 }
+            let stored = Balance.for_account(account, "USD")?
+            // No opening anchor: the day starts from nothing and the reconciliation sets it.
+            assert stored[0].start_cash_balance == num("0.0000")?
+            assert stored[0].end_balance == num("70.0000")?
+        }
+    }
+}
+
+test "a sync inside the caller's transaction goes when that does" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let account = open_account("Brokerage", "Investment", noon(today()?, 0, 0))?.id
+            add_trade(account, add_security("AAPL")?, today()? - 1, num("2")?, num("10")?)?
+            let outcome = try {
+                sync_then_abandon(account)?
+                "kept"
+            } catch {
+                Abandoned { .. } => "abandoned",
+                _ => ?,
+            }
+            assert outcome == "abandoned"
+            assert count("balances")? == 0
+            assert count("holdings")? == 0
+            assert Account.find(account)?.is_some()
+            let _ = sync_at(account, 2)?
+            assert count("holdings")? == 2
+        }
+    }
+}
+
+priv fn sync_then_abandon(account: Uuid) needs { sql.Db, money.Currencies } fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency, Abandoned } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let _ = sync_at(account, 1)?
+            fail Abandoned {}
+        }
+    }?
+}
+
+test "the number of statements does not depend on how many entries, securities or prices there are" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let on = today()?
+            let small = open_account("Small", "Investment", noon(on, 0, 0))?.id
+            let large = open_account("Large", "Investment", noon(on, 0, 0))?.id
+            for n in 0..12 {
+                let security = add_security("S$n")?
+                for back: i64 in 0..5 {
+                    add_price(security, on - back, num("10.5")?, if n % 2 == 0 { "EUR" } else { "USD" }, noon(on, 0, back))?
+                    add_trade(large, security, on - back, num("1")?, num("10")?)?
+                    let _ = add_transaction(large, on - back, num("3")?, "EUR")?
+                }
+                if n == 0 { add_trade(small, security, on - 4, num("1")?, num("10")?)? }
+            }
+            let _ = add_transaction(small, on - 4, num("3")?, "EUR")?
+            // Six days of balances for both, and each day is one statement of a batch that travels
+            // in one go. The other thirteen are the same whatever the account holds.
+            assert statements_of(small)? == 13 + 6
+            assert statements_of(large)? == 13 + 6
+            assert count("balances")? == 2 * 6
+            // One security in one account and twelve in the other, each with prices on five days.
+            assert count("holdings")? == 13 * 5
+        }
+    }
+}
+
+priv fn statements_of(account: Uuid) -> u64 needs { sql.Db, money.Currencies } fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency } {
+    provide { sql.QueryBudget(1000) } {
+        let _ = sync_at(account, 1)?
+        sql.QueryBudgetCtrl.used()
+    }
+}
+
+test "where Rails leaves the order to Postgres, what was saved first counts" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let on = today()?
+            let account = open_account("Brokerage", "Investment", noon(on, 0, 0))?.id
+            let security = add_security("AAPL")?
+            add_trade(account, security, on - 1, num("2")?, num("10")?)?
+            // Two prices of one security on one day. The one inserted last says it was saved first.
+            add_price(security, on, num("50")?, "USD", noon(on, 0, 2))?
+            add_price(security, on, num("40")?, "GBP", noon(on, 0, 1))?
+            let _ = sync_at(account, 1)?
+            let held = Holding.for_account(account)?
+            assert held.len() == 2
+            assert held[1].price == num("40.0000")?
+            assert held[1].currency == "USD"
+        }
+    }
+}
+
+test "holdings are written in one statement that takes all rows or none" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let on = today()?
+            let account = open_account("Brokerage", "Investment", noon(on, 0, 0))?.id
+            let security = add_security("AAPL")?.value.to_text()
+            let row = holding.Row { security, date: on, qty: dec("1.5")?, price: dec("2.00005")?, amount: dec("-3")?, currency: money.DEFAULT_CURRENCY }
+            assert Holding.upsert_all(account, "USD", [], noon(on, 1, 0))? == 0
+            assert Holding.upsert_all(account, "usd", [row.clone()], noon(on, 1, 0))? == 1
+            let first = Holding.for_account(account)?
+            // Postgres rounds to the column's four places, away from zero.
+            assert first[0].price == num("2.0001")?
+            assert first[0].amount == num("-3.0000")?
+            assert first[0].currency == "usd"
+
+            // The same day twice: Postgres will not touch a row twice in one statement (21000), and
+            // Rails, which also sends one statement, is refused the same way.
+            let other_day = holding.Row { date: on + 1, ..row.clone() }
+            let twice = [other_day, row.clone(), row.clone()]
+            assert (try Holding.upsert_all(account, "usd", twice, noon(on, 2, 0))).err() is .Some(_)
+            let .Some(server) = sql.pg.Pg.last_server_error() else { fail sql.Error.Internal }
+            assert server.code == "21000"
+            assert Holding.for_account(account)? == first
+
+            let unknown = holding.Row { security: "123e4567-e89b-42d3-a456-426614174000", ..row.clone() }
+            assert (try Holding.upsert_all(account, "usd", [unknown], noon(on, 2, 0))).err() == .Some(sql.Error.ForeignKeyViolation)
+
+            // `purge_stale` alone: nothing was ever traded, so everything goes.
+            assert Holding.purge_stale(account, Date.from_days(on - 100)?)? == 1
+        }
+    }
+}
+
+test "linked accounts are calculated backwards, others forwards" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let account = open_account("Checking", "Depository", noon(today()?, 0, 0))?
+            assert account.strategy() is .Forward
+            link(account.id, true)?
+            let .Some(linked) = Account.find(account.id)? else { fail sql.Error.NotFound }
+            assert linked.strategy() is .Reverse
+        }
+    }
+}
+
+// --- laws ----------------------------------------------------------------------------------------
+
+/// A generated account with up to 12 entries in the nine days up to today, and prices.
+priv fn random_ledger(mut rng: std.rand.Rng, kind: str) -> Uuid needs { sql.Db } fails { sql.Error } {
+    let on = today()?
+    let account = open_account("Generated", kind, noon(on, 0, 0))?.id
+    let names = ["A", "B", "C"]
+    let _ = sql"DELETE FROM security_prices".exec()?
+    let securities: Vec<Uuid> = []
+    for name in names {
+        let found = sql"SELECT id FROM securities WHERE ticker = $name".scalar_opt<Uuid>()?
+        securities.push(match found { .Some(id) => id, .None => add_security(name)? })
+    }
+    for s in securities {
+        for back: i64 in 0..10 {
+            if rng.below(3) == 0 { add_price(s, on - back, random_amount(mut rng, 1, 900_000)?, "USD", noon(on, 0, back))? }
+        }
+    }
+    if rng.below(2) == 0 { add_valuation(account, on - 9, random_amount(mut rng, -9_000_000, 9_000_000)?, "opening_anchor")? }
+    for _ in 0..rng.below(12) {
+        let day = on - rng.range_i64(0, 9)
+        if rng.below(2) == 0 {
+            let _ = add_transaction(account, day, random_amount(mut rng, -9_000_000, 9_000_000)?, "USD")?
+        } else {
+            add_trade(account, securities[rng.below(3)], day, random_amount(mut rng, -90_000, 90_000)?, random_amount(mut rng, 1, 900_000)?)?
+        }
+    }
+    account
+}
+
+/// `lo..hi` ten-thousandths.
+priv fn random_amount(mut rng: std.rand.Rng, lo: i64, hi: i64) -> Numeric fails { sql.Error } {
+    let value = decimal.Decimal.from_i64_scale(rng.range_i64(lo, hi), 4) catch { _ => fail sql.Error.Decode }
+    Numeric { value }
+}
+
+priv const LAW_KINDS: [str; 4] = ["Investment", "Depository", "Loan", "Crypto"]
+
+/// An account's rows without the columns that say which row it is and when it was written.
+priv fn amounts_of(account: Uuid) -> str needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT concat_ws(E'\n',
+            (SELECT string_agg((to_jsonb(b) - '{id,account_id,created_at,updated_at}'::text[])::text, E'\n' ORDER BY b.date, b.currency) FROM balances b WHERE account_id = $account),
+            (SELECT string_agg((to_jsonb(h) - '{id,account_id,created_at,updated_at}'::text[])::text, E'\n' ORDER BY h.security_id, h.date, h.currency) FROM holdings h WHERE account_id = $account),
+            (SELECT concat_ws(' ', balance, cash_balance) FROM accounts WHERE id = $account))
+        """.scalar<str>()?
+}
+
+/// Saved rows no calculation gave, in the account's currency and not after today.
+priv fn litter(mut rng: std.rand.Rng, account: Uuid) needs { sql.Db } fails { sql.Error } {
+    let on = today()?
+    let _ = sql"DELETE FROM balances WHERE account_id = $account".exec()?
+    let _ = sql"DELETE FROM holdings WHERE account_id = $account".exec()?
+    let at = noon(on, 30, 0)
+    let tickers = ["A", "B", "C"]
+    for back: i64 in 0..20 {
+        if rng.below(2) == 0 { let _ = Balance.upsert_all(account, [busy_row(on - back, 1)?], at)? }
+        if rng.below(2) == 0 {
+            let ticker = tickers[rng.below(3)]
+            let day = Date.from_days(on - back)?
+            let _ = sql"INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, created_at, updated_at) SELECT $account, id, $day, 9, 9, 81, 'USD', $at, $at FROM securities WHERE ticker = $ticker".exec()?
+        }
+    }
+}
+
+test "a forward sync gives the same rows whatever was saved before, and gives them again" (seed: u64) {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let rng = std.rand.seeded(seed)
+            for kind in LAW_KINDS {
+                let account = random_ledger(mut rng, kind)?
+                let first = sync_at(account, 1)?
+                let clean = amounts_of(account)?
+
+                let again = sync_at(account, 2)?
+                assert amounts_of(account)? == clean
+                assert again.holdings.upserted == first.holdings.upserted && again.holdings.purged == 0
+                assert again.balances.upserted == first.balances.upserted && again.balances.purged == 0
+
+                // Holdings on days before a security's first price are neither overwritten nor
+                // purged, so rows left there are the one thing that would show. Remove them.
+                litter(mut rng, account)?
+                let _ = sql"DELETE FROM holdings h WHERE account_id = $account AND NOT EXISTS (SELECT 1 FROM entries e JOIN trades t ON t.id = e.entryable_id WHERE e.account_id = $account AND t.security_id = h.security_id AND e.date <= h.date)".exec()?
+                let _ = sync_at(account, 3)?
+                assert amounts_of(account)? == clean
+            }
+        }
+    }
+}
+
+test "after a forward sync the account equals its newest balance and nothing stale is left" (seed: u64) {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let rng = std.rand.seeded(seed)
+            for kind in LAW_KINDS {
+                let id = random_ledger(mut rng, kind)?
+                litter(mut rng, id)?
+                let done = sync_at(id, 1)?
+                let rows = Balance.for_account(id, "USD")?
+                // One row a day with no gaps, all written by this sync.
+                assert rows.len().to_i64() == done.balances.upserted
+                for i in 0..rows.len() {
+                    assert rows[i].updated_at == noon(today()?, 1, 0)
+                    if i > 0 {
+                        assert rows[i].date.days() == rows[i - 1].date.days() + 1
+                        assert rows[i].start_cash_balance == rows[i - 1].end_cash_balance
+                    }
+                }
+                let .Some(account) = Account.find(id)? else { fail sql.Error.NotFound }
+                let newest = rows[rows.len() - 1]
+                assert account.balance == .Some(newest.end_balance)
+                assert account.cash_balance == .Some(newest.end_cash_balance)
+                // No holding is older than the day before the first entry or of a security never traded.
+                assert sql"""
+                    SELECT count(*) FROM holdings h WHERE account_id = $id AND (
+                        h.date < (SELECT min(date) - 1 FROM entries WHERE account_id = $id)
+                        OR h.security_id NOT IN (SELECT t.security_id FROM entries e JOIN trades t ON t.id = e.entryable_id WHERE e.account_id = $id))
+                    """.scalar<i64>()? == 0
+            }
+        }
+    }
+}
+
+test "a reverse sync never writes the account and never loses a holding" (seed: u64) {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let rng = std.rand.seeded(seed)
+            for kind in LAW_KINDS {
+                let id = random_ledger(mut rng, kind)?
+                link(id, true)?
+                litter(mut rng, id)?
+                add_valuation(id, today()?, random_amount(mut rng, -9_000_000, 9_000_000)?, "current_anchor")?
+                let before = Account.find(id)?
+                let held = sql.column<Uuid>(sql"SELECT id FROM holdings WHERE account_id = $id ORDER BY id")?
+                let done = sync_at(id, 1)?
+                assert Account.find(id)? == before
+                assert done.holdings.purged == 0
+                for row in held {
+                    let found = sql"SELECT count(*) FROM holdings WHERE id = $row".scalar<i64>()?
+                    assert found == 1
+                }
+            }
+        }
+    }
+}
