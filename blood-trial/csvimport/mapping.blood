@@ -1,0 +1,149 @@
+namespace csvimport
+
+/// A value found in the rows that has to become a record of the family, and what it becomes.
+/// Set `target` to record the user's choice.
+@derive(Eq, Show)
+pub struct Mapping {
+    pub kind: Mapping.Kind,
+    /// The value as the file writes it; `""` stands for the rows that have none.
+    pub key: str,
+    /// How many times the rows use it.
+    pub uses: u64,
+    pub target: Mapping.Target = Mapping.Target.Nothing,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mapping.Kind { Category, Tag, Account, AccountType }
+
+@derive(Eq, Show)
+pub enum Mapping.Target {
+    /// Rows with this value get no such record.
+    Nothing
+    /// A new record named after the key.
+    Create
+    Existing(Resource)
+    /// For an account type: the type of account to make.
+    Type(balance.AccountKind)
+}
+
+/// What the family already has.
+pub struct Catalog {
+    pub accounts: Vec<Resource> = [],
+    pub categories: Vec<Resource> = [],
+    pub tags: Vec<Resource> = [],
+}
+
+/// Which values the user is asked about, in order.
+pub fn Kind.mapping_kinds(k: Kind, into_one_account: bool) -> Vec<Mapping.Kind> {
+    match k {
+        .Transactions => if into_one_account { [.Category, .Tag] } else { [.Category, .Tag, .Account] },
+        .Trades => if into_one_account { [] } else { [.Account] },
+        .Accounts => [.AccountType],
+        .Mint => [.Category, .Tag, .Account],
+    }
+}
+
+/// Every value to map, by kind and then in order of appearance. A value that names a record of
+/// the family exactly, letter case included, starts out mapped to it; any other becomes a new
+/// record, except the empty value and account types, which start with nothing.
+pub fn find_mappings(config: Config, rows: [Row], catalog: Catalog) -> Vec<Mapping> {
+    let all: Vec<Mapping> = []
+    for kind in config.kind.mapping_kinds(config.account.is_some()) {
+        all.append_move(match kind {
+            .Category => match_names(kind, count_values(rows, .Category), catalog.categories),
+            .Tag => match_names(kind, count_tags(rows), catalog.tags),
+            .Account => match_names(kind, count_values(rows, .Account), catalog.accounts),
+            .AccountType => map_types(count_values(rows, .EntityType)),
+        })
+    }
+    all
+}
+
+/// How often each value occurs, in order of appearance.
+priv struct Tally { counts: Map<str, u64> }
+
+priv fn Tally.add(mut t: Tally, value: view str) {
+    if t.counts.get_cloned(value) is .Some(n) { t.counts.insert(value.to_owned(), n + 1) } else { t.counts.insert(value.to_owned(), 1) }
+}
+
+priv fn count_values(rows: [Row], field: Field) -> Tally {
+    let tally = Tally { counts: [] }
+    for row in rows { tally.add(row.get(field)) }
+    tally
+}
+
+priv fn count_tags(rows: [Row]) -> Tally {
+    let tally = Tally { counts: [] }
+    for row in rows {
+        for tag in row.tags_list() { tally.add(tag) }
+    }
+    tally
+}
+
+priv fn map_types(t: Tally) -> Vec<Mapping> {
+    let keys = t.counts.keys_view()
+    let uses = t.counts.values_view()
+    [Mapping { kind: .AccountType, key: keys[i].clone(), uses: uses[i] } for i in 0..keys.len()]
+}
+
+// Of two records with one name the later is used, as Rails `index_by` does.
+priv fn match_names(kind: Mapping.Kind, tally: Tally, known: Vec<Resource>) -> Vec<Mapping> {
+    let by_name: Map<str, u64> = []
+    for i in 0..known.len() { by_name.insert(known[i].name.clone(), i) }
+    let keys = tally.counts.keys_view()
+    let uses = tally.counts.values_view()
+    let found: Vec<Mapping> = Vec.with_capacity(keys.len())
+    for i in 0..keys.len() {
+        let target: Mapping.Target = if by_name.get_cloned(keys[i]) is .Some(at) { .Existing(known[at].clone()) } else if is_blank(keys[i]) { .Nothing } else { .Create }
+        found.push(Mapping { kind, key: keys[i].clone(), uses: uses[i], target })
+    }
+    found
+}
+
+/// Whether the choice is complete. A category or tag may map to nothing. An account must map to
+/// something unless the whole file goes into one account, and an account type must be chosen.
+pub fn Mapping.is_complete(m: Mapping, config: Config) -> bool {
+    match m.kind {
+        .Category | .Tag => true,
+        .Account => config.account.is_some() || m.target is .Existing(_) || m.creates_record(),
+        .AccountType => m.target is .Type(_),
+    }
+}
+
+/// Whether importing makes a new record for this value. Nothing is made for an empty key.
+pub fn Mapping.creates_record(m: Mapping) -> bool { m.target is .Create && !is_blank(m.key) }
+
+/// Whether some rows name no account, so the user has to pick one for them.
+pub fn has_unassigned_account(mappings: [Mapping]) -> bool {
+    for m in mappings {
+        if m.kind is .Account && m.key.is_empty() { return true }
+    }
+    false
+}
+
+/// What the app says an import will make, before it runs. It never mentions new accounts, though
+/// an import can make them: the Ruby code counts them and drops the count.
+@derive(Copy, Eq, Show)
+pub enum DryRun {
+    Transactions { rows: u64, categories: u64, tags: u64 }
+    Trades { rows: u64 }
+    Accounts { rows: u64 }
+}
+
+pub fn dry_run(config: Config, rows: [Row], mappings: [Mapping]) -> DryRun {
+    match config.kind {
+        .Transactions | .Mint => .Transactions {
+            rows: rows.len(), categories: count_new(mappings, .Category), tags: count_new(mappings, .Tag),
+        },
+        .Trades => .Trades(rows.len()),
+        .Accounts => .Accounts(rows.len()),
+    }
+}
+
+priv fn count_new(mappings: [Mapping], kind: Mapping.Kind) -> u64 {
+    let n: u64 = 0
+    for m in mappings {
+        if m.kind == kind && m.target is .Create { n += 1 }
+    }
+    n
+}

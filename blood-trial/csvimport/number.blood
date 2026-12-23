@@ -1,0 +1,182 @@
+namespace csvimport
+
+/// How a file writes numbers.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum NumberFormat {
+    /// `1,234.56`
+    CommaDot,
+    /// `1.234,56`
+    DotComma,
+    /// `1 234,56`
+    SpaceComma,
+    /// `1,234`, no decimals
+    Whole,
+}
+
+/// A number format name this package does not know.
+@derive(Eq, Show)
+pub struct UnknownNumberFormat { pub name: str }
+
+/// Reads a format from the example the Ruby app stores (`"1,234.56"`, ...).
+pub fn NumberFormat.from_name(name: str) -> NumberFormat fails { UnknownNumberFormat } {
+    match name {
+        "1,234.56" => .CommaDot,
+        "1.234,56" => .DotComma,
+        "1 234,56" => .SpaceComma,
+        "1,234" => .Whole,
+        _ => fail UnknownNumberFormat { name: name.clone() },
+    }
+}
+
+/// Rewrites a cell as plain decimal text (`-1234.56`), or `""` when what is left is no number.
+///
+/// Every format but `SpaceComma` first drops all characters that are not digits, minus signs or
+/// the format's own two marks, so `$5` is `5`, `(5)` is also `5`, and `1e5` is `15`.
+/// `SpaceComma` drops only ASCII spaces. A decimal mark needs a digit before it.
+pub fn NumberFormat.clean(format: NumberFormat, cell: str) -> str
+    ensures { r => r.is_empty() || is_plain_number(r) }
+{
+    let out = ""
+    let bytes: [u8] = cell
+    for c in bytes {
+        match format {
+            .CommaDot => if is_number_byte(c) || c == '.' { push_byte(mut out, c) },
+            .DotComma => if is_number_byte(c) { push_byte(mut out, c) } else if c == ',' { out.push(".") },
+            .Whole => if is_number_byte(c) { push_byte(mut out, c) },
+            .SpaceComma => {
+                if c >= 128 { return "" }
+                if c == ',' { out.push(".") } else if !is_ruby_space(c) { push_byte(mut out, c) }
+            },
+        }
+    }
+    if is_plain_number(out) { out } else { "" }
+}
+
+priv fn is_number_byte(c: u8) -> bool { std.text.is_ascii_digit(c) || c == '-' }
+
+/// Whether `text` is an optional minus sign, digits, and optionally a point and more digits.
+priv fn is_plain_number(text: str) -> bool {
+    let bytes: [u8] = text
+    let at: u64 = if bytes.len() > 0 && bytes[0] == '-' { 1 } else { 0 }
+    let whole_end = digits_end(bytes, at)
+    if whole_end == at { return false }
+    if whole_end < bytes.len() && bytes[whole_end] == '.' { digits_end(bytes, whole_end + 1) == bytes.len() } else { whole_end == bytes.len() }
+}
+
+priv fn digits_end(bytes: [u8], from: u64) -> u64 {
+    for at in from..bytes.len() {
+        if !std.text.is_ascii_digit(bytes[at]) { return at }
+    }
+    std.num.max(from, bytes.len())
+}
+
+/// A number with more digits than a `decimal.Decimal` holds (about 28).
+@derive(Eq, Show)
+pub struct NumberTooLong { pub text: str }
+
+/// The number at the start of a text, found the way Ruby's `String#to_d` finds it.
+priv struct Loose {
+    // Kept apart from the digits because the app writes minus zero as "-0.0".
+    negative: bool,
+    // Plain digits, with a fraction and an exponent when the text has them.
+    digits: str,
+    // Whether the text was that number and nothing else, as Ruby's `Float()` requires.
+    whole_text: bool,
+}
+
+/// Reads leading spaces, a sign, digits with single `_` between them, a fraction and an exponent,
+/// and stops at the first character that does not fit. Text with no number at the start is zero.
+priv fn read_loose(text: str) -> Loose {
+    let bytes: [u8] = text
+    let at = spaces_end(bytes, 0)
+    let negative = at < bytes.len() && bytes[at] == '-'
+    if at < bytes.len() && (bytes[at] == '-' || bytes[at] == '+') { at += 1 }
+
+    let digits = ""
+    let clean = true
+    let has_whole = push_digits(mut digits, bytes, mut at, mut clean)
+    if !has_whole { digits.push("0") }
+    let has_fraction = false
+    if clean && at < bytes.len() && bytes[at] == '.' {
+        let after = at + 1
+        let fraction = ""
+        has_fraction = push_digits(mut fraction, bytes, mut after, mut clean)
+        // "5." and "5.e2" are numbers; "." and ".e2" are not.
+        if has_whole || has_fraction { at = after }
+        if has_fraction { digits.push(".$fraction") }
+    }
+    if !has_whole && !has_fraction { return Loose { negative, digits, whole_text: false } }
+
+    if clean { push_exponent(mut digits, bytes, mut at, mut clean) }
+    Loose { negative, digits, whole_text: clean && spaces_end(bytes, at) == bytes.len() }
+}
+
+/// Appends the exponent at `at`, if there is one with digits.
+priv fn push_exponent(mut digits: str, bytes: [u8], mut at: u64, mut clean: bool) {
+    if at >= bytes.len() { return }
+    let mark = std.text.ascii_lower(bytes[at])
+    if mark != 'e' && mark != 'd' { return }
+    let after = at + 1
+    let is_small = after < bytes.len() && bytes[after] == '-'
+    if after < bytes.len() && (bytes[after] == '-' || bytes[after] == '+') { after += 1 }
+    let power = ""
+    if !push_digits(mut power, bytes, mut after, mut clean) { return }
+    // Ruby's `Float()` does not know the mark `d`.
+    if mark == 'd' { clean = false }
+    digits.push(if is_small { "e-$power" } else { "e$power" })
+    at = after
+}
+
+priv fn spaces_end(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && is_ruby_space(bytes[at]) { at += 1 }
+    at
+}
+
+/// Appends the digits at `at` to `out` without their underscores and answers whether there were
+/// any. An underscore that is not between two digits ends the number and clears `clean`.
+priv fn push_digits(mut out: str, bytes: [u8], mut at: u64, mut clean: bool) -> bool {
+    let start = at
+    while at < bytes.len() {
+        if std.text.is_ascii_digit(bytes[at]) {
+            push_byte(mut out, bytes[at])
+        } else if bytes[at] == '_' && at > start {
+            if at + 1 >= bytes.len() || !std.text.is_ascii_digit(bytes[at + 1]) {
+                clean = false
+                break
+            }
+        } else {
+            break
+        }
+        at += 1
+    }
+    at > start
+}
+
+priv fn Loose.magnitude(n: Loose) -> decimal.Decimal fails { NumberTooLong } {
+    decimal.Decimal.parse_exact(n.digits) catch {
+        std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } => fail NumberTooLong { text: n.digits.clone() },
+    }
+}
+
+/// The number at the start of `text`, or zero (`String#to_d` in Ruby): `"12 USD"` is 12.
+priv fn loose_decimal(text: str) -> decimal.Decimal fails { NumberTooLong } {
+    let n = read_loose(text)
+    let magnitude = n.magnitude()?
+    if n.negative { magnitude.neg() } else { magnitude }
+}
+
+/// Whether all of `text` is a number, by the rules of Ruby's `Float()`: `"1_000"`, `" 5 "`,
+/// `"1."` and `"5e2"` are; `"1,000"`, `"0x1A"` and `"5 USD"` are not.
+priv fn is_number(text: str) -> bool { read_loose(text).whole_text }
+
+/// The amount text the Ruby app writes for a Mint row: the number at the start of the cell with
+/// at least one decimal place, negated when `negate`. The number format plays no part, so
+/// `"1,234.56"` is `1.0`, and an empty cell is zero.
+priv fn mint_amount(cell: str, negate: bool) -> str fails { NumberTooLong } {
+    let n = read_loose(cell)
+    let digits = n.magnitude()?.normalize().to_str()
+    let sign = if n.negative != negate { "-" } else { "" }
+    let tail = if digits.contains(".") { "" } else { ".0" }
+    "$sign$digits$tail"
+}

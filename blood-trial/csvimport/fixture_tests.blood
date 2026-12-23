@@ -1,0 +1,666 @@
+namespace csvimport
+
+// Runs every case of ../fixtures/import_tests.json (transcribed from the Ruby tests) and
+// ../fixtures/import.json (recorded from the Rails models). Each operation turns a case's input
+// into library calls and compares every member its `expected` has. Nothing outside this file
+// knows about fixtures.
+
+priv const TEST_LAYER: str = "import_tests.json"
+priv const ORACLE_LAYER: str = "import.json"
+
+@derive(Eq, Show)
+priv struct BadFixture { why: str }
+
+priv struct Skip { name: str, reason: str }
+
+// Cases that are deliberately not run, by name, each with its reason.
+priv fn skip_list() -> Vec<Skip> {
+    let reason = "the row's type is NULL and equals an inflow value of NULL; a Row has no NULL, and no row read from a file has a NULL type while a type column is in use"
+    [
+        Skip { name: "type column nil, inflow value nil, signage \"inflows_positive\"", reason: reason.clone() },
+        Skip { name: "type column nil, inflow value nil, signage nil", reason: reason.clone() },
+    ]
+}
+
+priv fn is_skipped_case(name: str) -> bool {
+    for skip in skip_list() {
+        if skip.name == name { return true }
+    }
+    false
+}
+
+// Cases run, and values compared with an expected one.
+@derive(Copy)
+priv struct Totals { executed: u64, skipped: u64, compared: u64 }
+
+// --- reading a case ---
+
+priv fn member(v: std.json.Value, key: str) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.get_view(key) else { fail BadFixture { why: "no member `$key`" } }
+    found.to_owned()
+}
+
+priv fn has(v: std.json.Value, key: str) -> bool { v.get_view(key).is_some() }
+
+// Null and absent both read as `.None`.
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = v.get_view(key) else { return .None }
+    found.as_str()
+}
+
+priv fn item(v: std.json.Value, i: u64) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.at_view(i) else { fail BadFixture { why: "no item $i" } }
+    found.to_owned()
+}
+
+priv fn items(v: std.json.Value) -> Vec<std.json.Value> fails { BadFixture } {
+    let all: Vec<std.json.Value> = []
+    for i in 0..v.len() { all.push(item(v, i)?) }
+    all
+}
+
+// The items of an array member; none when it is absent.
+priv fn items_at(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { BadFixture } {
+    if has(v, key) { items(member(v, key)?)? } else { [] }
+}
+
+priv fn texts(v: std.json.Value) -> Vec<Option<str>> fails { BadFixture } { [i.as_str() for i in items(v)?] }
+
+priv fn flag_at(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(found) && (found.as_bool() ?? false) }
+
+priv fn number(text: str) -> decimal.Decimal fails { BadFixture } {
+    decimal.Decimal.parse_exact(text) catch { _ => fail BadFixture { why: "`$text` is not a decimal" } }
+}
+
+priv fn day_of(text: str) -> i64 fails { BadFixture } {
+    std.time.days_from_civil(std.time.parse_date(text) catch { std.Malformed { .. } => fail BadFixture { why: "`$text` is not a date" } })
+}
+
+priv fn today_of(input: std.json.Value) -> i64 fails { BadFixture } { day_of(text_at(input, "today") ?? "2025-06-15")? }
+
+priv fn resources(input: std.json.Value, key: str) -> Vec<Resource> fails { BadFixture } {
+    if !has(input, "catalog") { return [] }
+    let found: Vec<Resource> = []
+    for name in items_at(member(input, "catalog")?, key)? {
+        let text = name.as_str() ?? ""
+        found.push(Resource { id: "id of $text", name: text })
+    }
+    found
+}
+
+priv fn resource_named(all: Vec<Resource>, name: str) -> Resource fails { BadFixture } {
+    for r in all {
+        if r.name == name { return r.clone() }
+    }
+    fail BadFixture { why: "nothing is named `$name`" }
+}
+
+priv fn config_of(input: std.json.Value) -> Config
+    fails { BadFixture, UnknownKind, UnknownNumberFormat, UnsupportedDateFormat }
+{
+    let default_currency = text_at(input, "family_currency") ?? "USD"
+    let kind = Kind.from_name(text_at(input, "type") ?? "TransactionImport")?
+    let config = if kind is .Mint { Config.mint(default_currency) } else { Config { kind, default_currency } }
+    if has(input, "columns") && !(kind is .Mint) {
+        let c = member(input, "columns")?
+        config.columns = Columns {
+            account: text_at(c, "account"),
+            date: text_at(c, "date"),
+            qty: text_at(c, "qty"),
+            ticker: text_at(c, "ticker"),
+            exchange_operating_mic: text_at(c, "exchange_operating_mic"),
+            price: text_at(c, "price"),
+            amount: text_at(c, "amount"),
+            currency: text_at(c, "currency"),
+            name: text_at(c, "name"),
+            category: text_at(c, "category"),
+            tags: text_at(c, "tags"),
+            entity_type: text_at(c, "entity_type"),
+            notes: text_at(c, "notes"),
+        }
+    }
+    config.separator = separator_of(input)
+    if text_at(input, "number_format") is .Some(name) { config.number_format = NumberFormat.from_name(name)? }
+    if text_at(input, "date_format") is .Some(pattern) { config.date_format = DateFormat.from_pattern(pattern)? }
+    // Ruby starts at inflows_positive; a stored NULL behaves as inflows_negative.
+    if has(input, "signage_convention") && text_at(input, "signage_convention") != Option.Some("inflows_positive") {
+        config.signage = .InflowsNegative
+    }
+    if text_at(input, "amount_type_strategy") == Option.Some("custom_column") {
+        config.amount_rule = .ByType(text_at(input, "amount_type_inflow_value"))
+    }
+    if text_at(input, "account") is .Some(name) { config.account = .Some(resource_named(resources(input, "accounts")?, name)?) }
+    config
+}
+
+priv fn separator_of(input: std.json.Value) -> Separator {
+    if text_at(input, "col_sep") == Option.Some(";") { .Semicolon } else { .Comma }
+}
+
+priv fn row_of(v: std.json.Value, move row: Row) -> Row {
+    if text_at(v, "account") is .Some(s) { row.account = s.clone() }
+    if text_at(v, "date") is .Some(s) { row.date = s.clone() }
+    if text_at(v, "qty") is .Some(s) { row.qty = s.clone() }
+    if text_at(v, "ticker") is .Some(s) { row.ticker = s.clone() }
+    if text_at(v, "exchange_operating_mic") is .Some(s) { row.exchange_operating_mic = s.clone() }
+    if text_at(v, "price") is .Some(s) { row.price = s.clone() }
+    if text_at(v, "amount") is .Some(s) { row.amount = s.clone() }
+    if text_at(v, "currency") is .Some(s) { row.currency = s.clone() }
+    if text_at(v, "name") is .Some(s) { row.name = s.clone() }
+    if text_at(v, "category") is .Some(s) { row.category = s.clone() }
+    if text_at(v, "tags") is .Some(s) { row.tags = s.clone() }
+    if text_at(v, "entity_type") is .Some(s) { row.entity_type = s.clone() }
+    if text_at(v, "notes") is .Some(s) { row.notes = s.clone() }
+    row
+}
+
+// --- comparing ---
+
+priv fn expect<T: Eq>(mut n: u64, label: str, got: T, want: T) needs { std.test.Asserts } {
+    n += 1
+    std.test.assert_eq(label, got, want)
+}
+
+priv fn expect_text(mut n: u64, label: str, got: str, want: str) needs { std.test.Asserts } {
+    n += 1
+    std.test.assert_eq_str(label, got, want)
+}
+
+// Numerically: scale is not significant, and neither is the sign of zero.
+priv fn expect_number(mut n: u64, label: str, got: decimal.Decimal, want: str) needs { std.test.Asserts } fails { BadFixture } {
+    n += 1
+    if got != number(want)? { std.test.fail_msg("$label: got $got, want $want") }
+}
+
+// Compares when `want` has the member.
+priv fn expect_flag(mut n: u64, id: str, want: std.json.Value, key: str, got: bool) needs { std.test.Asserts } {
+    if has(want, key) { expect(mut n, "$id $key", got, flag_at(want, key)) }
+}
+
+// A member this file does not know would otherwise pass unnoticed.
+priv fn expect_known(id: str, want: std.json.Value, known: [str]) needs { std.test.Asserts } {
+    let seen: u64 = 0
+    for key in known {
+        if has(want, key) { seen += 1 }
+    }
+    std.test.assert_eq("$id: members this test compares", seen, want.len())
+}
+
+priv const ALL_FIELDS: [Field; 13] = [
+    .Account, .Date, .Qty, .Ticker, .ExchangeOperatingMic, .Price, .Amount, .Currency, .Name, .Category, .Tags, .EntityType, .Notes,
+]
+
+priv const ROW_MEMBERS: [str; 17] = [
+    "account", "date", "qty", "ticker", "exchange_operating_mic", "price", "amount", "currency", "name", "category", "tags",
+    "entity_type", "notes", "errors", "date_iso", "signed_amount", "tags_list",
+]
+
+priv fn check_row(mut n: u64, id: str, row: Row, config: Config, want: std.json.Value)
+    needs { std.test.Asserts, balance.Calendar, money.Currencies }
+    fails { BadFixture, NumberTooLong, std.Overflow }
+{
+    expect_known(id, want, ROW_MEMBERS)
+    for field in ALL_FIELDS {
+        let key = field.to_str()
+        // A field Ruby leaves NULL is "" here.
+        if has(want, key) { expect_text(mut n, "$id $key", row.get(field), text_at(want, key) ?? "") }
+    }
+    if has(want, "errors") {
+        let problems = row.problems(config)
+        let errors = items_at(want, "errors")?
+        expect(mut n, "$id error count", problems.len(), errors.len())
+        let has_date_error = false
+        for i in 0..std.num.min(problems.len(), errors.len()) {
+            let error = errors[i].clone()
+            expect_text(mut n, "$id error $i field", problems[i].field.to_str(), text_at(error, "attribute") ?? "")
+            expect_text(mut n, "$id error $i", problems[i].message(), text_at(error, "message") ?? "")
+            expect_text(mut n, "$id error $i sentence", problems[i].full_message(), text_at(error, "full_message") ?? "")
+            if problems[i].field is .Date { has_date_error = true }
+        }
+        // Ruby can print dates of any year; `Row.day` holds those an import can accept.
+        if !has_date_error {
+            let iso: Option<str> = if row.day(config) is .Some(day) { .Some(iso_date(day)) } else { .None }
+            expect(mut n, "$id date_iso", iso, text_at(want, "date_iso"))
+        }
+    }
+    if text_at(want, "signed_amount") is .Some(amount) { expect_number(mut n, "$id signed_amount", row.signed_amount(config)?, amount)? }
+    if has(want, "tags_list") {
+        expect(mut n, "$id tags_list", [Option.Some(tag.clone()) for tag in row.tags_list()], texts(member(want, "tags_list")?)?)
+    }
+}
+
+// --- operations ---
+
+priv fn run_parse(mut n: u64, id: str, input: std.json.Value, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    expect_known(id, want, ["headers", "rows", "error"])
+    let table = Table.parse(text_at(input, "csv") ?? "", separator_of(input)) catch {
+        Malformed { .. } => {
+            expect(mut n, "$id error", Option.Some("malformed_csv"), text_at(want, "error"))
+            return
+        },
+    }
+    expect(mut n, "$id error", Option<str>.None, text_at(want, "error"))
+    if has(want, "error") { return }
+    expect(mut n, "$id headers", table.headers(), texts(member(want, "headers")?)?)
+    let rows = items_at(want, "rows")?
+    expect(mut n, "$id row count", table.rows.len(), rows.len())
+    for i in 0..std.num.min(table.rows.len(), rows.len()) {
+        expect(mut n, "$id row $i", table.rows[i].clone(), texts(rows[i])?)
+    }
+}
+
+priv fn run_columns(mut n: u64, id: str, config: Config, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    expect_known(id, want, ["column_keys", "required_column_keys", "mapping_steps", "max_row_count"])
+    let into_one_account = config.account.is_some()
+    let names = [Option.Some(f.to_str()) for f in config.kind.fields(into_one_account)]
+    expect(mut n, "$id column_keys", names, texts(member(want, "column_keys")?)?)
+    let required = [Option.Some(f.to_str()) for f in config.kind.required_fields()]
+    expect(mut n, "$id required_column_keys", required, texts(member(want, "required_column_keys")?)?)
+    let steps = [Option.Some(step_name(k)) for k in config.kind.mapping_kinds(into_one_account)]
+    expect(mut n, "$id mapping_steps", steps, texts(member(want, "mapping_steps")?)?)
+    expect(mut n, "$id max_row_count", Option.Some(config.kind.max_rows()), member(want, "max_row_count")?.as_u64())
+}
+
+priv const STEPS: [Mapping.Kind; 4] = [.Category, .Tag, .Account, .AccountType]
+
+priv fn step_name(kind: Mapping.Kind) -> str {
+    match kind {
+        .Category => "category",
+        .Tag => "tag",
+        .Account => "account",
+        .AccountType => "account_type",
+    }
+}
+
+priv fn step_of(name: str) -> Mapping.Kind fails { BadFixture } {
+    for kind in STEPS {
+        if step_name(kind) == name { return kind }
+    }
+    fail BadFixture { why: "unknown step `$name`" }
+}
+
+priv fn choose(mut mappings: Vec<Mapping>, choice: std.json.Value, catalog: Catalog) fails { BadFixture, balance.UnknownAccountKind } {
+    let kind = step_of(text_at(choice, "step") ?? "")?
+    let key = text_at(choice, "key") ?? ""
+    let target: Mapping.Target = .Nothing
+    if text_at(choice, "resource") is .Some(name) {
+        let known = match kind {
+            .Category => catalog.categories.clone(),
+            .Tag => catalog.tags.clone(),
+            .Account | .AccountType => catalog.accounts.clone(),
+        }
+        target = .Existing(resource_named(known, name)?)
+    } else if text_at(choice, "value") is .Some(name) {
+        target = .Type(balance.AccountKind.from_name(name)?)
+    } else if flag_at(choice, "create") {
+        target = .Create
+    }
+    for m in mut mappings {
+        if m.kind == kind && m.key == key {
+            m.target = target.clone()
+            return
+        }
+    }
+    mappings.push(Mapping { kind, key, uses: 0, target })
+}
+
+priv const IMPORT_MEMBERS: [str; 11] = [
+    "headers", "upload_ok", "amount_type_values", "rows", "mappings", "dry_run", "cleaned", "publishable", "has_unassigned_account",
+    "requires_account", "publish",
+]
+
+priv fn run_import(mut n: u64, id: str, config: Config, input: std.json.Value, want: std.json.Value)
+    needs { std.test.Asserts, balance.Calendar, money.Currencies }
+    fails { BadFixture, NumberTooLong, std.Overflow, balance.UnknownAccountKind }
+{
+    let table = Table.parse(text_at(input, "csv") ?? "", config.separator) catch {
+        Malformed { .. } => {
+            expect(mut n, "$id error", Option.Some("malformed_csv"), text_at(want, "error"))
+            return
+        },
+    }
+    expect_known(id, want, IMPORT_MEMBERS)
+    if has(want, "headers") { expect(mut n, "$id headers", table.headers(), texts(member(want, "headers")?)?) }
+    expect_flag(mut n, id, want, "upload_ok", table.is_usable())
+    if has(want, "amount_type_values") {
+        let values = if config.columns.entity_type is .Some(label) { table.distinct(label) } else { [] }
+        expect(mut n, "$id amount_type_values", values, texts(member(want, "amount_type_values")?)?)
+    }
+
+    let rows = read_rows(config, table)?
+    let edits = items_at(input, "row_edits")?
+    for edit in edits {
+        let at = member(edit, "row")?.as_u64() ?? 0
+        rows[at] = row_of(member(edit, "set")?, rows[at].clone())
+    }
+    if has(want, "rows") {
+        let expected = items_at(want, "rows")?
+        expect(mut n, "$id row count", rows.len(), expected.len())
+        for i in 0..std.num.min(rows.len(), expected.len()) { check_row(mut n, "$id row $i", rows[i], config, expected[i])? }
+    }
+
+    let catalog = Catalog { accounts: resources(input, "accounts")?, categories: resources(input, "categories")?, tags: resources(input, "tags")? }
+    let mappings = find_mappings(config, rows, catalog)
+    let choices = items_at(input, "choices")?
+    for choice in choices { choose(mut mappings, choice, catalog)? }
+    // An edit moves a row in the Ruby app's table, and with it the order of the values.
+    if has(want, "mappings") { check_mappings(mut n, id, config, mappings, member(want, "mappings")?, choices.is_empty() && edits.is_empty())? }
+    if has(want, "dry_run") { check_dry_run(mut n, id, dry_run(config, rows, mappings), member(want, "dry_run")?) }
+
+    let cleaned = !rows.is_empty() && rows.all({ r => r.problems(config).is_empty() })
+    expect_flag(mut n, id, want, "cleaned", cleaned)
+    expect_flag(mut n, id, want, "publishable", cleaned && mappings.all({ m => m.is_complete(config) }))
+    expect_flag(mut n, id, want, "has_unassigned_account", has_unassigned_account(mappings))
+    expect_flag(mut n, id, want, "requires_account", catalog.accounts.is_empty() && has_unassigned_account(mappings))
+    if has(want, "publish") { check_plan(mut n, id, config, rows, mappings, catalog, member(want, "publish")?)? }
+}
+
+priv fn check_mappings(mut n: u64, id: str, config: Config, mappings: Vec<Mapping>, want: std.json.Value, in_order: bool)
+    needs { std.test.Asserts }
+    fails { BadFixture, balance.UnknownAccountKind }
+{
+    let kinds: u64 = 0
+    for kind in STEPS {
+        let step = step_name(kind)
+        let got = [m.clone() for m in mappings if m.kind == kind]
+        if !has(want, step) {
+            expect(mut n, "$id has no $step mappings", got.len(), 0)
+            continue
+        }
+        kinds += 1
+        let expected = items_at(want, step)?
+        expect(mut n, "$id $step count", got.len(), expected.len())
+        for i in 0..expected.len() {
+            let e = expected[i].clone()
+            expect_known("$id $step $i", e, ["key", "resource", "value", "create", "valid", "uses"])
+            let key = text_at(e, "key") ?? ""
+            let label = "$id $step `$key`"
+            let .Some(at) = got.find_index({ m => m.key == key }) else {
+                std.test.fail_msg("$label is missing")
+                continue
+            }
+            if in_order { expect(mut n, "$label position", at, i) }
+            let m = got[at].clone()
+            expect(mut n, "$label uses", Option.Some(m.uses), member(e, "uses")?.as_u64())
+            expect(mut n, "$label valid", m.is_complete(config), flag_at(e, "valid"))
+            let resource: Option<str> = if m.target is .Existing(r) { .Some(r.name.clone()) } else { .None }
+            expect(mut n, "$label resource", resource, text_at(e, "resource"))
+            if kind is .AccountType {
+                // Ruby also sets the create flag here, where nothing reads it.
+                let type_kind: Option<balance.AccountKind> = if m.target is .Type(k) { .Some(k) } else { .None }
+                let want_kind: Option<balance.AccountKind> = if text_at(e, "value") is .Some(name) { .Some(balance.AccountKind.from_name(name)?) } else { .None }
+                expect(mut n, "$label value", type_kind, want_kind)
+            } else {
+                expect(mut n, "$label create", m.target is .Create, flag_at(e, "create"))
+            }
+        }
+    }
+    expect(mut n, "$id mapping kinds", kinds, want.len())
+}
+
+priv fn check_dry_run(mut n: u64, id: str, got: DryRun, want: std.json.Value) needs { std.test.Asserts } {
+    let counts: Vec<(str, u64)> = match got {
+        .Transactions { rows, categories, tags } => [("transactions", rows), ("categories", categories), ("tags", tags)],
+        .Trades { rows } => [("transactions", rows)],
+        .Accounts { rows } => [("accounts", rows)],
+    }
+    expect(mut n, "$id dry_run size", counts.len(), want.len())
+    for count in counts {
+        let found: Option<u64> = if want.get_view(count.0) is .Some(v) { v.as_u64() } else { .None }
+        expect(mut n, "$id dry_run ${count.0}", Option.Some(count.1), found)
+    }
+}
+
+priv fn link_name(link: Link) -> str {
+    match link {
+        .Existing(r) => r.name.clone(),
+        .New(name) => name.clone(),
+    }
+}
+
+// The names a plan creates that the family does not have, sorted.
+priv fn new_names(plan: Plan, kind: Mapping.Kind, known: Vec<Resource>) -> Vec<Option<str>> {
+    let names: Vec<str> = []
+    for c in plan.creates {
+        if c.kind == kind && !known.any({ r => r.name == c.name }) { names.push(c.name.clone()) }
+    }
+    names.sort()
+    [Option.Some(name.clone()) for name in names]
+}
+
+priv fn check_plan(mut n: u64, id: str, config: Config, rows: Vec<Row>, mappings: Vec<Mapping>, catalog: Catalog, want: std.json.Value)
+    needs { std.test.Asserts, balance.Calendar, money.Currencies }
+    fails { BadFixture, balance.UnknownAccountKind }
+{
+    expect_known("$id publish", want, ["error", "message", "created", "transactions", "trades", "accounts"])
+    let error = ""
+    let made = Plan { creates: [], records: .Accounts([]) }
+    try { made = plan(config, rows, mappings)? } catch {
+        TooManyRows { .. } => { error = "too_many_rows" },
+        NotPublishable { .. } => { error = "not_publishable" },
+        RowRefused { .. } => { error = "import_failed" },
+    }
+    expect_text(mut n, "$id publish error", error, text_at(want, "error") ?? "")
+    if !error.is_empty() || has(want, "error") { return }
+
+    if has(want, "created") {
+        let created = member(want, "created")?
+        if has(created, "accounts") { expect(mut n, "$id new accounts", new_names(made, .Account, catalog.accounts), texts(member(created, "accounts")?)?) }
+        if has(created, "categories") { expect(mut n, "$id new categories", new_names(made, .Category, catalog.categories), texts(member(created, "categories")?)?) }
+        if has(created, "tags") { expect(mut n, "$id new tags", new_names(made, .Tag, catalog.tags), texts(member(created, "tags")?)?) }
+    }
+    match made.records {
+        .Transactions(drafts) => {
+            let expected = items_at(want, "transactions")?
+            expect(mut n, "$id transactions", drafts.len(), expected.len())
+            for i in 0..std.num.min(drafts.len(), expected.len()) { check_transaction(mut n, "$id transaction $i", drafts[i], expected[i])? }
+        },
+        .Trades(drafts) => {
+            let expected = items_at(want, "trades")?
+            expect(mut n, "$id trades", drafts.len(), expected.len())
+            for i in 0..std.num.min(drafts.len(), expected.len()) { check_trade(mut n, "$id trade $i", drafts[i], expected[i])? }
+        },
+        .Accounts(drafts) => {
+            let expected = items_at(want, "accounts")?
+            expect(mut n, "$id accounts", drafts.len(), expected.len())
+            for i in 0..std.num.min(drafts.len(), expected.len()) { check_account(mut n, "$id account $i", drafts[i], expected[i])? }
+        },
+    }
+}
+
+priv fn expect_member(mut n: u64, id: str, want: std.json.Value, key: str, got: Option<str>) needs { std.test.Asserts } {
+    if has(want, key) { expect(mut n, "$id $key", got, text_at(want, key)) }
+}
+
+priv fn expect_amount(mut n: u64, id: str, want: std.json.Value, key: str, got: decimal.Decimal) needs { std.test.Asserts } fails { BadFixture } {
+    if text_at(want, key) is .Some(amount) { expect_number(mut n, "$id $key", got, amount)? }
+}
+
+priv fn check_transaction(mut n: u64, id: str, d: TransactionDraft, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    expect_known(id, want, ["account", "date", "amount", "currency", "name", "notes", "category", "tags"])
+    expect_member(mut n, id, want, "account", .Some(link_name(d.account)))
+    expect_member(mut n, id, want, "date", .Some(iso_date(d.date)))
+    expect_amount(mut n, id, want, "amount", d.amount)?
+    expect_member(mut n, id, want, "currency", .Some(d.currency.clone()))
+    expect_member(mut n, id, want, "name", .Some(d.name.clone()))
+    expect_member(mut n, id, want, "notes", .Some(d.notes.clone()))
+    expect_member(mut n, id, want, "category", if d.category is .Some(link) { .Some(link_name(link)) } else { .None })
+    if has(want, "tags") {
+        let names = [link_name(tag) for tag in d.tags]
+        names.sort()
+        expect(mut n, "$id tags", [Option.Some(name.clone()) for name in names], texts(member(want, "tags")?)?)
+    }
+}
+
+priv fn check_trade(mut n: u64, id: str, d: TradeDraft, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    expect_known(id, want, ["account", "date", "amount", "currency", "name", "qty", "price", "ticker", "exchange_operating_mic"])
+    expect_member(mut n, id, want, "account", .Some(link_name(d.account)))
+    expect_member(mut n, id, want, "date", .Some(iso_date(d.date)))
+    expect_amount(mut n, id, want, "amount", d.amount)?
+    expect_member(mut n, id, want, "currency", .Some(d.currency.clone()))
+    expect_member(mut n, id, want, "name", .Some(d.name.clone()))
+    expect_amount(mut n, id, want, "qty", d.qty)?
+    expect_amount(mut n, id, want, "price", d.price)?
+    // Ruby's security resolver upper-cases the ticker.
+    expect_member(mut n, id, want, "ticker", .Some(std.text.ascii_upper_str(d.ticker)))
+    expect_member(mut n, id, want, "exchange_operating_mic", d.exchange_operating_mic)
+}
+
+priv fn check_account(mut n: u64, id: str, d: AccountDraft, want: std.json.Value)
+    needs { std.test.Asserts }
+    fails { BadFixture, balance.UnknownAccountKind }
+{
+    expect_known(id, want, ["name", "balance", "currency", "type"])
+    expect_member(mut n, id, want, "name", .Some(d.name.clone()))
+    expect_amount(mut n, id, want, "balance", d.balance)?
+    expect_member(mut n, id, want, "currency", .Some(d.currency.clone()))
+    if text_at(want, "type") is .Some(name) { expect(mut n, "$id type", d.kind, balance.AccountKind.from_name(name)?) }
+}
+
+// --- running ---
+
+priv fn run_case(mut n: u64, id: str, op: str, input: std.json.Value, want: std.json.Value)
+    needs { std.test.Asserts, money.Currencies }
+    fails {
+        BadFixture, UnknownKind, UnknownNumberFormat, UnsupportedDateFormat, NumberTooLong, std.Overflow, balance.UnknownAccountKind,
+    }
+{
+    provide { balance.Calendar.Fixed(today_of(input)?) } {
+        match op {
+            "parse" => run_parse(mut n, id, input, want)?,
+            "sanitize" => {
+                let format = NumberFormat.from_name(text_at(input, "number_format") ?? "")?
+                expect_text(mut n, id, format.clean(text_at(input, "value") ?? ""), text_at(want, "text") ?? "?")
+            },
+            "amount_text" => {
+                let amount = text_at(input, "text") ?? ""
+                let row = Row { amount: amount.clone(), date: "01/01/2024", currency: "USD" }
+                let is_refused = row.problems(config_of(input)?).any({ p => p.rule is .NotANumber })
+                expect_flag(mut n, id, want, "is_number", !is_refused)
+                expect_number(mut n, "$id to_d", loose_decimal(amount)?, text_at(want, "to_d") ?? "")?
+            },
+            "date" => {
+                let config = config_of(input)?
+                let row = Row { amount: "1", date: text_at(input, "text") ?? "", currency: "USD" }
+                let messages = [Option.Some(p.message()) for p in row.problems(config) if p.field is .Date]
+                let errors = texts(member(want, "errors")?)?
+                if errors.is_empty() {
+                    let iso: Option<str> = if row.day(config) is .Some(day) { .Some(iso_date(day)) } else { .None }
+                    expect(mut n, "$id iso", iso, text_at(want, "iso"))
+                }
+                expect(mut n, id, messages, errors)
+            },
+            "row" => check_row(mut n, id, row_of(member(input, "row")?, Row {}), config_of(input)?, want)?,
+            "columns" => run_columns(mut n, id, config_of(input)?, want)?,
+            "import" => run_import(mut n, id, config_of(input)?, input, want)?,
+            _ => fail BadFixture { why: "unknown operation `$op`" },
+        }
+    }
+}
+
+// Runs the cases of one operation of one layer.
+priv fn run_op(layer_name: str, op: str) -> Totals
+    needs { std.sys.Fs, std.test.Asserts }
+    fails {
+        BadFixture, UnknownKind, UnknownNumberFormat, UnsupportedDateFormat, NumberTooLong, std.Overflow, balance.UnknownAccountKind,
+        std.sys.IoError, std.Malformed, std.json.Bad, money.InvalidTable,
+    }
+{
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(layer_name))?)?
+    let tally = Totals { executed: 0, skipped: 0, compared: 0 }
+    let .Some(cases) = root.get_view("cases") else { fail BadFixture { why: "no cases" } }
+    provide { money.Currencies.File(fixture_path("currencies_full.json")) } {
+        for i in 0..cases.len() {
+            let .Some(case) = cases.at_view(i) else { fail BadFixture { why: "case $i" } }
+            if text_at(case, "op") != Option.Some(op.clone()) { continue }
+            if is_skipped_case(text_at(case, "name") ?? "") {
+                tally.skipped += 1
+                continue
+            }
+            let n: u64 = 0
+            run_case(mut n, text_at(case, "id") ?? "?", op, member(case, "input")?, member(case, "expected")?)?
+            tally.executed += 1
+            tally.compared += n
+        }
+    }
+    tally
+}
+
+priv fn case_count(layer_name: str) -> u64 needs { std.sys.Fs } fails { BadFixture, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(layer_name))?)?
+    let declared = member(root, "case_count")?.as_u64() ?? 0
+    if member(root, "cases")?.len() != declared { fail BadFixture { why: "$layer_name does not hold the $declared cases it declares" } }
+    declared
+}
+
+test "fixture: the two layers hold 20 and 1262 cases" {
+    provide { std.sys.SystemFs } {
+        assert case_count(TEST_LAYER)? == 20
+        // 1260 run in the tests below and 2 are on the skip list.
+        assert case_count(ORACLE_LAYER)? == 322 + 332 + 201 + 229 + 89 + 8 + 81
+        assert skip_list().len() == 2
+    }
+}
+
+test "fixture: the Ruby tests' import cases" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(TEST_LAYER, "import")?
+        assert t.executed == 19 && t.skipped == 0 && t.compared == 68
+    }
+}
+
+test "fixture: the Ruby tests' column cases" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(TEST_LAYER, "columns")?
+        assert t.executed == 1 && t.skipped == 0 && t.compared == 4
+    }
+}
+
+test "fixture: parsing" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "parse")?
+        assert t.executed == 322 && t.skipped == 0 && t.compared == 1032
+    }
+}
+
+test "fixture: cleaning numbers" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "sanitize")?
+        assert t.executed == 332 && t.skipped == 0 && t.compared == 332
+    }
+}
+
+test "fixture: amount text" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "amount_text")?
+        assert t.executed == 201 && t.skipped == 0 && t.compared == 402
+    }
+}
+
+test "fixture: dates" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "date")?
+        assert t.executed == 229 && t.skipped == 0 && t.compared == 300
+    }
+}
+
+test "fixture: rows" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "row")?
+        assert t.executed == 87 && t.skipped == 2 && t.compared == 1582
+    }
+}
+
+test "fixture: columns" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "columns")?
+        assert t.executed == 8 && t.skipped == 0 && t.compared == 32
+    }
+}
+
+test "fixture: whole imports" {
+    provide { std.sys.SystemFs } {
+        let t = run_op(ORACLE_LAYER, "import")?
+        assert t.executed == 81 && t.skipped == 0 && t.compared == 8749
+    }
+}

@@ -1,0 +1,42 @@
+namespace csvimport
+
+// What the tests provide for everything outside the program, and small builders.
+
+// 2025-06-15.
+priv const TODAY: i64 = 20_254
+
+/// Knows USD, EUR and JPY and has no data on them: an import only asks whether a code exists.
+/// It holds no state, so tape tests can use it.
+pub layer SampleCodes: money.Currencies {
+    fn get(code: money.Code) -> money.Currency fails { money.UnknownCurrency } { fail money.UnknownCurrency { code: code.to_str() } }
+    fn contains(code: money.Code) -> bool {
+        let text = code.to_str()
+        text == "USD" || text == "EUR" || text == "JPY"
+    }
+    fn len() -> u64 { 3 }
+    fn all() -> Vec<money.Currency> { [] }
+}
+
+priv fn dec(text: str) -> decimal.Decimal fails { std.Malformed, std.Overflow, decimal.Inexact } { decimal.Decimal.parse_exact(text)? }
+
+priv fn resource(name: str) -> Resource { Resource { id: "id of $name", name: name.clone() } }
+
+// A row with nothing wrong in it.
+priv fn good_row() -> Row { Row { date: "01/05/2024", amount: "12.5", currency: "USD", name: "Lunch", account: "Checking" } }
+
+priv fn transactions() -> Config { Config { kind: .Transactions, default_currency: "USD" } }
+
+// Every row goes into one account that exists.
+priv fn into_checking(kind: Kind) -> Config { Config { kind, default_currency: "USD", account: .Some(resource("Checking")) } }
+
+// What `plan` failed with, as text; "" when it did not fail.
+priv fn plan_failure(config: Config, rows: Vec<Row>, mappings: Vec<Mapping>) -> str needs { balance.Calendar, money.Currencies } {
+    try {
+        let _ = plan(config, rows, mappings)?
+        ""
+    } catch {
+        TooManyRows { rows: count, max } => "$count rows, $max allowed",
+        NotPublishable { rows: count, invalid_rows, incomplete_mappings } => "$count rows, $invalid_rows invalid, $incomplete_mappings incomplete",
+        RowRefused { row, reason } => "row $row: $reason",
+    }
+}

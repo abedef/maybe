@@ -1,0 +1,203 @@
+namespace csvimport
+
+/// One row of a file, mapped to fields but still text, as the user can correct it. An empty
+/// field is `""`.
+@derive(Eq, Show)
+pub struct Row {
+    pub account: str = "",
+    pub date: str = "",
+    pub qty: str = "",
+    pub ticker: str = "",
+    pub exchange_operating_mic: str = "",
+    pub price: str = "",
+    pub amount: str = "",
+    pub currency: str = "",
+    pub name: str = "",
+    pub category: str = "",
+    pub tags: str = "",
+    pub entity_type: str = "",
+    pub notes: str = "",
+}
+
+/// The name of a row whose file gives none.
+pub const DEFAULT_ROW_NAME: str = "Imported item"
+
+/// The text of one field.
+pub fn Row.get(r: Row, field: Field) -> view str {
+    match field {
+        .Account => r.account,
+        .Date => r.date,
+        .Qty => r.qty,
+        .Ticker => r.ticker,
+        .ExchangeOperatingMic => r.exchange_operating_mic,
+        .Price => r.price,
+        .Amount => r.amount,
+        .Currency => r.currency,
+        .Name => r.name,
+        .Category => r.category,
+        .Tags => r.tags,
+        .EntityType => r.entity_type,
+        .Notes => r.notes,
+    }
+}
+
+/// Maps every data row of a file to fields, one row each and in file order. Nothing is checked:
+/// a number the format cannot read becomes `""`, and `Row.problems` reports it.
+///
+/// Fails only for a Mint amount with more digits than a decimal holds.
+pub fn read_rows(config: Config, table: Table) -> Vec<Row> fails { NumberTooLong }
+    ensures { rows => rows.len() == table.rows.len() }
+{
+    let c = config.columns
+    let account = column_of(table, c.account)
+    let date = column_of(table, c.date)
+    let qty = column_of(table, c.qty)
+    let ticker = column_of(table, c.ticker)
+    let mic = column_of(table, c.exchange_operating_mic)
+    let price = column_of(table, c.price)
+    let amount = column_of(table, c.amount)
+    let currency = column_of(table, c.currency)
+    let name = column_of(table, c.name)
+    let category = column_of(table, c.category)
+    let tags = column_of(table, c.tags)
+    let entity_type = column_of(table, c.entity_type)
+    let notes = column_of(table, c.notes)
+    let mint_type = column_of(table, .Some(MINT_TYPE_LABEL))
+    let is_mint = config.kind is .Mint
+
+    let rows: Vec<Row> = Vec.with_capacity(table.rows.len())
+    for cells in table.rows {
+        let row = Row {
+            account: cell_at(cells, account) ?? "",
+            date: cell_at(cells, date) ?? "",
+            currency: cell_at(cells, currency) ?? config.default_currency.clone(),
+            name: cell_at(cells, name) ?? DEFAULT_ROW_NAME,
+            category: cell_at(cells, category) ?? "",
+            tags: cell_at(cells, tags) ?? "",
+            notes: cell_at(cells, notes) ?? "",
+        }
+        let amount_cell = cell_at(cells, amount) ?? ""
+        if is_mint {
+            row.amount = mint_amount(amount_cell, cell_at(cells, mint_type) != Option.Some("credit"))?
+        } else {
+            row.amount = config.number_format.clean(amount_cell)
+            row.qty = config.number_format.clean(cell_at(cells, qty) ?? "")
+            row.price = config.number_format.clean(cell_at(cells, price) ?? "")
+            row.ticker = cell_at(cells, ticker) ?? ""
+            row.exchange_operating_mic = cell_at(cells, mic) ?? ""
+            row.entity_type = cell_at(cells, entity_type) ?? ""
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+/// The row's tags, split at `|`. No tags is one empty tag, which is how "untagged" becomes a
+/// value the user can map. Empty tags in the middle stay and those at the end go, so `"|"` is no
+/// tags at all.
+pub fn Row.tags_list(r: Row) -> Vec<str> {
+    if is_blank(r.tags) { return [""] }
+    let parts = r.tags.split("|")
+    while parts.len() > 0 && parts[parts.len() - 1].is_empty() { parts.truncate(parts.len() - 1) }
+    [strip(part) for part in parts]
+}
+
+/// The row's date as a day number (days from 1970-01-01), or `.None` when it does not match the
+/// format or no import could accept it.
+pub fn Row.day(r: Row, config: Config) -> Option<i64> {
+    let .Some(day) = read_civil(config.date_format, r.date) else { return .None }
+    day_number(day)
+}
+
+/// The amount the ledger entry gets, before rounding. In the ledger a positive transaction
+/// amount leaves the account and a positive trade amount buys shares.
+///
+/// A field that is not a number counts as the number it starts with, or zero. Fails when a
+/// number or the product does not fit a decimal.
+pub fn Row.signed_amount(r: Row, config: Config) -> decimal.Decimal fails { NumberTooLong, std.Overflow } {
+    if config.kind is .Trades {
+        return loose_decimal(r.price)?.checked_mul(signed_quantity(r, config)?)?
+    }
+    let amount = loose_decimal(r.amount)?
+    let negate = match config.amount_rule {
+        .BySign => config.signage is .InflowsPositive,
+        .ByType { inflow } => inflow is .Some(value) && value == r.entity_type,
+    }
+    if negate { amount.neg() } else { amount }
+}
+
+priv fn signed_quantity(r: Row, config: Config) -> decimal.Decimal fails { NumberTooLong } {
+    let qty = loose_decimal(r.qty)?
+    if config.signage is .InflowsPositive { qty } else { qty.neg() }
+}
+
+/// One thing wrong with a row, and the field to show it at.
+@derive(Eq, Show)
+pub struct Problem {
+    pub field: Field,
+    pub rule: Rule,
+}
+
+/// The rule a field breaks.
+@derive(Eq, Show)
+pub enum Rule {
+    NotANumber,
+    Blank,
+    /// The date does not match the format, or there is no such day.
+    WrongDateFormat { pattern: str },
+    /// The date is before `oldest` or after `newest`: day numbers, both allowed.
+    DateOutOfRange { oldest: i64, newest: i64 },
+    Required,
+    UnknownCurrency,
+}
+
+/// The app's error text, such as `is required`.
+pub fn Problem.message(p: Problem) -> str {
+    match p.rule {
+        .NotANumber => "is not a number",
+        .Blank => "can't be blank",
+        .WrongDateFormat { pattern } => "must exactly match the format: $pattern",
+        .DateOutOfRange { oldest, newest } => "must be between ${iso_date(oldest)} and ${iso_date(newest)}",
+        .Required => "is required",
+        .UnknownCurrency => "is not a valid currency code",
+    }
+}
+
+/// The error as a sentence, such as `Date is required`.
+pub fn Problem.full_message(p: Problem) -> str { "${p.field.title()} ${p.message()}" }
+
+/// How far back an import may reach.
+priv const MAX_AGE_MONTHS: i64 = 360
+
+/// The oldest date accepted when today is `today`: the same day 30 years earlier, or 28 February
+/// for the 29th.
+priv fn oldest_day(today: i64) -> i64 {
+    std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(today), -MAX_AGE_MONTHS))
+}
+
+priv fn iso_date(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
+
+/// Everything wrong with a row, in the order the app lists it; empty when the row can be
+/// imported.
+pub fn Row.problems(r: Row, config: Config) -> Vec<Problem> needs { balance.Calendar, money.Currencies } {
+    let found: Vec<Problem> = []
+    if !is_blank(r.amount) && !is_number(r.amount) { found.push(Problem { field: .Amount, rule: .NotANumber }) }
+    let has_currency = !is_blank(r.currency)
+    if !has_currency { found.push(Problem { field: .Currency, rule: .Blank }) }
+    if !is_blank(r.date) && date_rule(r.date, config.date_format) is .Some(rule) {
+        found.push(Problem { field: .Date, rule: rule.clone() })
+    }
+    for field in config.kind.required_fields() {
+        if is_blank(r.get(field)) { found.push(Problem { field, rule: .Required }) }
+    }
+    if has_currency && !money.Code.is_known(r.currency) { found.push(Problem { field: .Currency, rule: .UnknownCurrency }) }
+    found
+}
+
+priv fn date_rule(text: str, format: DateFormat) -> Option<Rule> needs { balance.Calendar } {
+    let .Some(civil) = read_civil(format, text) else { return .Some(.WrongDateFormat { pattern: format.to_str() }) }
+    let newest = balance.Calendar.today()
+    let oldest = oldest_day(newest)
+    if day_number(civil) is .Some(day) && day >= oldest && day <= newest { return .None }
+    .Some(.DateOutOfRange { oldest, newest })
+}
