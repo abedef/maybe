@@ -1,0 +1,119 @@
+namespace income
+
+/// Answers 2 for the one question it expects to be asked and stops the test on any other.
+pub layer AskedOnce: transfer.ExchangeRates {
+    fn find(from: str, to: str, date: i64) -> Option<decimal.Decimal> {
+        assert from == "EUR" && to == "USD" && date == 19_000
+        .Some(decimal.Decimal.TWO)
+    }
+}
+
+test "the rate asked for is from the transaction's currency into the family's on its own day" {
+    let t = Transaction { date: series.Day.from_days(19_000), amount: dec("10")?, currency: "EUR" }
+    let left_out = Transaction { date: series.Day.from_days(18_999), kind: .CcPayment, ..t.clone() }
+    let by_hand = Transaction { date: series.Day.from_days(18_998), excluded: true, ..t.clone() }
+    provide { AskedOnce } {
+        // Nothing is asked about transactions that are left out.
+        assert totals([t, left_out, by_hand], money.DEFAULT_CURRENCY)?.expense == usd("20")?
+    }
+}
+
+test "totals of a list leave the choice of accounts to the caller" {
+    let hidden = Transaction { status: .Disabled, ..spend("2026-06-01", "5", .None)? }
+    let s = family([], [hidden.clone(), spend("2026-06-01", "-3", .None)?])
+    provide { transfer.ExchangeRates.Empty } {
+        assert totals(s.transactions, s.currency)? == Totals { count: 2, income: usd("3")?, expense: usd("5")? }
+        assert s.totals()? == Totals { count: 1, income: usd("3")?, expense: usd("0")? }
+        assert s.statistics(.Month)?.family(.Expense).median == usd("5")?
+    }
+}
+
+test "figures are zero for what is not there" {
+    let s = family([category("a", .None)], [spend("2026-06-01", "5", .Some("a"))?])
+    let nothing = Figures { median: usd("0")?, average: usd("0")? }
+    provide { transfer.ExchangeRates.Empty } {
+        let figures = s.statistics(.Week)?
+        assert figures.category(.Some("a"), .Expense).average == usd("5")?
+        assert figures.category(.Some("a"), .Income) == nothing
+        assert figures.category(.Some("b"), .Expense) == nothing
+        assert figures.category(.None, .Expense) == nothing
+        assert figures.family(.Income) == nothing
+    }
+}
+
+test "an amount that does not fit a Decimal fails instead of being wrong" {
+    let huge = decimal.Decimal.MAX
+    let t = Transaction { date: date("2026-06-01")?, amount: huge, currency: "EUR" }
+    let quotes = [transfer.Quote { from: "EUR", to: "USD", date: t.date.days(), rate: decimal.Decimal.TWO }]
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        assert (try totals([t.clone()], money.DEFAULT_CURRENCY)).is_err()
+    }
+    provide { transfer.ExchangeRates.Empty } {
+        assert totals([t.clone()], money.DEFAULT_CURRENCY)?.expense.amount == huge
+        assert (try family([], [t.clone(), t.clone()]).statistics(.Month)).is_err()
+    }
+}
+
+test "digits past the twenty-eighth are rounded" {
+    // The oracle case `digits-many`; PostgreSQL has 1234567890123456.7888765432109876543211.
+    let t = Transaction { date: date("2026-06-01")?, amount: dec("999999999999999.9999")?, currency: "EUR" }
+    let quotes = [transfer.Quote { from: "EUR", to: "USD", date: t.date.days(), rate: dec("1.234567890123456789")? }]
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        assert totals([t], money.DEFAULT_CURRENCY)?.expense == usd("1234567890123456.788876543211")?
+    }
+}
+
+test "an average keeps as many of PostgreSQL's places as fit" {
+    // Fourteen digits before the point and, from the rate, eighteen places wanted after it.
+    let sums = [Sum { total: dec("12345678901234.5")?, places: 18, count: 1 }, Sum { total: dec("12345678901234.6")?, places: 4, count: 1 }, Sum { total: dec("0")?, places: 4, count: 1 }]
+    assert average(sums)? == dec("8230452600823.033333333333333")?
+    let received = [Sum { total: s.total.neg(), ..s } for s in sums]
+    assert average(received)? == dec("8230452600823.033333333333333")?
+}
+
+test "an interval starts where date_trunc puts it" {
+    let day = date("2024-08-31")?
+    assert Interval.Day.start(day) == day
+    assert Interval.Week.start(day) == date("2024-08-26")?
+    assert Interval.Month.start(day) == date("2024-08-01")?
+    assert Interval.Quarter.start(day) == date("2024-07-01")?
+    assert Interval.Year.start(day) == date("2024-01-01")?
+    assert Interval.Quarter.start(date("2024-12-31")?) == date("2024-10-01")?
+}
+
+test "names are read exactly, and the failure has the name" {
+    for interval in INTERVALS { assert interval.start(date("2026-06-15")?) <= date("2026-06-15")? }
+    assert Interval.from_name("quarter")? is .Quarter
+    assert Interval.from_name("day")? is .Day
+    assert Interval.from_name("year")? is .Year
+    assert (try Interval.from_name("Month")).err() == Option.Some(UnknownInterval { name: "Month" })
+    assert (try Classification.from_name("Income")).err() == Option.Some(UnknownClassification { name: "Income" })
+}
+
+priv fn holds(list: [str], text: str) -> bool {
+    for x in list {
+        if x == text { return true }
+    }
+    false
+}
+
+test "the defaults are valid categories, and one has an icon the picker does not offer" {
+    let stored: Vec<Category> = []
+    let unlisted: Vec<str> = []
+    for d in missing_defaults([]) {
+        let made = Category { id: d.name.clone(), name: d.name.clone(), color: d.color.clone(), icon: d.icon.clone(), classification: d.classification }
+        stored.push(made.validate(stored)?)
+        if !holds(Category.ICONS, d.icon) { unlisted.push(d.icon.clone()) }
+        assert holds(Category.COLORS, d.color)
+    }
+    assert stored.len() == 14 && missing_defaults(stored).is_empty()
+    assert unlisted == ["plane"]
+}
+
+test "replacing needs both categories to be there, and changes nothing when one is not" {
+    let s = family([category("a", .None), category("b", .Some("a"))], [spend("2026-06-01", "5", .Some("a"))?])
+    assert (try s.replace_category("x", .None)).err() == Option.Some(UnknownCategory { id: "x" })
+    assert (try s.replace_category("a", .Some("y"))).err() == Option.Some(UnknownCategory { id: "y" })
+    assert s.categories.len() == 2 && s.transactions[0].category == Option.Some("a")
+    assert s.categories[1].parent == Option.Some("a")
+}

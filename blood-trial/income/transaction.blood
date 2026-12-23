@@ -1,0 +1,62 @@
+namespace income
+
+/// Which side of the statement an amount is on. A category has one too, but it is the sign of
+/// each amount that decides: a refund in an expense category is income of that category.
+@derive(Copy, Eq, Hash, Show, std.Draw)
+pub enum Classification { Income, Expense }
+
+/// A classification name the Ruby app doesn't have.
+@derive(Eq, Show)
+pub struct UnknownClassification { pub name: str }
+
+/// Reads `"income"` or `"expense"`.
+pub fn Classification.from_name(name: str) -> Classification fails { UnknownClassification } {
+    match name {
+        "income" => .Income,
+        "expense" => .Expense,
+        _ => fail UnknownClassification { name: name.clone() },
+    }
+}
+
+pub fn Classification.to_str(c: Classification) -> str {
+    match c {
+        .Income => "income",
+        .Expense => "expense",
+    }
+}
+
+/// Money arriving has a negative amount. Zero is an expense.
+pub fn Classification.of_amount(amount: decimal.Decimal) -> Classification {
+    if amount.is_negative() { .Income } else { .Expense }
+}
+
+/// One transaction of the family, with what matters here of its entry and its account.
+@derive(Show)
+pub struct Transaction {
+    pub date: series.Day,
+    /// Less than zero for money arriving.
+    pub amount: decimal.Decimal,
+    /// Compared exactly with the codes of the stored rates, letter case included, as the
+    /// database does. Empty for an entry that has none.
+    pub currency: str,
+    /// The id of its category; `.None` when it is uncategorised.
+    pub category: Option<str> = .None,
+    pub kind: transfer.Kind = .Standard,
+    /// The state of the account it is in.
+    pub status: transfer.AccountStatus = .Active,
+    /// Someone left it out of budgets by hand. The Ruby app also leaves out an entry where this
+    /// is null.
+    pub excluded: bool = false,
+}
+
+/// Whether transactions of this kind are income or spending. Money that only moves between
+/// accounts, card payments and one-off items are not; paying back a loan is.
+pub fn is_budgeted(kind: transfer.Kind) -> bool {
+    match kind {
+        .Standard | .LoanPayment => true,
+        .FundsMovement | .CcPayment | .OneTime => false,
+    }
+}
+
+/// Whether the transaction has a place in any total or statistic.
+pub fn Transaction.is_counted(t: Transaction) -> bool { !t.excluded && is_budgeted(t.kind) }

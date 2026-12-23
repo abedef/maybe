@@ -1,0 +1,50 @@
+namespace income
+
+/// `days` days of ten transactions each, a fifth of them in another currency with a rate for
+/// every day, over forty categories.
+priv fn bench_family(days: i64) -> (Statement, Vec<transfer.Quote>) {
+    let s = Statement { currency: money.DEFAULT_CURRENCY }
+    for i in 0..40 {
+        let parent: Option<str> = if i < 10 { .None } else { .Some("c${i % 10}") }
+        s.categories.push(Category { id: "c$i", name: "c$i", parent })
+    }
+    let quotes: Vec<transfer.Quote> = []
+    for day in 0..days {
+        quotes.push(transfer.Quote { from: "EUR", to: "USD", date: day, rate: decimal.Decimal.from_i64_scale(10_000 + day % 700, 4) ?? decimal.Decimal.ONE })
+        for n in 0i64..10 {
+            let cents = (day * 7919 + n * 104_729) % 50_000
+            s.transactions.push(Transaction {
+                date: series.Day.from_days(day),
+                amount: decimal.Decimal.from_i64_scale(if n == 0 { -cents } else { cents }, 2) ?? decimal.Decimal.ONE,
+                currency: if n % 5 == 0 { "EUR" } else { "USD" },
+                category: .Some("c${(day + n * 3) % 40}"),
+            })
+        }
+    }
+    (s, quotes)
+}
+
+/// A month of a family with 36,500 transactions.
+pub fn bench_period_total_decade(mut b: std.perf.Bencher) -> u64 {
+    let (s, quotes) = bench_family(3650)
+    let period = series.Period.ending(.CurrentMonth, series.Day.from_days(3600))
+    let rows: u64 = 0
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        while b.step() {
+            if (try s.period_total(.Expense, period)).ok() is .Some(total) { rows += total.categories.len() }
+        }
+    }
+    rows
+}
+
+/// The monthly statistics of the same family.
+pub fn bench_statistics_decade(mut b: std.perf.Bencher) -> u64 {
+    let (s, quotes) = bench_family(3650)
+    let rows: u64 = 0
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        while b.step() {
+            if (try s.statistics(.Month)).ok() is .Some(figures) { rows += figures.categories.len() }
+        }
+    }
+    rows
+}

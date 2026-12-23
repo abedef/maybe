@@ -1,0 +1,177 @@
+namespace income
+
+/// What an income statement is made from: one family's transactions and categories.
+@derive(Show)
+pub struct Statement {
+    /// The family's currency, which every figure is in.
+    pub currency: money.Code,
+    /// In the order the period totals list them.
+    pub categories: Vec<Category> = [],
+    pub transactions: Vec<Transaction> = [],
+}
+
+/// Income and expenses, both as sizes: neither is less than zero.
+@derive(Copy, Eq, Show)
+pub struct Totals {
+    /// How many transactions were counted.
+    pub count: u64,
+    pub income: money.Money,
+    pub expense: money.Money,
+}
+
+/// What one category adds up to over a period.
+@derive(Eq, Show)
+pub struct CategoryTotal {
+    /// The id of the category; `.None` for the uncategorised bucket.
+    pub category: Option<str>,
+    /// The size of its own total plus those of its subcategories.
+    pub total: money.Money,
+    /// The total as a percentage of everything on this side of the statement. A subcategory's
+    /// share is also in its parent's.
+    pub weight: decimal.Decimal,
+}
+
+/// One side of the statement over a period.
+@derive(Eq, Show)
+pub struct PeriodTotal {
+    pub classification: Classification,
+    /// The sum over the categories that are not subcategories, and the uncategorised bucket.
+    pub total: money.Money,
+    /// One for each category of the family, zero ones included, and the uncategorised bucket last.
+    pub categories: Vec<CategoryTotal>,
+}
+
+/// The transactions of one category (or none) on one side of the statement.
+@derive(Eq, Hash)
+priv struct Line { category: Option<str>, classification: Classification }
+
+/// Adds the counted transactions up by key, each amount converted into `currency`; `key` leaves
+/// a transaction out with `.None`. Keys come in order of first appearance.
+///
+/// The rate of the transaction's own day counts, or 1 when there is none. The store is also asked
+/// about an amount already in `currency`, and its answer is used: the query joins on any rate.
+priv fn sums_by<K: Eq + Hash>(transactions: [Transaction], currency: money.Code, key: Transaction -> Option<K>) -> Map<K, Sum>
+    needs { transfer.ExchangeRates }
+    fails { std.Overflow }
+{
+    let sums: Map<K, Sum> = Map.new()
+    let to = currency.to_str()
+    for t in transactions {
+        if !t.is_counted() { continue }
+        let .Some(k) = key(t) else { continue }
+        let rate = transfer.ExchangeRates.find(t.currency, to, t.date.days()) ?? decimal.Decimal.ONE
+        let sum = sums.lookup(k) ?? Sum {}
+        include(mut sum, converted(t.amount, rate)?)?
+        sums.insert(move k, sum)
+    }
+    sums
+}
+
+priv fn line_of(t: Transaction) -> Line {
+    Line { category: t.category.clone(), classification: Classification.of_amount(t.amount) }
+}
+
+/// The size of each line is taken before they are added.
+priv fn add_up(lines: Map<Line, Sum>, currency: money.Code) -> Totals fails { std.Overflow } {
+    let income = decimal.Decimal.ZERO
+    let expense = decimal.Decimal.ZERO
+    let count: u64 = 0
+    let keys = lines.keys_view()
+    let sums = lines.values_view()
+    for i in 0..keys.len() {
+        let size = sums[i].total.abs()
+        match keys[i].classification {
+            .Income => income = income.checked_add(size)?,
+            .Expense => expense = expense.checked_add(size)?,
+        }
+        count += sums[i].count
+    }
+    Totals { count, income: money.Money.new(income, currency), expense: money.Money.new(expense, currency) }
+}
+
+/// Income and expenses of any set of transactions, whatever the state of their accounts.
+pub fn totals(transactions: [Transaction], currency: money.Code) -> Totals
+    needs { transfer.ExchangeRates }
+    fails { std.Overflow }
+    ensures { r => !r.income.is_negative() && !r.expense.is_negative() && r.count <= transactions.len() }
+{
+    add_up(sums_by<Line>(transactions, currency) { t => .Some(line_of(t)) }?, currency)?
+}
+
+/// Income and expenses of all time, of the transactions in active and draft accounts.
+pub fn Statement.totals(s: Statement) -> Totals needs { transfer.ExchangeRates } fails { std.Overflow } {
+    let lines = sums_by<Line>(s.transactions, s.currency) { t => if t.status.is_visible() { .Some(line_of(t)) } else { .None } }?
+    add_up(lines, s.currency)?
+}
+
+/// One side of the statement over `period`, by category, of the transactions in active and draft
+/// accounts.
+pub fn Statement.period_total(s: Statement, classification: Classification, period: series.Period) -> PeriodTotal
+    needs { transfer.ExchangeRates }
+    fails { std.Overflow }
+    ensures { r => r.categories.len() == s.categories.len() + 1 && !r.total.is_negative() }
+{
+    let sums = sums_by<Option<str>>(s.transactions, s.currency) { t =>
+        let is_in = t.status.is_visible() && period.contains(t.date) && Classification.of_amount(t.amount) == classification
+        if is_in { .Some(t.category.clone()) } else { .None }
+    }?
+    let everything = decimal.Decimal.ZERO
+    for sum in sums.values_view() { everything = everything.checked_add(sum.total.abs())? }
+
+    // By parent, whether it is there or not.
+    let of_children: Map<str, decimal.Decimal> = Map.new()
+    let ids: Set<str> = Set.new()
+    for c in s.categories {
+        let _ = ids.insert(c.id.clone())
+        let .Some(parent) = c.parent else { continue }
+        let so_far = of_children.lookup(parent) ?? decimal.Decimal.ZERO
+        of_children.insert(parent.clone(), so_far.checked_add(size_of(sums, .Some(c.id.clone())))?)
+    }
+
+    let total = decimal.Decimal.ZERO
+    let categories: Vec<CategoryTotal> = Vec.with_capacity(s.categories.len() + 1)
+    for c in s.categories {
+        let own = size_of(sums, .Some(c.id.clone()))
+        let size = own.checked_add(of_children.lookup(c.id) ?? decimal.Decimal.ZERO)?
+        let is_subcategory = c.parent is .Some(parent) && ids.contains(parent)
+        if !is_subcategory { total = total.checked_add(size)? }
+        categories.push(CategoryTotal { category: .Some(c.id.clone()), total: money.Money.new(size, s.currency), weight: weight(size, everything)? })
+    }
+    let rest = size_of(sums, .None)
+    total = total.checked_add(rest)?
+    categories.push(CategoryTotal { category: .None, total: money.Money.new(rest, s.currency), weight: weight(rest, everything)? })
+    PeriodTotal { classification, total: money.Money.new(total, s.currency), categories }
+}
+
+priv fn size_of(sums: Map<Option<str>, Sum>, category: Option<str>) -> decimal.Decimal {
+    let .Some(sum) = sums.get_view(category) else { return decimal.Decimal.ZERO }
+    sum.total.abs()
+}
+
+/// There is no category with this id.
+@derive(Eq, Show)
+pub struct UnknownCategory { pub id: str }
+
+/// Removes a category (`Category#replace_and_destroy!`). Its transactions go to `replacement`, or
+/// become uncategorised, and its subcategories move to the top level. A category that replaces
+/// itself is no replacement.
+pub fn Statement.replace_category(mut s: Statement, id: str, replacement: Option<str>) fails { UnknownCategory } {
+    if !has_category(s, id) { fail UnknownCategory { id: id.clone() } }
+    if replacement is .Some(other) && !has_category(s, other) { fail UnknownCategory { id: other.clone() } }
+    let is_itself = replacement is .Some(other) && other == id
+    let target: Option<str> = if is_itself { .None } else { replacement.clone() }
+    s.categories.retain { c => c.id != id }
+    for c in mut s.categories {
+        if c.parent is .Some(parent) && parent == id { c.parent = .None }
+    }
+    for t in mut s.transactions {
+        if t.category is .Some(category) && category == id { t.category = target.clone() }
+    }
+}
+
+priv fn has_category(s: Statement, id: str) -> bool {
+    for c in s.categories {
+        if c.id == id { return true }
+    }
+    false
+}

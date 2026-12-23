@@ -1,0 +1,304 @@
+namespace income
+
+// Laws of the statement, checked with `verify.property`: it draws a family, shrinks one that
+// breaks a law and prints a replay token. It runs natively, so the rates come from the real
+// `ExchangeRates.Memory` (a `std.Tape` test runs on the VM, which refuses that layer).
+//
+// Generated rates are never negative, so sizes add up; the fixtures have the negative ones.
+
+priv const TRIALS: u64 = 300
+
+priv const SIDES: [Classification; 2] = [.Income, .Expense]
+priv const INTERVALS: [Interval; 5] = [.Day, .Week, .Month, .Quarter, .Year]
+
+/// What the period totals of both sides, the totals and the monthly figures are.
+priv fn has_same_figures(a: Case, b: Case) -> bool fails { std.Overflow, series.InvalidPeriod } {
+    let period = all_time()?
+    for side in SIDES {
+        if period_in(a, side, period)? != period_in(b, side, period)? { return false }
+    }
+    totals_in(a)? == totals_in(b)? && all_figures(a, .Month)? == all_figures(b, .Month)?
+}
+
+/// The sum of the converted amounts of the transactions that `keep` keeps, without the package's
+/// own grouping.
+priv fn plain_sum(c: Case, keep: Transaction -> bool) -> decimal.Decimal fails { std.Overflow } {
+    let sum = decimal.Decimal.ZERO
+    for t in c.statement.transactions {
+        if t.excluded || !(t.kind is .Standard | .LoanPayment) || !keep(t) { continue }
+        let rate = decimal.Decimal.ONE
+        for i in 0..c.quotes.len() {
+            let q = c.quotes[c.quotes.len() - 1 - i]
+            // Walked backwards: the first one listed wins.
+            if q.date == t.date.days() && q.from == t.currency { rate = q.rate }
+        }
+        sum = sum.checked_add(t.amount.checked_mul(rate)?)?
+    }
+    sum.abs()
+}
+
+test "the generated families exercise the laws" {
+    let children: u64 = 0
+    let hidden: u64 = 0
+    let left_out: u64 = 0
+    let converted: u64 = 0
+    let months: u64 = 0
+    for seed in 0u64..300 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        for k in c.statement.categories { if k.parent.is_some() { children += 1 } }
+        for x in c.statement.transactions {
+            if !x.status.is_visible() { hidden += 1 }
+            if !x.is_counted() { left_out += 1 }
+        }
+        converted += c.quotes.len()
+        if statistics_in(c, .Month)?.categories.len() > 1 { months += 1 }
+    }
+    assert children > 200
+    assert hidden > 200
+    assert left_out > 200
+    assert converted > 200
+    assert months > 150
+}
+
+test "law: a category's total is the plain sum of its transactions and its subcategories'" {
+    verify.property(.{ name: "category_total", seed: 1, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let from = t.int_span(FIRST_DAY, LAST_DAY)
+        let period = series.Period.custom(series.Day.from_days(from), series.Day.from_days(t.int_span(from, LAST_DAY))) ?? series.Period.ending(.LastDay, series.Day.from_days(from))
+        let side = SIDES[t.pick(2)]
+        let got = period_in(c, side, period)?
+        let is_right = true
+        for row in got.categories {
+            let expected = decimal.Decimal.ZERO
+            for k in c.statement.categories {
+                let is_part = Option.Some(k.id.clone()) == row.category || (k.parent.is_some() && k.parent == row.category)
+                if !is_part { continue }
+                let id: Option<str> = .Some(k.id.clone())
+                expected = expected.checked_add(plain_sum(c, { x => x.category == id && period.contains(x.date) && x.status.is_visible() && x.amount.is_negative() == (side is .Income) })?)?
+            }
+            if row.category.is_none() {
+                expected = plain_sum(c, { x => x.category.is_none() && period.contains(x.date) && x.status.is_visible() && x.amount.is_negative() == (side is .Income) })?
+            }
+            is_right = is_right && row.total.amount == expected
+        }
+        is_right
+    }
+}
+
+test "law: over all time the period totals are the totals" {
+    verify.property(.{ name: "all_time", seed: 2, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let whole = totals_in(c)?
+        period_in(c, .Income, all_time()?)?.total == whole.income && period_in(c, .Expense, all_time()?)?.total == whole.expense
+    }
+}
+
+test "law: two periods side by side add up to the whole" {
+    verify.property(.{ name: "adjacent", seed: 3, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let cut = t.int_span(FIRST_DAY, LAST_DAY - 1)
+        let side = SIDES[t.pick(2)]
+        let before = period_in(c, side, series.Period.custom(series.Day.from_days(FIRST_DAY), series.Day.from_days(cut))?)?
+        let after = period_in(c, side, series.Period.custom(series.Day.from_days(cut + 1), series.Day.from_days(LAST_DAY))?)?
+        let whole = period_in(c, side, all_time()?)?
+        let is_right = before.total.add(after.total)? == whole.total
+        for i in 0..whole.categories.len() {
+            is_right = is_right && before.categories[i].total.add(after.categories[i].total)? == whole.categories[i].total
+        }
+        is_right
+    }
+}
+
+test "law: the weights of top-level categories and the uncategorised add up to 100, and no weight is above it" {
+    verify.property(.{ name: "weights", seed: 4, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let got = period_in(c, SIDES[t.pick(2)], all_time()?)?
+        let sum = decimal.Decimal.ZERO
+        let speck = decimal.Decimal.from_i64_scale(1, 12)?
+        let limit = decimal.Decimal.ONE_HUNDRED.checked_add(speck)?
+        let is_right = true
+        for i in 0..got.categories.len() {
+            let weight = got.categories[i].weight
+            is_right = is_right && !weight.is_negative() && weight.le(limit)
+            let is_root = i == c.statement.categories.len() || c.statement.categories[i].parent.is_none()
+            if is_root { sum = sum.checked_add(weight)? }
+        }
+        let expected = if got.total.is_zero() { decimal.Decimal.ZERO } else { decimal.Decimal.ONE_HUNDRED }
+        is_right && sum.checked_sub(expected)?.abs().le(speck)
+    }
+}
+
+test "law: the order of the transactions does not matter" {
+    verify.property(.{ name: "order", seed: 5, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let shuffled = c.statement.transactions.clone()
+        for i in 1..shuffled.len() { shuffled.swap(shuffled.len() - i, t.pick(shuffled.len() - i + 1)) }
+        has_same_figures(c, with_transactions(c, move shuffled))?
+    }
+}
+
+test "law: transactions that are left out change nothing" {
+    verify.property(.{ name: "left_out", seed: 6, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let counted = [x.clone() for x in c.statement.transactions if x.is_counted()]
+        has_same_figures(c, with_transactions(c, move counted))?
+    }
+}
+
+test "law: hidden accounts change the statistics only" {
+    verify.property(.{ name: "hidden", seed: 7, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let shown = with_transactions(c, [x.clone() for x in c.statement.transactions if x.status.is_visible()])
+        let opened = with_transactions(c, [Transaction { status: .Active, currency: x.currency.clone(), category: x.category.clone(), ..x } for x in c.statement.transactions])
+        totals_in(c)? == totals_in(shown)? && period_in(c, .Expense, all_time()?)? == period_in(shown, .Expense, all_time()?)?
+            && all_figures(c, .Week)? == all_figures(opened, .Week)?
+    }
+}
+
+test "law: splitting an amount in two on the same day changes nothing but the count" {
+    verify.property(.{ name: "split", seed: 8, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let halves: Vec<Transaction> = []
+        for x in c.statement.transactions {
+            let half = x.amount.checked_mul(decimal.Decimal.from_i64_scale(5, 1)?)?
+            for _ in 0..2 { halves.push(Transaction { amount: half, currency: x.currency.clone(), category: x.category.clone(), ..x }) }
+        }
+        let split = with_transactions(c, move halves)
+        let whole = totals_in(c)?
+        let period = all_time()?
+        // Averages may show one more place, so only the medians are compared.
+        let medians = [f.median for f in all_figures(c, .Quarter)?]
+        let split_medians = [f.median for f in all_figures(split, .Quarter)?]
+        totals_in(split)? == Totals { count: whole.count * 2, ..whole } && medians == split_medians
+            && period_in(split, .Expense, period)? == period_in(c, .Expense, period)?
+    }
+}
+
+/// The same average, and medians that may differ in a double's last digits: halfway is found from
+/// the lower total up, and the lower total is the other one once the signs are turned.
+priv fn are_near(a: Figures, b: Figures) -> bool fails { std.Overflow, decimal.InvalidScale } {
+    let speck = decimal.Decimal.from_i64_scale(1, 6)?
+    a.average == b.average && a.median.amount.checked_sub(b.median.amount)?.abs().le(speck)
+}
+
+test "law: turning every amount round swaps the two sides" {
+    verify.property(.{ name: "sides", seed: 9, trials: TRIALS }) { mut t =>
+        let drawn = draw_case(mut t)
+        let c = with_transactions(drawn, [x.clone() for x in drawn.statement.transactions if !x.amount.is_zero()])
+        let turned = with_transactions(c, [Transaction { amount: x.amount.neg(), currency: x.currency.clone(), category: x.category.clone(), ..x } for x in c.statement.transactions])
+        let a = totals_in(c)?
+        let b = totals_in(turned)?
+        let figures = statistics_in(c, .Month)?
+        let mirrored = statistics_in(turned, .Month)?
+        a.income == b.expense && a.expense == b.income && a.count == b.count
+            && are_near(figures.family(.Income), mirrored.family(.Expense))? && are_near(figures.category(.None, .Expense), mirrored.category(.None, .Income))?
+            && period_in(c, .Income, all_time()?)?.categories == period_in(turned, .Expense, all_time()?)?.categories
+    }
+}
+
+test "law: a rate of 1 is the same as no rate" {
+    verify.property(.{ name: "par", seed: 10, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let at_par = Case { statement: c.statement.clone(), quotes: [transfer.Quote { rate: decimal.Decimal.ONE, from: q.from.clone(), to: q.to.clone(), ..q } for q in c.quotes] }
+        has_same_figures(at_par, Case { statement: c.statement.clone(), quotes: [] })?
+    }
+}
+
+test "law: an average times its intervals is the total, and a median lies between the extremes" {
+    verify.property(.{ name: "figures", seed: 11, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let interval = INTERVALS[t.pick(5)]
+        let side = SIDES[t.pick(2)]
+        let figures = statistics_in(c, interval)?.family(side)
+        let starts: Set<i64> = Set.new()
+        for x in c.statement.transactions {
+            if x.is_counted() && Classification.of_amount(x.amount) == side { let _ = starts.insert(interval.start(x.date).days()) }
+        }
+        if starts.is_empty() { return figures.median.is_zero() && figures.average.is_zero() }
+        let low = decimal.Decimal.MAX
+        let high = decimal.Decimal.ZERO
+        let sum = decimal.Decimal.ZERO
+        for start in starts.items_view() {
+            let size = plain_sum(c, { x => Classification.of_amount(x.amount) == side && interval.start(x.date).days() == start })?
+            low = low.min(size)
+            high = high.max(size)
+            sum = sum.checked_add(size)?
+        }
+        // An average has at least 16 digits and a median is a double.
+        let speck = decimal.Decimal.from_i64_scale(1, 6)?
+        let total = figures.average.amount.checked_mul(decimal.Decimal.from_u64(starts.len()))?
+        total.checked_sub(sum)?.abs().le(speck)
+            && figures.median.amount.ge(low.checked_sub(speck)?) && figures.median.amount.le(high.checked_add(speck)?)
+            && figures.average.amount.ge(low.checked_sub(speck)?) && figures.average.amount.le(high.checked_add(speck)?)
+    }
+}
+
+test "law: an interval starts in itself and holds every day up to the next one" {
+    verify.property(.{ name: "intervals", seed: 12, trials: 2000 }) { mut t =>
+        let day = series.Day.from_days(t.int_span(-30_000, 60_000))
+        let interval = INTERVALS[t.pick(5)]
+        let start = interval.start(day)
+        // The next day is in the same interval or starts its own.
+        let next = interval.start(day.plus(1))
+        interval.start(start) == start && (next == start || next == day.plus(1))
+    }
+}
+
+test "law: replacing a category moves its money and loses none" {
+    verify.property(.{ name: "replace", seed: 13, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let n = c.statement.categories.len()
+        if n == 0 { return true }
+        let id = c.statement.categories[t.pick(n)].id.clone()
+        let other: Option<str> = if t.pick(3) == 0 { .None } else { .Some(c.statement.categories[t.pick(n)].id.clone()) }
+        let after = Case { statement: c.statement.clone(), quotes: c.quotes.clone() }
+        after.statement.replace_category(id, other)?
+        let removed: Option<str> = .Some(id.clone())
+        let is_moved = true
+        for i in 0..c.statement.transactions.len() {
+            let was = c.statement.transactions[i]
+            let now = after.statement.transactions[i]
+            is_moved = is_moved && (if was.category != removed { now.category == was.category } else if other == removed { now.category.is_none() } else { now.category == other })
+        }
+        // No rate is negative, so putting two categories together keeps the sizes.
+        is_moved && after.statement.categories.len() == n - 1 && !(after.statement.categories.any { k => k.id == id || k.parent == removed })
+            && totals_in(after)? == totals_in(c)?
+    }
+}
+
+test "law: saving only what validates keeps two levels, one classification and one name each" {
+    verify.property(.{ name: "validate", seed: 14, trials: TRIALS }) { mut t =>
+        let stored: Vec<Category> = []
+        for _ in 0..t.pick(14) {
+            let id = CATEGORY_IDS[t.pick(6)]
+            let parent: Option<str> = if t.pick(3) == 0 { .None } else { .Some(CATEGORY_IDS[t.pick(6)].clone()) }
+            // A category may become its own parent; that is not a tree, so it is not drawn.
+            if parent == Option.Some(id.clone()) || (parent is .Some(p) && !(stored.any { k => k.id == p })) { continue }
+            let drawn = Category {
+                id: id.clone(),
+                name: ["x", "y", "z", "w", " "][t.pick(5)].clone(),
+                color: Category.COLORS[t.pick(10)].clone(),
+                classification: SIDES[t.pick(2)],
+                parent,
+            }
+            let result = try drawn.clone().validate(stored)
+            let .Ok(saved) = result else { continue }
+            // A parent may leave its subcategories' side: kept out here, seen in the fixtures.
+            if stored.any({ k => k.parent == Option.Some(id.clone()) && k.classification != saved.classification }) { continue }
+            // The colour is the parent's, and saving again changes nothing.
+            if saved.clone().validate(stored)? != saved { return false }
+            stored.retain { k => k.id != id }
+            stored.push(saved.clone())
+        }
+        let is_right = true
+        for k in stored {
+            let same_name = stored.filter({ other => other.name == k.name }).len()
+            is_right = is_right && same_name == 1 && k.name != " "
+            if k.parent_in(stored) is .Some(p) {
+                is_right = is_right && p.parent.is_none() && p.classification == k.classification && !k.has_children_in(stored)
+            }
+        }
+        is_right
+    }
+}

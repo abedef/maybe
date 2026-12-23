@@ -1,0 +1,116 @@
+namespace income
+
+// Builders the test files share, and the generator of the laws.
+
+priv const EUR: str = "EUR"
+
+priv fn dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv fn usd(s: str) -> money.Money fails { std.Malformed, std.Overflow } { money.Money.new(dec(s)?, money.DEFAULT_CURRENCY) }
+
+priv fn date(s: str) -> series.Day fails { std.Malformed } { series.Day.parse(s)? }
+
+priv fn spend(on: str, amount: str, category: Option<str>) -> Transaction fails { std.Malformed, std.Overflow } {
+    Transaction { date: date(on)?, amount: dec(amount)?, currency: "USD", category: category.clone() }
+}
+
+priv fn category(id: str, parent: Option<str>) -> Category {
+    Category { id: id.clone(), name: id.clone(), parent: parent.clone() }
+}
+
+/// A family in dollars.
+priv fn family(categories: Vec<Category>, transactions: Vec<Transaction>) -> Statement {
+    Statement { currency: money.DEFAULT_CURRENCY, categories: categories.clone(), transactions: transactions.clone() }
+}
+
+/// Every day a generated transaction can have.
+priv const FIRST_DAY: i64 = 19_700
+priv const LAST_DAY: i64 = 20_100
+
+priv const CATEGORY_IDS: [str; 6] = ["a", "b", "c", "d", "e", "f"]
+priv const KINDS: [transfer.Kind; 8] = [.Standard, .Standard, .Standard, .Standard, .LoanPayment, .FundsMovement, .CcPayment, .OneTime]
+priv const STATUSES: [transfer.AccountStatus; 6] = [.Active, .Active, .Active, .Draft, .Disabled, .PendingDeletion]
+
+/// A generated family with the rates of its days.
+priv struct Case { statement: Statement, quotes: Vec<transfer.Quote> }
+
+/// An amount with up to four places, a third of them received and one in twelve zero.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limits: [i64; 4] = [40, 9_999, 250_000, 99_999_999]
+    let size = if t.pick(12) == 0 { 0 } else { t.int_span(1, limits[t.pick(4)]) }
+    let places = t.pick(5).to_u8()
+    decimal.Decimal.from_i64_scale(if t.pick(3) == 0 { -size } else { size }, places) ?? decimal.Decimal.ONE
+}
+
+priv fn draw_transaction(mut t: std.Tape, categories: [Category]) -> Transaction {
+    let category: Option<str> = if categories.is_empty() || t.pick(5) == 0 { .None } else { .Some(categories[t.pick(categories.len())].id.clone()) }
+    Transaction {
+        date: series.Day.from_days(t.int_span(FIRST_DAY, LAST_DAY)),
+        amount: draw_amount(mut t),
+        currency: if t.pick(3) == 0 { EUR.clone() } else { "USD" },
+        category,
+        kind: KINDS[t.pick(KINDS.len())],
+        status: STATUSES[t.pick(STATUSES.len())],
+        excluded: t.pick(8) == 0,
+    }
+}
+
+/// Up to six categories in a tree of two levels.
+priv fn draw_categories(mut t: std.Tape) -> Vec<Category> {
+    let categories: Vec<Category> = []
+    let roots: Vec<u64> = []
+    for i in 0..t.pick(CATEGORY_IDS.len() + 1) {
+        if !roots.is_empty() && t.pick(2) == 0 {
+            let parent = roots[t.pick(roots.len())]
+            categories.push(category(CATEGORY_IDS[i], .Some(CATEGORY_IDS[parent].clone())))
+        } else {
+            categories.push(category(CATEGORY_IDS[i], .None))
+            roots.push(i)
+        }
+    }
+    categories
+}
+
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let categories = draw_categories(mut t)
+    let transactions = t.vec<Transaction>(16) { mut t => draw_transaction(mut t, categories) }
+    let quotes: Vec<transfer.Quote> = []
+    for x in transactions {
+        if x.currency != EUR || t.pick(4) == 0 { continue }
+        let rate = decimal.Decimal.from_i64_scale(t.int_span(0, 30_000), 4) ?? decimal.Decimal.ONE
+        quotes.push(transfer.Quote { from: EUR.clone(), to: "USD", date: x.date.days(), rate })
+    }
+    Case { statement: Statement { currency: money.DEFAULT_CURRENCY, categories, transactions }, quotes }
+}
+
+/// The same family with other transactions.
+priv fn with_transactions(c: Case, move transactions: Vec<Transaction>) -> Case {
+    Case { statement: Statement { currency: c.statement.currency, categories: c.statement.categories.clone(), transactions }, quotes: c.quotes.clone() }
+}
+
+priv fn all_time() -> series.Period fails { series.InvalidPeriod } {
+    series.Period.custom(series.Day.from_days(FIRST_DAY), series.Day.from_days(LAST_DAY))?
+}
+
+priv fn totals_in(c: Case) -> Totals fails { std.Overflow } {
+    provide { transfer.ExchangeRates.Memory(c.quotes) } { c.statement.totals()? }
+}
+
+priv fn period_in(c: Case, side: Classification, period: series.Period) -> PeriodTotal fails { std.Overflow } {
+    provide { transfer.ExchangeRates.Memory(c.quotes) } { c.statement.period_total(side, period)? }
+}
+
+priv fn statistics_in(c: Case, interval: Interval) -> Statistics fails { std.Overflow } {
+    provide { transfer.ExchangeRates.Memory(c.quotes) } { c.statement.statistics(interval)? }
+}
+
+/// Every figure of the statistics, in the order of the case's categories.
+priv fn all_figures(c: Case, interval: Interval) -> Vec<Figures> fails { std.Overflow } {
+    let s = statistics_in(c, interval)?
+    let figures = [s.family(.Income), s.family(.Expense), s.category(.None, .Income), s.category(.None, .Expense)]
+    for k in c.statement.categories {
+        figures.push(s.category(.Some(k.id.clone()), .Income))
+        figures.push(s.category(.Some(k.id.clone()), .Expense))
+    }
+    figures
+}

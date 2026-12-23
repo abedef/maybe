@@ -1,0 +1,112 @@
+namespace income
+
+/// The stretches of time that medians and averages are taken over.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Interval { Day, Week, Month, Quarter, Year }
+
+/// An interval name this package doesn't know.
+@derive(Eq, Show)
+pub struct UnknownInterval { pub name: str }
+
+/// Reads `"day"`, `"week"`, `"month"`, `"quarter"` or `"year"`.
+pub fn Interval.from_name(name: str) -> Interval fails { UnknownInterval } {
+    match name {
+        "day" => .Day,
+        "week" => .Week,
+        "month" => .Month,
+        "quarter" => .Quarter,
+        "year" => .Year,
+        _ => fail UnknownInterval { name: name.clone() },
+    }
+}
+
+/// The first day of the interval `day` is in (`date_trunc`). Weeks start on Monday.
+pub fn Interval.start(i: Interval, day: series.Day) -> series.Day
+    ensures { r => r <= day }
+{
+    match i {
+        .Day => day,
+        .Week => day.week_start(),
+        .Month => day.month_start(),
+        .Quarter => {
+            let first = day.month_start()
+            let months_in = (first.date().month.to_i64() - 1) % 3
+            series.Day.from_date(std.time.add_months(first.date(), -months_in))
+        },
+        .Year => day.year_start(),
+    }
+}
+
+/// The usual size of a total per interval. Intervals without transactions are not counted, so
+/// they do not pull it down.
+@derive(Copy, Eq, Show)
+pub struct Figures {
+    pub median: money.Money,
+    pub average: money.Money,
+}
+
+/// Medians and averages of a family's income and expenses, and of each category's.
+pub struct Statistics {
+    priv currency: money.Code,
+    priv family: Map<Classification, Figures>,
+    priv categories: Map<Line, Figures>,
+}
+
+/// The figures of the whole family. Zero when it has nothing on that side.
+pub fn Statistics.family(s: Statistics, classification: Classification) -> Figures {
+    s.family.lookup(classification) ?? s.nothing()
+}
+
+/// The figures of one category, or of the uncategorised transactions for `.None`. Transactions of
+/// its subcategories are not in them. Zero when it has nothing on that side.
+pub fn Statistics.category(s: Statistics, category: Option<str>, classification: Classification) -> Figures {
+    s.categories.lookup(Line { category: category.clone(), classification }) ?? s.nothing()
+}
+
+priv fn Statistics.nothing(s: Statistics) -> Figures {
+    let zero = money.Money.new(decimal.Decimal.ZERO, s.currency)
+    Figures { median: zero, average: zero }
+}
+
+/// One line of the statement in the interval that starts on `start`.
+@derive(Eq, Hash)
+priv struct Bucket { line: Line, start: series.Day }
+
+@derive(Copy, Eq, Hash)
+priv struct FamilyBucket { classification: Classification, start: series.Day }
+
+/// The statistics per interval, over all of the family's transactions. Unlike the totals they
+/// have those of disabled accounts and accounts about to be deleted in them, as in the Ruby app.
+pub fn Statement.statistics(s: Statement, interval: Interval) -> Statistics
+    needs { transfer.ExchangeRates }
+    fails { std.Overflow }
+{
+    let buckets = sums_by<Bucket>(s.transactions, s.currency) { t => .Some(Bucket { line: line_of(t), start: interval.start(t.date) }) }?
+    let of_line: Map<Line, Vec<Sum>> = Map.new()
+    let whole: Map<FamilyBucket, Sum> = Map.new()
+    let keys = buckets.keys_view()
+    let sums = buckets.values_view()
+    for i in 0..keys.len() {
+        let classification = keys[i].line.classification
+        of_line.push_entry(keys[i].line.clone(), sums[i])
+        let bucket = FamilyBucket { classification, start: keys[i].start }
+        let sum = whole.lookup(bucket) ?? Sum {}
+        include(mut sum, sums[i])?
+        whole.insert(bucket, sum)
+    }
+    let of_family: Map<Classification, Vec<Sum>> = Map.new()
+    let family_keys = whole.keys_view()
+    let family_sums = whole.values_view()
+    for i in 0..family_keys.len() { of_family.push_entry(family_keys[i].classification, family_sums[i]) }
+    Statistics { currency: s.currency, family: figures_of(move of_family, s.currency)?, categories: figures_of(move of_line, s.currency)? }
+}
+
+priv fn figures_of<K: Eq + Hash>(move sums: Map<K, Vec<Sum>>, currency: money.Code) -> Map<K, Figures> fails { std.Overflow } {
+    let figures: Map<K, Figures> = Map.new()
+    for (key, list) in move sums.into_entries() {
+        let middle = median(list)?
+        let mean = average(list)?
+        figures.insert(move key, Figures { median: money.Money.new(middle, currency), average: money.Money.new(mean, currency) })
+    }
+    figures
+}

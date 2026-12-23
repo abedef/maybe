@@ -1,0 +1,118 @@
+namespace income
+
+// The arithmetic of the database: the places its `avg` keeps, and its median, which it computes
+// in floating point.
+
+/// A running `SUM(amount * rate)`.
+@derive(Copy, Show)
+priv struct Sum {
+    total: decimal.Decimal = decimal.Decimal.ZERO,
+    /// The places PostgreSQL counts in the total: the most that any of the products has, zeros
+    /// at the end included.
+    places: u8 = 0,
+    count: u64 = 0,
+}
+
+/// The places of the amount column.
+priv const AMOUNT_PLACES: u8 = 4
+
+/// The sum of one amount alone.
+priv fn converted(amount: decimal.Decimal, rate: decimal.Decimal) -> Sum fails { std.Overflow } {
+    Sum { total: amount.checked_mul(rate)?, places: std.num.max(amount.scale(), AMOUNT_PLACES) + rate.scale(), count: 1 }
+}
+
+priv fn include(mut s: Sum, other: Sum) fails { std.Overflow } {
+    s.total = s.total.checked_add(other.total)?
+    s.places = std.num.max(s.places, other.places)
+    s.count += other.count
+}
+
+/// `ABS(AVG(..))` of at least one total. PostgreSQL gives an average at least 16 significant
+/// digits and never fewer places than the totals have; here, as many of those as a `Decimal` can
+/// hold.
+priv fn average(sums: [Sum]) -> decimal.Decimal fails { std.Overflow }
+    requires sums.len() > 0
+{
+    let sum = Sum {}
+    for s in sums { include(mut sum, s)? }
+    let divisor = decimal.Decimal.from_u64(sums.len())
+    let top = leading_group(sum.total)?
+    let bottom = leading_group(divisor)?
+    // The group the first digit of the quotient is expected in.
+    let group = top.place - bottom.place - (if top.value <= bottom.value { 1 } else { 0 })
+    let most = decimal.Decimal.MAX_SCALE.to_i64()
+    // This many always fit: 16 digits, or no more places than the total itself holds.
+    let least = std.num.clamp(16 - 4 * group, sum.total.scale().to_i64(), most)
+    let places = std.num.clamp(sum.places.to_i64(), least, most)
+    while places > least {
+        if (try quotient(sum.total, divisor, places)).ok() is .Some(mean) { return mean.abs() }
+        places -= 1
+    }
+    quotient(sum.total, divisor, least)?.abs()
+}
+
+/// `a / b` to `places` places, halves away from zero. `b` is not zero and `places` is a scale a
+/// `Decimal` can have, so too many digits is all that can go wrong.
+priv fn quotient(a: decimal.Decimal, b: decimal.Decimal, places: i64) -> decimal.Decimal fails { std.Overflow } {
+    a.div_rounded(b, places.to_u8(), .HalfAwayFromZero) catch {
+        std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// PostgreSQL keeps a `numeric` in groups of four decimal digits. This is the first group that is
+/// not zero: its value, and its place counted from 0 for the one before the decimal point.
+@derive(Copy)
+priv struct Group { place: i64 = 0, value: u64 = 0 }
+
+priv fn leading_group(x: decimal.Decimal) -> Group fails { std.Overflow } {
+    let base = decimal.Decimal.from_u64(10_000)
+    let rest = x.abs()
+    let place: i64 = 0
+    if rest.is_zero() { return Group {} }
+    while rest.ge(base) {
+        rest = quotient(rest.trunc(), base, 4)?.trunc()
+        place += 1
+    }
+    while rest.lt(decimal.Decimal.ONE) {
+        rest = rest.checked_mul(base)?
+        place -= 1
+    }
+    Group { place, value: rest.to_u64_trunc()? }
+}
+
+/// `ABS(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ..))` of at least one total: the one in the
+/// middle, or halfway between the two there.
+///
+/// PostgreSQL does this in doubles, so the median of 1.0001 and 2.5 is 1.7500499999999999. The
+/// same two steps are taken here, and the double that comes out becomes the decimal the Ruby app
+/// makes of it for display. It is the only amount in this package that has been a float.
+priv fn median(sums: [Sum]) -> decimal.Decimal fails { std.Overflow }
+    requires sums.len() > 0
+{
+    let totals = [s.total for s in sums]
+    totals.sort()
+    let low = totals[(totals.len() - 1) / 2].to_f64()
+    let high = totals[totals.len() / 2].to_f64()
+    shortest(std.f64.abs(low + 0.5 * (high - low)))?
+}
+
+/// The shortest decimal that reads back as the double `x` (`BigDecimal(x.to_s)`).
+priv fn shortest(x: f64) -> decimal.Decimal fails { std.Overflow } {
+    decimal.Decimal.from_f64(x) catch {
+        // Only NaN and infinities, and no sum of decimals is one.
+        std.Malformed { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// `part` as a percentage of `whole`. Ruby turns the part into a double first, which matters from
+/// the seventeenth digit on, and then divides exactly. For display.
+priv fn weight(part: decimal.Decimal, whole: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    if part.is_zero() { return decimal.Decimal.ZERO }
+    shortest(part.to_f64())?.checked_mul(decimal.Decimal.ONE_HUNDRED)?.div_with(whole, .HalfAwayFromZero) catch {
+        // The whole is a sum of sizes that has the part in it.
+        std.DivByZero { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
