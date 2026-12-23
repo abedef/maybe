@@ -129,6 +129,40 @@ test "an amount too large for a decimal fails, it does not trap" {
     assert overflowed
 }
 
+test "an average keeps as many places as fit when a decimal cannot hold all of PostgreSQL's" {
+    // PostgreSQL gives 24 places here (4 of the price, 20 of the rate), which is 30 digits.
+    let rate = money.Rate.new(dec("0.98765432109876543211")?)?
+    let r = row("A", 3, "1", "1 USD")?
+    let trades = [trade("A", 1, "1", "900000.5 EUR")?, trade("A", 2, "1", "900001 EUR")?, trade("A", 3, "1", "900001 EUR")?]
+    provide { money.Rates.Fixed(rate) } {
+        let cost = r.avg_cost(trades, money.DEFAULT_CURRENCY)?
+        // The three costs add up to 2700002.5 times the rate.
+        let exact = dec("2700002.5")?.checked_mul(rate.value())?.checked_div(dec("3")?)?
+        assert cost.amount.scale() == 22
+        assert cost.amount.checked_sub(exact)?.abs().le(dec("0.000000000000000000001")?)
+    }
+}
+
+test "ten thousand buys: a count that fills a whole group of PostgreSQL's digits" {
+    // select avg(p * r) from (select (case when i = 1 then 1.0002 else 1.0001 end)::numeric(19,4) p,
+    //   1.0000000001::numeric r from generate_series(1, 10000) i) t
+    let trades = [trade("A", 1, "1", if i == 0 { "1.0002 EUR" } else { "1.0001 EUR" })? for i in 0..10_000]
+    provide { money.Rates.Fixed(money.Rate.new(dec("1.0000000001")?)?) } {
+        assert row("A", 1, "1", "1 USD")?.avg_cost(trades, money.DEFAULT_CURRENCY)?.amount == dec("1.00010001010001000100")?
+    }
+}
+
+test "a percentage too large for a decimal fails, it does not trap" {
+    let trend = Trend { current: cash("79228162514264337593543950335 USD")?, previous: cash("0.0001 USD")? }
+    let overflowed = try {
+        let _ = trend.percent()?
+        false
+    } catch {
+        std.Overflow { .. } => true,
+    }
+    assert overflowed
+}
+
 test "numbers with more than four places are rounded half away from zero" {
     // Ruby's columns never hold more than four, so no fixture case can.
     let rows = forward_at(usd(), [trade("A", 0, "2.00005", "0.00025 USD")?], [], [], 0)?
@@ -149,7 +183,7 @@ test "a snapshot lists traded securities as given, then the others by id" {
 }
 
 test "gapfill sorts, fills to today, keeps the first of two rows on a day and drops later ones" {
-    let rows = [row("B", 3, "1", "1 USD")?, row("A", 4, "2", "2 USD")?, row("A", 2, "3", "3 USD")?, row("A", 4, "9", "9 USD")?, row("A", 6, "8", "8 USD")?, row("C", 6, "7", "7 USD")?]
+    let rows = [row("B", 3, "1", "1 USD")?, row("A", 4, "2", "2 USD")?, row("A", 2, "3", "3 USD")?, row("A", 4, "9", "9 USD")?, row("A", 6, "8", "8 USD")?, row("C", 6, "7", "7 USD")?, row("D", 9, "7", "7 USD")?]
     std.test.assert_eq_str("filled", sketch(gapfill(rows, 5)), "B@3=1x1 B@4=1x1 B@5=1x1 A@2=3x3 A@3=3x3 A@4=2x2 A@5=2x2")
     assert gapfill([], 5).is_empty()
 }

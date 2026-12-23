@@ -21,26 +21,37 @@ pub fn Row.weight(r: Row, balance: decimal.Decimal) -> decimal.Decimal fails { s
 pub fn Row.avg_cost(r: Row, trades: [Trade], account_currency: money.Code) -> money.Money needs { money.Rates } fails { std.Overflow } {
     let total = decimal.Decimal.ZERO
     let buys: u64 = 0
+    // The places PostgreSQL counts in the total: those of a price column plus those of the rate.
+    let places: u8 = 0
     for t in trades {
         if t.security != r.security || t.date > r.date || !t.qty.is_positive() { continue }
         let rate = money.Rates.find(t.price.currency, account_currency, std.time.civil_from_days(t.date)) ?? money.Rate.ONE
         total = total.checked_add(t.price.amount.checked_mul(rate.value())?)?
+        places = std.num.max(places, balance.SCALE + rate.value().scale())
         buys += 1
     }
     if buys == 0 { return money.Money.new(r.price, r.currency) }
-    money.Money.new(mean(total, buys)?, r.currency)
+    money.Money.new(mean(total, places, buys)?, r.currency)
 }
 
 /// `total / count`, to as many places as PostgreSQL's `avg` gives a `numeric`: at least 16
-/// significant digits, and never fewer places than `total` has.
-priv fn mean(total: decimal.Decimal, count: u64) -> decimal.Decimal fails { std.Overflow } {
+/// significant digits, and never fewer places than `total` has there (`places`), as far as a
+/// `Decimal` can hold them.
+priv fn mean(total: decimal.Decimal, places: u8, count: u64) -> decimal.Decimal fails { std.Overflow } {
     let divisor = decimal.Decimal.from_u64(count)
     let (total_group, total_lead) = leading_group(total)?
     let (count_group, count_lead) = leading_group(divisor)?
     // The group the quotient's first digit is expected in.
     let group = total_group - count_group - (if total_lead <= count_lead { 1 } else { 0 })
-    let places = std.num.clamp(16 - 4 * group, total.scale().to_i64(), decimal.Decimal.MAX_SCALE.to_i64())
-    try { total.div_rounded(divisor, places.to_u8(), .HalfAwayFromZero)? } catch {
+    let most = decimal.Decimal.MAX_SCALE.to_i64()
+    // This many always fit: 16 digits, or no more places than `total` holds itself.
+    let least = std.num.clamp(16 - 4 * group, total.scale().to_i64(), most)
+    let wanted = std.num.clamp(places.to_i64(), least, most)
+    while wanted > least {
+        if (try total.div_rounded(divisor, wanted.to_u8(), .HalfAwayFromZero)).ok() is .Some(mean) { return mean }
+        wanted -= 1
+    }
+    try { total.div_rounded(divisor, least.to_u8(), .HalfAwayFromZero)? } catch {
         std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
         _ => ?,
     }
@@ -96,15 +107,20 @@ pub fn Trend.direction(t: Trend) -> Direction {
     }
 }
 
-/// The change as a percentage of the previous value, to one decimal place, half away from zero.
-/// `.None` when something came from nothing: the change is infinite.
+/// The change as a percentage of the previous value, to one decimal place. `.None` when
+/// something came from nothing: the change is infinite.
+///
+/// The Ruby app divides floats, so a change halfway between two tenths goes the way the floats
+/// fall: 200 to 213.7 is 6.8, not 6.9. The same steps are taken here. It is a figure to show;
+/// no amount is calculated from it.
 pub fn Trend.percent(t: Trend) -> Option<decimal.Decimal> fails { std.Overflow } {
     if t.previous.is_zero() {
         return if t.current.is_zero() { .Some(decimal.Decimal.ZERO) } else { .None }
     }
-    let change = t.value()?.amount.checked_mul(decimal.Decimal.ONE_HUNDRED)?
-    try { .Some(change.div_rounded(t.previous.amount, 1, .HalfAwayFromZero)?) } catch {
-        std.DivByZero { .. } | decimal.InvalidScale { .. } => fail std.Overflow {},
+    let percent = t.value()?.amount.to_f64() / t.previous.amount.to_f64() * 100.0
+    try { .Some(decimal.Decimal.from_f64(std.f64.round(percent * 10.0) / 10.0)?) } catch {
+        // A quotient of two decimals is a finite number, so this arm never runs.
+        std.Malformed { .. } => fail std.Overflow {},
         _ => ?,
     }
 }

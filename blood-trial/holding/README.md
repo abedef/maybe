@@ -6,7 +6,7 @@ security, one row per day with the quantity, price and value, forward from the t
 backwards from what the account holds now.
 
 Specification: `../spec/holding.md`. Cases: `../fixtures/holding.json` (25, from the Ruby tests)
-and `../fixtures/holding_oracle.json` (264, from running the Ruby code).
+and `../fixtures/holding_oracle.json` (390, from running the Ruby code).
 
 Dates are day numbers counted from 1970-01-01, as in `balance`. Amounts are `decimal.Decimal`.
 
@@ -64,7 +64,7 @@ validated positive rates and `str` codes. A program that runs both calculators m
 ```sh
 bin/dx test                     # the whole gate, from the repository root
 cd blood-trial
-blood test holding              # 28 tests
+blood test holding              # 31 tests
 blood test holding/laws_tests.blood --seeds 0:300
 blood bench -k holding
 ```
@@ -73,9 +73,10 @@ Regenerating the fixtures: see the end of `../spec/holding.md`.
 
 ## Tests
 
-- `fixture_tests.blood` runs all 289 cases; the skip list is empty. Oracle rows are compared in
-  order and in every field. The number of cases of each kind, of rows (46 and 2,312) and of other
-  values (30 and 1,505) is asserted, so nothing can drop out unseen. `forward_at` and `reverse_at`
+- `fixture_tests.blood` runs 412 of the 415 cases; the other three are on the skip list with their
+  reasons (difference 2 below). Oracle rows are compared in order and in every field. The number of
+  cases of each kind, of rows (46 and 3,031) and of other values (30 and 1,788) is asserted, so
+  nothing can drop out unseen, and a field nobody compares fails the test. `forward_at` and `reverse_at`
   must give the same rows as the calls that use services.
 - `holding_tests.blood`: how often and for what range the services are asked, failures and their
   payloads, ties, `gapfill` and `snapshot` alone, rounding of inputs with more than 4 places, and
@@ -86,16 +87,17 @@ Regenerating the fixtures: see the end of `../spec/holding.md`.
   quantity is today's less the trades since; trade order across days, splitting a trade, and (with
   full market prices) the price paid do not matter; `gapfill` is idempotent; a rate of 1 is no
   rate; weights add up to 100; an average lies between its extremes.
-- Mutation check: 44 one-line changes to the library. The first version of the suite let 5
-  through; 4 got new cases or tests, and the last (`ge` to `gt` in `leading_group`) gives the same
-  result for every input. The other 43 fail at least one test.
+- Mutation check, repeated by a second reader: 110 small changes to the library. All fail at
+  least one test but one, in an arm that never runs (`reverse`'s `UnknownSecurity`).
 
 ## Differences from Ruby
 
 1. **Nothing is saved.** What the materializer writes and deletes is in the specification.
 2. **Unknown currencies fail earlier.** `money.Code` can only be made from a known code, so the
    caller gets `UnknownCurrency` when building a trade. Ruby raises when it first uses the price,
-   and never if the price is outside the days covered.
+   and never if the price is outside the days covered or only `avg_cost` reads it. A `money.Code` is
+   also always in capitals: for a trade saved in `eur`, which a CSV import allows, Ruby's `avg_cost`
+   finds no rate and counts it at 1, and this one uses the EUR rate.
 3. **Prices are converted when the book is loaded**, not at each lookup. The results are the same.
    A rate is looked up once per currency (Ruby looks it up for every price, see below), and a price
    too large to convert fails even if no day uses it.
@@ -105,10 +107,11 @@ Regenerating the fixtures: see the end of `../spec/holding.md`.
 6. **Inputs with more than 4 places** are rounded in the output. Ruby's columns cannot hold them.
 7. **Number range.** `Decimal` has about 28 significant digits. Within the `decimal(19,4)` columns
    prices and amounts are exact. `weight` is a 28-digit quotient where Ruby's has 32 (compared to
-   16 places in the fixtures). In `avg_cost` and `trend`, a product of more than 28 digits, such as
+   26 digits in the fixtures). In `avg_cost` and `trend`, a product of more than 28 digits, such as
    a rate with 25 decimals, is rounded silently by `checked_mul`.
-8. **`Trend.percent`** is computed in decimals; Ruby uses floats. They agree on every case.
-   `Trend` has no colours or icons.
+   An average that PostgreSQL gives more digits than fit keeps as many places as do fit.
+8. **`Trend`** has no colours or icons. `percent` takes Ruby's steps in `f64`, the only float here:
+   ties between two tenths must fall as they do in Ruby.
 9. **Not ported:** `Holding#name`, `#ticker`, `#trades`, `#destroy_holding_and_entries!`,
    `Trade.build_name`, `Trade#unrealized_gain_loss` and the price fetching in `Security::Provided`.
 
@@ -167,6 +170,6 @@ compare calculators with each other and with direct sums, which tapes do well), 
 | `blood lint holding` | 0 findings. It first reported a 72-byte `Copy` struct and a clone in a loop; both fixed |
 | `blood lint --dead` | 5, all in `bench.blood` |
 | `blood map --smells holding` | Highest complexity 14, `reverse_from`. Public functions have no production caller yet |
-| `blood test --guard`, `--asan` on the 16 native tests | pass |
+| `blood test --guard`, `--asan` on the 19 native tests | pass |
 | `blood test --slowest 5` | The two fixture tests, about 90 ms each |
 | `blood bench` | Ten securities, a price a day, a trade a week: one year 0.33 ms, ten years 3.4 ms forward and 3.5 ms in reverse |

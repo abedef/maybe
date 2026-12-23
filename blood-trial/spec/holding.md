@@ -89,11 +89,18 @@ priced day and then portfolio order; each security by ascending date.
   of places is PostgreSQL's (see below).
 - `trend`: current = amount, previous = qty * avg_cost. `value` = current - previous; `direction`
   up, down or flat; `percent` = change / previous * 100 to 1 place, 0 when both are 0, infinite
-  when only previous is 0.
+  when only previous is 0. Ruby takes the steps in 64-bit floats (`(change / previous * 100).round(1)`,
+  ties away from zero), so a value halfway between two tenths goes the way the floats fall: 200 to
+  213.7 is 6.8, not 6.9. About one such tie in ten differs from exact arithmetic.
 
 PostgreSQL's scale for `sum / count`: write both in base 10000 and take the place `w` and value
 `f` of the first non-zero digit; `q = w(sum) - w(count)`, less 1 if `f(sum) <= f(count)`;
-places = max(16 - 4q, places of sum); round half away from zero.
+places = max(16 - 4q, places of sum); round half away from zero. The places of the sum are 4 (the
+price column's, however short the price is) plus the most places any of the rates used has.
+
+`avg_cost` matches a trade's currency to the stored rates by exact text, so a trade saved in `eur`
+(a CSV import keeps the column as written) finds no rate and counts at 1. `PortfolioCache` goes
+through `Money`, which ignores case and refuses unknown codes.
 
 ## Database, clock and network touchpoints
 
@@ -130,7 +137,8 @@ the new ones).
 
 - Two market prices of a security on one day in two currencies: no `ORDER BY`, the first row
   returned wins. The same for two holdings on one day in two currencies, both as a price and as
-  the snapshot quantity. (Two oracle cases record what was observed.)
+  the snapshot quantity. (Two oracle cases record what Postgres does with the rows inserted in the
+  order given into empty tables.)
 - Two trades with one date and one `created_at`.
 - The order of the snapshot's traded securities (`pluck` without an order), and so the order of
   reverse output. Oracle cases carry the portfolio that was used as an ordered list.
@@ -160,3 +168,7 @@ Regenerate and check (the database is left as it was):
 bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/holding.rb          # writes holding_oracle.json
 bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/holding.rb verify   # holding.json against Rails
 ```
+
+Each case runs in a transaction that first empties the tables involved and is then rolled back.
+Without that, rows left dead by earlier cases move later ones about on disk, and the answers of the
+queries with no complete `ORDER BY` change from run to run.

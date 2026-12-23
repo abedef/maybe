@@ -10,14 +10,18 @@ priv struct Skip {
     reason: str,
 }
 
-/// Every case is supported. A case may only be left out by listing it here.
+/// A case may only be left out by listing it here.
 priv fn skipped_cases() -> Vec<Skip> {
-    []
+    [
+        Skip { id: "met-edge-lowercase-currency", reason: "`money.Code` is in capitals, so `eur` finds the EUR rate; Ruby finds none and uses 1" },
+        Skip { id: "met-edge-unknown-trade-currency", reason: "`money.Code` refuses an unknown currency; Ruby's average never looks at it" },
+        Skip { id: "fwd-edge-unknown-currency-unused", reason: "`money.Code` refuses an unknown currency; Ruby raises only when a day uses the price" },
+    ]
 }
 
 /// What a file's cases compared. The totals are pinned by the tests below, so a case that is
 /// dropped, or an expectation that is misspelt and so never looked at, fails the suite.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 priv struct Tally {
     forward: u64 = 0,
     reverse: u64 = 0,
@@ -27,6 +31,8 @@ priv struct Tally {
     skipped: u64 = 0,
     /// Expected rows found among the calculated ones.
     rows: u64 = 0,
+    /// Reverse cases also run from data alone, which starts from the snapshot.
+    from_data: u64 = 0,
     /// Every other expected value compared: positions, prices, metrics and errors.
     values: u64 = 0,
 }
@@ -134,11 +140,12 @@ priv fn read_positions(v: std.json.Value, key: str) -> Vec<Position> fails { Bad
     positions
 }
 
-/// Compares one field of a row when the expectation lists it.
-priv fn expect_field(label: str, want: std.json.Value, key: str, got: decimal.Decimal) needs { std.test.Asserts } fails { BadFixture } {
-    if want.get_view(key).is_none() { return }
+/// Compares one field of a row when the expectation lists it; the answer is how many it compared.
+priv fn expect_field(label: str, want: std.json.Value, key: str, got: decimal.Decimal) -> u64 needs { std.test.Asserts } fails { BadFixture } {
+    if want.get_view(key).is_none() { return 0 }
     let value = number(want, key)?
     std.test.assert_eq("$label $key: got ${got.to_str()}, want ${value.to_str()}", got, value)
+    1
 }
 
 /// Checks `rows` against the expected ones: in order and field by field for a generated case, and
@@ -165,9 +172,13 @@ priv fn check_rows(id: str, rows: [Row], expected: std.json.Value, today: i64, i
         }
         std.test.assert_msg(found.is_some(), "$label is not where it is expected")
         let .Some(at) = found else { continue }
-        expect_field(label, want, "qty", rows[at].qty)?
-        expect_field(label, want, "price", rows[at].price)?
-        expect_field(label, want, "amount", rows[at].amount)?
+        let compared = expect_field(label, want, "qty", rows[at].qty)?
+            + expect_field(label, want, "price", rows[at].price)?
+            + expect_field(label, want, "amount", rows[at].amount)?
+        if !in_order {
+            // Besides the security and the date: no field may be there and not be looked at.
+            std.test.assert_msg(compared > 0 && want.len() == compared + 2, "$label has a field that is not compared")
+        }
         if in_order {
             std.test.assert_eq("$label has every field", want.len(), 6u64)
             std.test.assert_msg(rows[at].currency == code(want, "currency")?, "$label currency")
@@ -209,6 +220,7 @@ priv fn check_reverse(id: str, c: std.json.Value, input: Input, expected: std.js
     if expected.get_view("snapshot").is_some() { check_snapshot(id, taken, expected, mut tally)? }
     if taken == portfolio {
         std.test.assert_msg(reverse_at(input.account, input.trades, input.held, input.quotes, input.rates.clone(), today)? == rows, "$id reverse_at gives the same rows")
+        tally.from_data += 1
     }
 }
 
@@ -265,11 +277,13 @@ priv fn check_metrics(id: str, c: std.json.Value, input: Input, expected: std.js
     let .Some(at) = input.held.find_index({ h => h.security == security && h.date == date }) else { fail BadFixture { why: "no such holding" } }
     let row = input.held[at]
     if expected.get_view("weight").is_some() {
-        // Ruby divides to 32 digits and `Decimal` to 28, so an endless weight is compared to 16
-        // places.
-        let got = row.weight(number(member(c, "account")?, "balance")?)?.round_dp_with(16, .HalfAwayFromZero)?
-        let want = number(expected, "weight")?.round_dp_with(16, .HalfAwayFromZero)?
-        std.test.assert_eq("$id weight: got ${got.to_str()}, want ${want.to_str()}", got, want)
+        // Ruby divides to 32 digits and `Decimal` to 28 digits and 28 places, so an endless weight
+        // may differ from the 26th on.
+        let got = row.weight(number(member(c, "account")?, "balance")?)?
+        let want = number(expected, "weight")?
+        let speck = decimal.Decimal.from_i64_scale(1, 26) ?? decimal.Decimal.ZERO
+        let allowed = speck.checked_add(want.abs().checked_mul(speck)?)?
+        std.test.assert_msg(got.checked_sub(want)?.abs().le(allowed), "$id weight: got ${got.to_str()}, want ${want.to_str()}")
         tally.values += 1
     }
     let cost = provide { money.Rates.Memory(input.rates.clone()) } {
@@ -363,13 +377,13 @@ priv fn run_cases(root: std.json.Value, today: i64, in_order: bool) -> Tally nee
 test "fixture: the 25 cases from the Ruby tests pass, none skipped" {
     provide { std.sys.SystemFs } {
         let tally = run_fixture("holding.json", "test", 0)?
-        assert tally == Tally { forward: 7, reverse: 5, snapshot: 2, prices: 3, metrics: 8, rows: 46, values: 30 }
+        assert tally == Tally { forward: 7, reverse: 5, snapshot: 2, prices: 3, metrics: 8, rows: 46, from_data: 4, values: 30 }
     }
 }
 
-test "fixture: the 264 cases from running the Ruby code pass, none skipped" {
+test "fixture: the 390 cases from running the Ruby code pass, but for the three on the skip list" {
     provide { std.sys.SystemFs } {
         let tally = run_fixture("holding_oracle.json", "oracle", 20619)?
-        assert tally == Tally { forward: 94, reverse: 81, snapshot: 5, prices: 25, metrics: 59, rows: 2312, values: 1505 }
+        assert tally == Tally { forward: 139, reverse: 115, snapshot: 7, prices: 28, metrics: 98, skipped: 3, rows: 3031, from_data: 109, values: 1788 }
     }
 }
