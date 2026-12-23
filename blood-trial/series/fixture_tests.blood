@@ -1,0 +1,535 @@
+namespace series
+
+// Runs every case of ../fixtures/series.json. `answer` performs one case and writes what the
+// library said as a JSON object with the fixture's member names; `check_case` compares that object
+// with the expectation member by member. Nothing outside this file knows about fixtures.
+
+priv const FIXTURE_NAME: str = "series.json"
+
+priv const CURRENCY_TABLE: str = "currencies_full.json"
+
+priv struct Skip { id: str, reason: str }
+
+// Inputs that Ruby accepts and that this package's types cannot hold or answers differently.
+// What the package says for those it answers differently is pinned in the hand-written tests.
+priv fn skip_list() -> Vec<Skip> {
+    [
+        Skip { id: "series-period-new-021", reason: "a named period with no dates: Ruby builds an object whose `days` then raises NoMethodError" },
+        Skip { id: "series-period-new-022", reason: "a named period with dates of the caller's choosing: no Rails code does this, and `Period.ending` takes only the last day" },
+        Skip { id: "series-period-new-023", reason: "a custom period carrying an unknown key: `Period.key` holds a `Key`, not text" },
+        Skip { id: "series-period-new-038", reason: "a range from before October 15, 1582: Ruby's Date changes to the Julian calendar there, `Day` is Gregorian throughout" },
+        Skip { id: "series-trend-298", reason: "28 whole digits: the amount cannot also have the two decimals of its display text, so `to_json` fails std.Overflow" },
+        Skip { id: "series-trend-310", reason: "29 whole digits: as series-trend-298" },
+        Skip { id: "series-trend-085", reason: "a trend with no current value: `Trend.current` is not optional" },
+        Skip { id: "series-series-from-raw-029", reason: "an observation with no date: `Observation.date` is a required field" },
+        Skip { id: "series-series-from-raw-030", reason: "an observation with no value: `Observation.value` is a required field" },
+        Skip { id: "series-series-from-raw-031", reason: "an observation with a null value: `Observation.value` is not optional" },
+    ]
+}
+
+@derive(std.Eq, std.Show)
+priv struct BadFixture { why: str }
+
+// `respelled` counts the JSON texts that hold the same document but spell a number differently:
+// Ruby's json gem writes the percentage 100000000.0 as `1e+8`.
+@derive(Copy)
+priv struct Tally { tests: u64 = 0, oracles: u64 = 0, skipped: u64 = 0, respelled: u64 = 0 }
+
+// --- reading the fixture -----------------------------------------------------------------
+
+priv fn member(v: std.json.Value, key: str) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.get_view(key) else { fail BadFixture { why: "no member `$key`" } }
+    found.to_owned()
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { BadFixture } {
+    let .Some(found) = member(v, key)?.as_str() else { fail BadFixture { why: "`$key` is not a string" } }
+    found
+}
+
+priv fn count(v: std.json.Value, key: str) -> u64 fails { BadFixture } {
+    let .Some(found) = member(v, key)?.as_u64() else { fail BadFixture { why: "`$key` is not a count" } }
+    found
+}
+
+// Null and absent both read as `.None`.
+priv fn optional_text(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = v.get_view(key) else { return .None }
+    found.as_str()
+}
+
+priv fn element(v: std.json.Value, i: u64) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.at_view(i) else { fail BadFixture { why: "no element $i" } }
+    found.to_owned()
+}
+
+priv fn string_at(v: std.json.Value, i: u64) -> str fails { BadFixture } {
+    let .Some(found) = element(v, i)?.as_str() else { fail BadFixture { why: "element $i is not a string" } }
+    found
+}
+
+priv fn day_of(s: str) -> Day fails { BadFixture } {
+    Day.parse(s) catch { std.Malformed { .. } => fail BadFixture { why: "`$s` is not a date" } }
+}
+
+priv fn optional_day(v: std.json.Value, key: str) -> Option<Day> fails { BadFixture } {
+    if optional_text(v, key) is .Some(s) { .Some(day_of(s)?) } else { .None }
+}
+
+priv fn number(s: str) -> decimal.Decimal fails { BadFixture } {
+    decimal.Decimal.parse_exact(s) catch { _ => fail BadFixture { why: "`$s` is not a decimal" } }
+}
+
+priv fn interval_of(s: str) -> Interval fails { BadFixture } {
+    for i in [Interval.Daily, Interval.Weekly] {
+        if i.to_str() == s { return i }
+    }
+    fail BadFixture { why: "`$s` is not an interval" }
+}
+
+// Each reads one operand of its kind, or `.None` for null.
+priv fn read_count(v: std.json.Value) -> Option<i64> fails { BadFixture } {
+    let .Some(s) = v.as_str() else { return .None }
+    .Some(std.num.parse_i64(s) catch { _ => fail BadFixture { why: "`$s` is not an i64" } })
+}
+
+priv fn read_number(v: std.json.Value) -> Option<decimal.Decimal> fails { BadFixture } {
+    let .Some(s) = v.as_str() else { return .None }
+    .Some(number(s)?)
+}
+
+priv fn read_money(v: std.json.Value) -> Option<money.Money> needs { money.Currencies } fails { BadFixture, money.UnknownCurrency } {
+    if v.is_null() { return .None }
+    .Some(money.Money.of(number(string_at(v, 0)?)?, .Some(string_at(v, 1)?))?)
+}
+
+// One member of every point.
+priv fn column(points: std.json.Value, key: str) -> Vec<std.json.Value> fails { BadFixture } {
+    [member(element(points, i)?, key)? for i in 0..points.len()]
+}
+
+priv fn required<T: std.Clone>(value: Option<T>) -> T fails { BadFixture } {
+    let .Some(found) = value else { fail BadFixture { why: "a required value is null" } }
+    found.clone()
+}
+
+// --- performing a case --------------------------------------------------------------------
+
+priv fn raised(class: str, message: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("error", class)
+    w.field_str("message", message)
+    w.end_object()
+    w.finish()
+}
+
+priv fn describe_period(p: Period) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    if p.key() is .Some(key) { w.field_str("key", key.names().text) } else { w.field_null("key") }
+    w.field_str("start_date", p.start().to_str())
+    w.field_str("end_date", "${p.end()}")
+    w.field_i64("days", p.days())
+    w.field_str("interval", p.interval().to_str())
+    w.field_str("label", p.label())
+    w.field_str("label_short", p.label_short())
+    w.field_str("comparison_label", p.comparison_label())
+    w.end_object()
+    w.finish()
+}
+
+priv fn describe_all(periods: Vec<Period>) -> str fails { BadFixture } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("keys")
+    w.begin_array()
+    for p in periods { w.str(required(p.key())?.names().text) }
+    w.end_array()
+    w.key("options")
+    w.begin_array()
+    for p in periods {
+        w.begin_array()
+        w.str(p.label_short())
+        w.str(required(p.key())?.names().text)
+        w.end_array()
+    }
+    w.end_array()
+    w.key("days")
+    w.begin_array()
+    for p in periods { w.i64(p.days()) }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn from_key(input: std.json.Value) -> str fails { BadFixture } {
+    provide { balance.Calendar.Fixed(day_of(text(input, "today")?)?.days()) } {
+        try { describe_period(Period.from_key(text(input, "key")?)?) } catch {
+            InvalidKey { key } => raised("Period::InvalidKeyError", InvalidKey { key }.message()),
+            _ => ?,
+        }
+    }
+}
+
+priv fn new_period(input: std.json.Value) -> str fails { BadFixture } {
+    try { describe_period(Period.from_optional(optional_day(input, "start_date")?, optional_day(input, "end_date")?)?) } catch {
+        InvalidPeriod { problems } => raised("ActiveModel::ValidationError", InvalidPeriod { problems: problems.clone() }.message()),
+        _ => ?,
+    }
+}
+
+priv fn range_of(v: std.json.Value) -> Period fails { BadFixture, InvalidPeriod } {
+    Period.custom(day_of(string_at(v, 0)?)?, day_of(string_at(v, 1)?)?)?
+}
+
+priv fn compare_periods(input: std.json.Value) -> str fails { BadFixture, InvalidPeriod } {
+    let left = range_of(member(input, "left")?)?
+    let right = range_of(member(input, "right")?)?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_i64("cmp", if left < right { -1 } else if left > right { 1 } else { 0 })
+    w.field_bool("equal", left == right)
+    w.field_bool("within", left.within(right))
+    w.end_object()
+    w.finish()
+}
+
+priv fn write_plain(mut w: std.json.Writer, figure: Figure) {
+    match figure {
+        .Count(n) => w.str("$n"),
+        .Number(d) => w.str(point_text(d)),
+        .Amount(m) => {
+            w.begin_array()
+            w.str(point_text(m.amount))
+            w.str(m.currency.to_str())
+            w.end_array()
+        },
+    }
+}
+
+priv fn describe_trend<T: Quantity + std.Copy>(t: Trend<T>) -> str
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("direction", t.direction().to_str())
+    w.field_str("favorable_direction", t.favorable.to_str())
+    w.key("value")
+    write_plain(mut w, Quantity.to_figure(t.value()?))
+    w.field_str("percent", t.percent()?.to_str())
+    w.field_str("percent_formatted", t.percent()?.format())
+    w.field_str("color", t.color())
+    w.field_str("icon", t.icon())
+    w.field_str("json", t.to_json()?)
+    w.end_object()
+    w.finish()
+}
+
+priv fn trend_of<T: Quantity + std.Copy>(current: Option<T>, previous: Option<T>, favorable: Option<str>) -> Trend<T> fails { BadFixture } {
+    Trend { current: required(current)?, previous, favorable: Favorable.from_text(favorable) }
+}
+
+priv fn trend(input: std.json.Value) -> str
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow }
+{
+    let kind = text(input, "kind")?
+    let current = member(input, "current")?
+    let previous = member(input, "previous")?
+    let favorable = optional_text(input, "favorable_direction")
+    if kind == "integer" {
+        describe_trend(trend_of(read_count(current)?, read_count(previous)?, favorable)?)?
+    } else if kind == "decimal" {
+        describe_trend(trend_of(read_number(current)?, read_number(previous)?, favorable)?)?
+    } else if kind == "money" {
+        describe_trend(trend_of(read_money(current)?, read_money(previous)?, favorable)?)?
+    } else {
+        fail BadFixture { why: "unknown kind `$kind`" }
+    }
+}
+
+priv fn percent_sweep(input: std.json.Value) -> str fails { BadFixture, std.Overflow } {
+    let previous = number(text(input, "previous")?)?
+    let current = number(text(input, "first")?)?
+    let step = number(text(input, "step")?)?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("percents")
+    w.begin_array()
+    for _ in 0..count(input, "count")? {
+        w.str(Trend { current, previous: .Some(previous) }.percent()?.to_str())
+        current = current.checked_add(step)?
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+priv fn describe_series<T: Quantity + std.Copy>(s: Series<T>) -> str
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let json = s.to_json() catch {
+        EmptySeries { .. } => return raised("ActiveModel::ValidationError", "Validation failed: Current can't be blank"),
+        _ => ?,
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("start_date", s.start_date.to_str())
+    w.field_str("end_date", s.end_date.to_str())
+    w.field_str("interval", s.interval.to_str())
+    w.field_u64("size", s.points.len())
+    w.field_str("json", json)
+    w.end_object()
+    w.finish()
+}
+
+priv fn raw_series<T: Quantity + std.Copy>(input: std.json.Value, given: Vec<Option<T>>) -> str
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow }
+{
+    let list = member(input, "points")?
+    let values: Vec<Observation<T>> = []
+    for i in 0..list.len() {
+        let point = element(list, i)?
+        values.push(Observation { date: day_of(text(point, "date")?)?, value: required(given[i])? })
+    }
+    let made = Series.from_raw(move values, interval_of(text(input, "interval")?)?) catch {
+        TooFewValues { .. } => return raised("ArgumentError", "Must be an array of at least 2 values"),
+        _ => ?,
+    }
+    describe_series(made)?
+}
+
+priv fn new_series<T: Quantity + std.Copy>(input: std.json.Value, given: Vec<Option<T>>, before: Vec<Option<T>>) -> str
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow }
+{
+    let list = member(input, "points")?
+    let favorable = optional_text(input, "favorable_direction")
+    let points: Vec<Point<T>> = []
+    for i in 0..list.len() {
+        let point = element(list, i)?
+        let trend = trend_of(given[i], before[i], favorable)?
+        points.push(Point { date: day_of(text(point, "date")?)?, value: trend.current, trend })
+    }
+    describe_series(Series {
+        start_date: day_of(text(input, "start_date")?)?,
+        end_date: day_of(text(input, "end_date")?)?,
+        interval: interval_of(text(input, "interval")?)?,
+        favorable: Favorable.from_text(favorable),
+        points,
+    })?
+}
+
+priv fn answer(op: str, input: std.json.Value) -> str
+    needs { money.Currencies }
+    fails { BadFixture, InvalidPeriod, money.UnknownCurrency, std.Overflow }
+{
+    if op == "period_from_key" {
+        from_key(input)?
+    } else if op == "period_all" {
+        provide { balance.Calendar.Fixed(day_of(text(input, "today")?)?.days()) } { describe_all(Period.all())? }
+    } else if op == "period_new" {
+        new_period(input)?
+    } else if op == "period_compare" {
+        compare_periods(input)?
+    } else if op == "trend" {
+        trend(input)?
+    } else if op == "percent_sweep" {
+        percent_sweep(input)?
+    } else if op == "series_from_raw" || op == "series_new" {
+        let kind = text(input, "kind")?
+        let points = member(input, "points")?
+        let raw = op == "series_from_raw"
+        if kind == "integer" {
+            let given = [read_count(v)? for v in column(points, "value")?]
+            if raw { raw_series(input, given)? } else { new_series(input, given, [read_count(v)? for v in column(points, "previous")?])? }
+        } else if kind == "decimal" {
+            let given = [read_number(v)? for v in column(points, "value")?]
+            if raw { raw_series(input, given)? } else { new_series(input, given, [read_number(v)? for v in column(points, "previous")?])? }
+        } else if kind == "money" {
+            let given = [read_money(v)? for v in column(points, "value")?]
+            if raw { raw_series(input, given)? } else { new_series(input, given, [read_money(v)? for v in column(points, "previous")?])? }
+        } else {
+            fail BadFixture { why: "unknown kind `$kind`" }
+        }
+    } else {
+        fail BadFixture { why: "unknown operation `$op`" }
+    }
+}
+
+// --- comparing -------------------------------------------------------------------------------
+
+// Whether two documents are the same: members in the same order, and numbers equal in value.
+priv fn same_document(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Object { keys: ak, values: av }, .Object { keys: bk, values: bv }) => {
+            if ak.len() != bk.len() { return false }
+            for i in 0..ak.len() {
+                if ak[i] != bk[i] || !same_document(av[i], bv[i]) { return false }
+            }
+            true
+        },
+        _ => {
+            if a.is_array() && b.is_array() {
+                if a.len() != b.len() { return false }
+                for i in 0..a.len() {
+                    let .Some(x) = a.at_view(i) else { return false }
+                    let .Some(y) = b.at_view(i) else { return false }
+                    if !same_document(x, y) { return false }
+                }
+                return true
+            }
+            if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+            a == b
+        },
+    }
+}
+
+priv fn check_has_keys(id: str, v: std.json.Value, keys: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    for i in 0..keys.len() {
+        let key = string_at(keys, i)?
+        std.test.assert_msg(v.get_view(key).is_some(), "$id: JSON has no `$key`")
+    }
+}
+
+// Compares every member of the expectation; returns whether a JSON text was only respelled.
+priv fn check_case(id: str, origin: str, got: std.json.Value, expected: std.json.Value) -> bool
+    needs { std.test.Asserts }
+    fails { BadFixture, std.json.Bad }
+{
+    let .Object { keys, values } = expected else { fail BadFixture { why: "$id: expected is not an object" } }
+    std.test.assert_msg(keys.len() > 0, "$id: nothing is expected")
+    // An oracle case records everything the harness can observe, so neither side may have more.
+    if origin == "oracle" { std.test.assert_eq("$id member count", got.len(), keys.len()) }
+    let respelled = false
+    for i in 0..keys.len() {
+        let key = keys[i].clone()
+        if key == "message_includes" {
+            let message = text(got, "message")?
+            for j in 0..values[i].len() {
+                let part = string_at(values[i], j)?
+                std.test.assert_msg(message.contains(part), "$id: `$message` does not include `$part`")
+            }
+        } else if key == "json_keys" {
+            let json = std.json.Value.parse(text(got, "json")?)?
+            check_has_keys(id, json, member(values[i], "root")?)?
+            check_has_keys(id, member(json, "trend")?, member(values[i], "trend")?)?
+            let points = member(json, "values")?
+            std.test.assert_msg(points.is_array() && points.len() > 0, "$id: no values")
+            for j in 0..points.len() { check_has_keys(id, element(points, j)?, member(values[i], "value")?)? }
+        } else if key == "json" {
+            let want = text(expected, "json")?
+            let have = text(got, "json")?
+            if have != want {
+                respelled = true
+                if !same_document(std.json.Value.parse(have)?, std.json.Value.parse(want)?) {
+                    std.test.assert_eq_str("$id json", have, want)
+                }
+            }
+        } else {
+            let have = member(got, key)?
+            if have != values[i] { std.test.fail_msg("$id $key: got ${have.encode()}, want ${values[i].encode()}") }
+        }
+    }
+    respelled
+}
+
+priv fn is_skipped(id: str) -> bool {
+    for skip in skip_list() {
+        if skip.id == id { return true }
+    }
+    false
+}
+
+priv fn read_fixture() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE_NAME))?)?
+}
+
+// Runs the cases of one operation.
+priv fn run(root: std.json.Value, wanted: str) -> Tally
+    needs { money.Currencies, std.test.Asserts }
+    fails { BadFixture, InvalidPeriod, money.UnknownCurrency, std.Overflow, std.json.Bad }
+{
+    let groups = member(root, "groups")?
+    let tally = Tally {}
+    for gi in 0..groups.len() {
+        let group = element(groups, gi)?
+        let op = text(group, "operation")?
+        if op != wanted { continue }
+        let cases = member(group, "cases")?
+        for ci in 0..cases.len() {
+            let case = element(cases, ci)?
+            let id = text(case, "id")?
+            if is_skipped(id) {
+                tally.skipped += 1
+                continue
+            }
+            let origin = text(case, "origin")?
+            let got = std.json.Value.parse(answer(op, member(case, "input")?)?)?
+            if check_case(id, origin, got, member(case, "expected")?)? { tally.respelled += 1 }
+            if origin == "test" { tally.tests += 1 } else { tally.oracles += 1 }
+        }
+    }
+    tally
+}
+
+priv fn check_group(op: str, want: Tally)
+    needs { std.sys.Fs, money.Currencies, std.test.Asserts }
+    fails { BadFixture, InvalidPeriod, money.UnknownCurrency, std.Overflow, std.json.Bad, std.sys.IoError, std.Malformed }
+{
+    let got = run(read_fixture()?, op)?
+    std.test.assert_eq("$op test cases", got.tests, want.tests)
+    std.test.assert_eq("$op oracle cases", got.oracles, want.oracles)
+    std.test.assert_eq("$op skipped cases", got.skipped, want.skipped)
+    std.test.assert_eq("$op respelled JSON texts", got.respelled, want.respelled)
+}
+
+// Performs one group in the world the fixture assumes: the full currency table.
+priv fn check_with_table(op: str, want: Tally)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails {
+        BadFixture, InvalidPeriod, money.UnknownCurrency, money.InvalidTable, std.Overflow, std.json.Bad, std.sys.IoError,
+        std.Malformed,
+    }
+{
+    let table = money.CurrencyTable.load(fixture_path(CURRENCY_TABLE))?
+    provide { money.Currencies.Memory(move table) } { check_group(op, want)? }
+}
+
+priv const GROUPS: [str; 8] = [
+    "period_from_key", "period_all", "period_new", "period_compare", "trend", "percent_sweep", "series_from_raw", "series_new",
+]
+
+test "fixture: every case is executed or explicitly skipped" {
+    provide { std.sys.SystemFs } {
+        let root = read_fixture()?
+        let table = money.CurrencyTable.load(fixture_path(CURRENCY_TABLE))?
+        let total = Tally {}
+        provide { money.Currencies.Memory(move table) } {
+            for op in GROUPS {
+                let part = run(root, op)?
+                total.tests += part.tests
+                total.oracles += part.oracles
+                total.skipped += part.skipped
+            }
+        }
+        assert count(root, "case_count")? == 864 && count(root, "test_count")? == 18 && count(root, "oracle_count")? == 846
+        assert total.tests == 18
+        assert total.oracles == 836
+        assert total.skipped == 10 && skip_list().len() == 10
+        assert member(root, "groups")?.len() == GROUPS.len()
+    }
+}
+
+test "fixture: period_from_key" { provide { std.sys.SystemFs } { check_with_table("period_from_key", Tally { tests: 4, oracles: 302 })? } }
+test "fixture: period_all" { provide { std.sys.SystemFs } { check_with_table("period_all", Tally { oracles: 32 })? } }
+test "fixture: period_new" { provide { std.sys.SystemFs } { check_with_table("period_new", Tally { tests: 5, oracles: 30, skipped: 4 })? } }
+test "fixture: period_compare" { provide { std.sys.SystemFs } { check_with_table("period_compare", Tally { oracles: 30 })? } }
+test "fixture: trend" { provide { std.sys.SystemFs } { check_with_table("trend", Tally { tests: 7, oracles: 372, skipped: 3, respelled: 25 })? } }
+test "fixture: percent_sweep" { provide { std.sys.SystemFs } { check_with_table("percent_sweep", Tally { oracles: 18 })? } }
+test "fixture: series_from_raw" { provide { std.sys.SystemFs } { check_with_table("series_from_raw", Tally { tests: 2, oracles: 36, skipped: 3 })? } }
+test "fixture: series_new" { provide { std.sys.SystemFs } { check_with_table("series_new", Tally { oracles: 16 })? } }

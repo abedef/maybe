@@ -1,0 +1,202 @@
+namespace series
+
+// Laws that hold for every period, trend and series, checked by `pkg/verify` on generated
+// values. `blood test` runs each for seeds 0..7, TRIALS values a seed; a failure is shrunk and
+// printed with a replay token. These run natively, so `--guard` and `--asan` cover them too.
+
+priv const TRIALS: u64 = 64
+
+// From 1900 to 2200, or within three days of the end of February or of a year.
+priv fn draw_day(mut t: std.Tape) -> Day {
+    let any = Day.from_days(t.int_span(-25_567, 84_006))
+    match t.pick(3) {
+        0 => any.year_start().plus(59 + t.int_span(-3, 3)),
+        1 => any.year_start().plus(t.int_span(-3, 3)),
+        _ => any,
+    }
+}
+
+priv fn draw_key(mut t: std.Tape) -> Key { Key.ALL[t.pick(Key.ALL.len())] }
+
+priv const LIMITS: [i64; 5] = [3, 999, 99_999, 99_999_999, 999_999_999_999]
+
+// Up to 12 digits with up to 4 decimal places, zero and small values included.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limit = LIMITS[t.pick(LIMITS.len())]
+    decimal.Decimal.from_i64_scale(t.int_span(-limit, limit), t.uint_span(0, 4).to_u8()) ?? decimal.Decimal.ZERO
+}
+
+priv fn draw_trend(mut t: std.Tape) -> Trend<decimal.Decimal> {
+    let current = draw_amount(mut t)
+    let previous: Option<decimal.Decimal> = match t.pick(5) {
+        0 => .None,
+        1 => .Some(current),
+        _ => .Some(draw_amount(mut t)),
+    }
+    Trend { current, previous, favorable: if t.pick(2) == 0 { .Up } else { .Down } }
+}
+
+priv fn draw_observations(mut t: std.Tape) -> Vec<Observation<i64>> {
+    let first = draw_day(mut t)
+    let more = t.uint_span(0, 12)
+    [Observation { date: first.plus(t.int_span(0, 9)), value: t.int_span(-1_000, 1_000) } for _ in 0..more + 2]
+}
+
+test "law: a named period ends today and starts where its name says" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let today = draw_day(mut t)
+        let key = draw_key(mut t)
+        let p = Period.ending(key, today)
+        let start = p.start()
+        let from = start.date()
+        let placed = match key {
+            .LastDay => p.days() == 2,
+            .Last7Days => p.days() == 8,
+            .Last30Days => p.days() == 31,
+            .Last90Days => p.days() == 91,
+            .Last365Days => p.days() == 366,
+            .CurrentWeek => std.time.weekday(from) is .Mon && p.days() <= 7,
+            .CurrentMonth => from.day == 1 && from.month == today.date().month && p.days() <= 31,
+            .CurrentYear => from.day == 1 && from.month == 1 && from.year == today.date().year,
+            // The same month and day five years before, or February 28 for February 29.
+            .Last5Years => {
+                let to = today.date()
+                from.year == to.year - 5 && from.month == to.month && (from.day == to.day || (to.month == 2 && to.day == 29 && from.day == 28))
+            },
+        }
+        placed && p.end() == today && p.contains(today) && p.contains(start) && p.key() == Option.Some(key)
+    }
+}
+
+test "law: a period that ends later never starts earlier" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let today = draw_day(mut t)
+        let later = today.plus(t.int_span(0, 800))
+        let key = draw_key(mut t)
+        key.start(today) <= key.start(later)
+    }
+}
+
+test "law: a custom period exists exactly when it does not end before it starts" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let start = draw_day(mut t)
+        let end = start.plus(t.int_span(-3, 740))
+        let made = try { Option.Some(Period.custom(start, end)?) } catch { InvalidPeriod { .. } => .None }
+        if made is .Some(p) {
+            let weekly = p.interval() is .Weekly
+            start <= end && p.days() == end.days() - start.days() + 1 && weekly == (p.days() > 366) && p.key().is_none()
+        } else {
+            start > end
+        }
+    }
+}
+
+test "law: a period is within another exactly when both its ends are" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let base = draw_day(mut t)
+        let (a, b) = (draw_near(mut t, base), draw_near(mut t, base))
+        let both_ways = a.within(b) && b.within(a)
+        a.within(b) == (b.contains(a.start()) && b.contains(a.end())) && both_ways == (a == b) && (a < b) == (b > a)
+    }
+}
+
+priv fn draw_near(mut t: std.Tape, base: Day) -> Period {
+    let start = base.plus(t.int_span(0, 4))
+    Period.custom(start, start.plus(t.int_span(0, 4))) ?? Period.ending(.LastDay, base)
+}
+
+test "law: the previous value plus the change is the current value" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let trend = draw_trend(mut t)
+        try {
+            let change = trend.value()?
+            let before = trend.previous ?? decimal.Decimal.ZERO
+            let sign: i8 = match trend.direction() {
+                .Up => 1,
+                .Down => -1,
+                .Flat => 0,
+            }
+            before.checked_add(change)? == trend.current && change.signum() == sign
+        } catch { std.Overflow { .. } => false }
+    }
+}
+
+test "law: swapping the two values turns the trend around" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let a = Trend { current: draw_amount(mut t), previous: .Some(draw_amount(mut t)) }
+        let b = Trend { current: a.previous ?? decimal.Decimal.ZERO, previous: .Some(a.current) }
+        let turned = match a.direction() {
+            .Up => b.direction() is .Down && a.tone() is .Good && b.tone() is .Bad,
+            .Down => b.direction() is .Up && a.tone() is .Bad && b.tone() is .Good,
+            .Flat => b.direction() is .Flat && a.tone() is .Neutral && b.tone() is .Neutral,
+        }
+        // Changing what is favorable swaps good and bad and nothing else.
+        let flipped = Trend<decimal.Decimal> { favorable: .Down, ..a }
+        turned && flipped.tone() == b.tone() && flipped.icon() == a.icon()
+    }
+}
+
+test "law: a percentage is infinite exactly for a change from zero, and otherwise within half a tenth of the exact ratio" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let trend = draw_trend(mut t)
+        let before = trend.previous ?? decimal.Decimal.ZERO
+        try {
+            match trend.percent()? {
+                .Infinite => before.is_zero() && !trend.current.is_zero(),
+                .Finite(shown) => {
+                    if before.is_zero() { return trend.current.is_zero() && shown == 0.0 }
+                    let exact = trend.value()?.checked_mul(decimal.Decimal.ONE_HUNDRED)?.div_with(before, .HalfEven)?.to_f64()
+                    // Half a tenth, and the few last places that three double operations can lose.
+                    (shown - exact).abs() <= 0.05 + exact.abs() * 1.0e-15 + 1.0e-12
+                },
+            }
+        } catch { std.Overflow { .. } | std.DivByZero { .. } => false }
+    }
+}
+
+test "law: a trend's JSON reads back as what the trend says" (seed: u64) {
+    let table = small_table()?
+    provide { money.Currencies.Memory(move table) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let trend = draw_trend(mut t)
+            try {
+                let json = std.json.Value.parse(trend.to_json()?)?
+                let percent = json.get("percent")?
+                let same_percent = match trend.percent()? {
+                    .Infinite => percent.is_null(),
+                    .Finite(number) => percent.as_f64() == Option.Some(number),
+                }
+                let current = dec(json.get("current")?.as_str() ?? "")?
+                same_percent && current == trend.current && json.len() == 7
+            } catch {
+                std.json.Bad { .. } | NotFound { .. } | std.Malformed { .. } | std.Overflow { .. } | money.UnknownCurrency { .. } => false,
+            }
+        }
+    }
+}
+
+test "law: a series is in date order, loses nothing, and its changes add up to its last value" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let given = draw_observations(mut t)
+        try {
+            let s = Series.from_raw(given.clone(), .Daily)?
+            let running: i64 = 0
+            for i in 0..s.points.len() {
+                let p = s.points[i]
+                if i > 0 && s.points[i - 1].date > p.date { return false }
+                running += p.trend.value()?
+                if running != p.value { return false }
+                // Every point is one of the values given, and equal dates keep their order.
+                let same_day = [g.value for g in given if g.date == p.date]
+                let shown = [q.value for q in s.points if q.date == p.date]
+                if same_day != shown { return false }
+            }
+            let overall = s.trend()?
+            s.points.len() == given.len()
+                && overall.current == running
+                && overall.previous == Option.Some(s.points[0].value)
+                && s.start_date == s.points[0].date
+                && s.end_date == s.points[given.len() - 1].date
+        } catch { TooFewValues { .. } | EmptySeries { .. } | std.Overflow { .. } => false }
+    }
+}

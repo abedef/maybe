@@ -1,0 +1,40 @@
+namespace series
+
+priv fn seen(date: str, value: i64) -> Observation<i64> fails { std.Malformed } { Observation { date: day(date)?, value } }
+
+test "a series needs two values, and says how many it was given" {
+    let none: Vec<Observation<i64>> = []
+    assert (try { let _ = Series.from_raw(move none, .Daily)?; 99 } catch { TooFewValues { count } => count }) == 0
+    let one: Vec<Observation<i64>> = [seen("2026-01-01", 5)?]
+    assert (try { let _ = Series.from_raw(move one, .Daily)?; 99 } catch { TooFewValues { count } => count }) == 1
+}
+
+test "from_raw sorts by date and compares each value with the one before it" {
+    let values: Vec<Observation<i64>> = [seen("2026-01-03", 30)?, seen("2026-01-01", 10)?, seen("2026-01-02", 20)?]
+    let s = Series.from_raw(move values, .Weekly)?
+    assert [p.value for p in s.points] == [10, 20, 30]
+    assert [p.trend.previous for p in s.points] == [.None, .Some(10), .Some(20)]
+    assert s.start_date == day("2026-01-01")? && s.end_date == day("2026-01-03")?
+    assert s.interval is .Weekly && s.favorable is .Up
+    let overall = s.trend()?
+    assert overall.current == 30 && overall.previous == Option.Some(10i64)
+}
+
+test "the overall trend judges by the series' own favorable direction" {
+    let values: Vec<Observation<i64>> = [seen("2026-01-01", 10)?, seen("2026-01-02", 20)?]
+    let s = Series.from_raw(move values, .Daily)?
+    let debts = Series<i64> { favorable: .Down, ..s }
+    assert debts.trend()?.tone() is .Bad
+    // The points were compared before that, and keep what they were given.
+    assert debts.points[1].trend.tone() is .Good
+}
+
+test "a series with no points has no trend and no JSON" {
+    let on = day("2026-01-01")?
+    let empty: Series<i64> = Series { start_date: on, end_date: on, interval: .Daily, points: [] }
+    assert (try { let _ = empty.trend()?; false } catch { EmptySeries { .. } => true })
+    let table = small_table()?
+    provide { money.Currencies.Memory(move table) } {
+        assert (try { empty.to_json()?; false } catch { EmptySeries { .. } => true, _ => ? })
+    }
+}

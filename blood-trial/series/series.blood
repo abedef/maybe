@@ -1,0 +1,82 @@
+namespace series
+
+/// Fewer than the two values a series is drawn from.
+@derive(Copy, std.Eq, std.Show)
+pub struct TooFewValues { pub count: u64 }
+
+/// A series with no points has no trend.
+@derive(Copy, std.Eq, std.Show)
+pub struct EmptySeries {}
+
+/// A value on a day, before it is part of a series.
+@derive(Copy, std.Eq, std.Show)
+pub struct Observation<T> { pub date: Day, pub value: T }
+
+/// One point of a series: a value on a day, and what it is compared with.
+@derive(Copy, std.Eq, std.Show)
+pub struct Point<T> { pub date: Day, pub value: T, pub trend: Trend<T> }
+
+/// The dated values of one chart. `points` are drawn in the order they are held.
+pub struct Series<T> {
+    pub start_date: Day,
+    pub end_date: Day,
+    pub interval: Interval,
+    pub favorable: Favorable = .Up,
+    pub points: Vec<Point<T>>,
+}
+
+/// A series of `values` in date order, each compared with the one before it and the first with
+/// nothing. Values on one day keep the order they came in. A rise is always favorable, and days
+/// without a value are left out, not filled in.
+pub fn Series.from_raw<T: Quantity + std.Copy>(move values: Vec<Observation<T>>, interval: Interval) -> Series<T>
+    fails { TooFewValues }
+{
+    if values.len() < 2 { fail TooFewValues { count: values.len() } }
+    values.sort_by { a, b => std.Ord.cmp(a.date, b.date) }
+    let start_date = values[0].date
+    let end_date = values[values.len() - 1].date
+    let points: Vec<Point<T>> = Vec.with_capacity(values.len())
+    let previous: Option<T> = .None
+    for v in move values {
+        points.push(Point { date: v.date, value: v.value, trend: Trend { current: v.value, previous } })
+        previous = .Some(v.value)
+    }
+    Series { start_date, end_date, interval, points }
+}
+
+/// The last value compared with the first.
+pub fn Series.trend<T: Quantity + std.Copy>(s: Series<T>) -> Trend<T> fails { EmptySeries } {
+    let count = s.points.len()
+    if count == 0 { fail EmptySeries {} }
+    Trend { current: s.points[count - 1].value, previous: .Some(s.points[0].value), favorable: s.favorable }
+}
+
+/// The JSON the chart's JavaScript draws from.
+pub fn Series.to_json<T: Quantity + std.Copy>(s: Series<T>) -> str
+    needs { money.Currencies }
+    fails { EmptySeries, money.UnknownCurrency, std.Overflow }
+{
+    let overall = s.trend()?
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("start_date", s.start_date.to_str())
+    w.field_str("end_date", s.end_date.to_str())
+    w.field_str("interval", s.interval.to_str())
+    w.key("trend")
+    overall.write_json(mut w)?
+    w.key("values")
+    w.begin_array()
+    for point in s.points {
+        w.begin_object()
+        w.field_str("date", point.date.to_str())
+        w.field_str("date_formatted", point.date.format("%B %d, %Y"))
+        w.key("value")
+        write_figure(mut w, Quantity.to_figure(point.value))?
+        w.key("trend")
+        point.trend.write_json(mut w)?
+        w.end_object()
+    }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}

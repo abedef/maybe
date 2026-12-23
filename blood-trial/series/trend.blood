@@ -1,0 +1,127 @@
+namespace series
+
+/// Which way a value has to move for the change to be good news: up for assets and income,
+/// down for debts and spending.
+@derive(Copy, std.Eq, std.Show)
+pub enum Favorable { Up, Down }
+
+/// `down` for exactly that text, and up for anything else or nothing at all.
+pub fn Favorable.from_text(text: Option<str>) -> Favorable {
+    if text is .Some(word) && word == "down" { .Down } else { .Up }
+}
+
+pub fn Favorable.to_str(f: Favorable) -> str {
+    match f {
+        .Up => "up",
+        .Down => "down",
+    }
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Direction { Up, Down, Flat }
+
+pub fn Direction.to_str(d: Direction) -> str {
+    match d {
+        .Up => "up",
+        .Down => "down",
+        .Flat => "flat",
+    }
+}
+
+/// The name of the icon that shows the direction.
+pub fn Direction.icon(d: Direction) -> str {
+    match d {
+        .Up => "arrow-up",
+        .Down => "arrow-down",
+        .Flat => "minus",
+    }
+}
+
+/// Whether a change is good news, bad news or no news.
+@derive(Copy, std.Eq, std.Show)
+pub enum Tone { Good, Bad, Neutral }
+
+/// The design system's color for the tone, as a CSS value.
+pub fn Tone.color(t: Tone) -> str {
+    match t {
+        .Good => "var(--color-success)",
+        .Bad => "var(--color-destructive)",
+        .Neutral => "var(--color-gray)",
+    }
+}
+
+/// A value and the one it is compared with. With no previous value the comparison is with zero.
+@derive(Copy, std.Eq, std.Show)
+pub struct Trend<T> {
+    pub current: T,
+    pub previous: Option<T> = Option.None,
+    pub favorable: Favorable = .Up,
+}
+
+pub fn Trend.direction<T: Quantity + std.Copy>(t: Trend<T>) -> Direction {
+    match Quantity.against(t.current, t.previous) {
+        .Greater => .Up,
+        .Less => .Down,
+        .Equal => .Flat,
+    }
+}
+
+pub fn Trend.tone<T: Quantity + std.Copy>(t: Trend<T>) -> Tone {
+    match (t.direction(), t.favorable) {
+        (.Flat, _) => .Neutral,
+        (.Up, .Up) | (.Down, .Down) => .Good,
+        (.Up, .Down) | (.Down, .Up) => .Bad,
+    }
+}
+
+pub fn Trend.color<T: Quantity + std.Copy>(t: Trend<T>) -> str { t.tone().color() }
+
+pub fn Trend.icon<T: Quantity + std.Copy>(t: Trend<T>) -> str { t.direction().icon() }
+
+/// How much was gained since the previous value; negative for a loss. Exact while the difference
+/// fits a decimal's 28 digits; one that needs more is rounded, and only a whole part that does not
+/// fit fails.
+pub fn Trend.value<T: Quantity + std.Copy>(t: Trend<T>) -> T fails { std.Overflow } {
+    if t.previous is .Some(before) { Quantity.minus(t.current, before)? } else { t.current }
+}
+
+/// The change relative to the previous value: zero from zero to zero, and infinite from zero to
+/// anything else. The previous value's sign counts, so a rise from -100 to -50 is -50%.
+pub fn Trend.percent<T: Quantity + std.Copy>(t: Trend<T>) -> Percent fails { std.Overflow } {
+    if t.previous is .Some(before) {
+        if !Quantity.is_zero(before) {
+            return percent_of(Quantity.to_f64(t.value()?), Quantity.to_f64(before))
+        }
+    }
+    if Quantity.is_zero(t.current) { .Finite(0.0) } else { .Infinite }
+}
+
+/// Appends the trend as the object the chart's JavaScript reads. A missing previous value is
+/// written as `0`, and an infinite percentage as `null`.
+pub fn Trend.write_json<T: Quantity + std.Copy>(t: Trend<T>, mut w: std.json.Writer)
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let percent = t.percent()?
+    w.begin_object()
+    w.key("value")
+    write_figure(mut w, Quantity.to_figure(t.value()?))?
+    if percent is .Finite(number) { w.field_f64("percent", number) } else { w.field_null("percent") }
+    w.field_str("percent_formatted", percent.format())
+    w.key("current")
+    write_figure(mut w, Quantity.to_figure(t.current))?
+    w.key("previous")
+    if t.previous is .Some(before) { write_figure(mut w, Quantity.to_figure(before))? } else { w.u64(0) }
+    w.field_str("color", t.color())
+    w.field_str("icon", t.icon())
+    w.end_object()
+}
+
+pub fn Trend.to_json<T: Quantity + std.Copy>(t: Trend<T>) -> str
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let w = std.json.Writer.new()
+    t.write_json(mut w)?
+    w.finish()
+}

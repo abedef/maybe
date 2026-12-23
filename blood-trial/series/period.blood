@@ -1,0 +1,201 @@
+namespace series
+
+/// How far apart the points of a chart are.
+@derive(Copy, std.Eq, std.Show)
+pub enum Interval { Daily, Weekly }
+
+/// The PostgreSQL interval text that the balance query and the chart's JSON use.
+pub fn Interval.to_str(i: Interval) -> str {
+    match i {
+        .Daily => "1 day",
+        .Weekly => "1 week",
+    }
+}
+
+/// Text that names no period.
+@derive(std.Eq, std.Show)
+pub struct InvalidKey { pub key: str }
+
+pub fn InvalidKey.message(e: InvalidKey) -> str { "Invalid period key: ${e.key}" }
+
+/// The named periods. Each one ends today.
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub enum Key {
+    LastDay
+    CurrentWeek
+    Last7Days
+    CurrentMonth
+    Last30Days
+    Last90Days
+    CurrentYear
+    Last365Days
+    Last5Years
+}
+
+/// Every key, in the order menus list them.
+pub const Key.ALL: [Key; 9] = [
+    .LastDay, .CurrentWeek, .Last7Days, .CurrentMonth, .Last30Days, .Last90Days, .CurrentYear, .Last365Days, .Last5Years,
+]
+
+/// What a key is called: in URLs and the user's settings (`text`), and on screen.
+pub struct Key.Names {
+    pub text: str,
+    pub label_short: str,
+    pub label: str,
+    pub comparison_label: str,
+}
+
+pub fn Key.names(k: Key) -> Key.Names {
+    match k {
+        .LastDay => Key.Names { text: "last_day", label_short: "1D", label: "Last Day", comparison_label: "vs. yesterday" },
+        .CurrentWeek => Key.Names { text: "current_week", label_short: "WTD", label: "Current Week", comparison_label: "vs. start of week" },
+        .Last7Days => Key.Names { text: "last_7_days", label_short: "7D", label: "Last 7 Days", comparison_label: "vs. last week" },
+        .CurrentMonth => Key.Names { text: "current_month", label_short: "MTD", label: "Current Month", comparison_label: "vs. start of month" },
+        .Last30Days => Key.Names { text: "last_30_days", label_short: "30D", label: "Last 30 Days", comparison_label: "vs. last month" },
+        .Last90Days => Key.Names { text: "last_90_days", label_short: "90D", label: "Last 90 Days", comparison_label: "vs. last quarter" },
+        .CurrentYear => Key.Names { text: "current_year", label_short: "YTD", label: "Current Year", comparison_label: "vs. start of year" },
+        .Last365Days => Key.Names { text: "last_365_days", label_short: "365D", label: "Last 365 Days", comparison_label: "vs. 1 year ago" },
+        .Last5Years => Key.Names { text: "last_5_years", label_short: "5Y", label: "Last 5 Years", comparison_label: "vs. 5 years ago" },
+    }
+}
+
+/// The key spelled exactly `text`.
+pub fn Key.parse(text: str) -> Key fails { InvalidKey } {
+    for key in Key.ALL {
+        if key.names().text == text { return key }
+    }
+    fail InvalidKey { key: text.clone() }
+}
+
+/// The first day of the period named `k` when it ends on `today`.
+pub fn Key.start(k: Key, today: Day) -> Day
+    ensures { r => r <= today }
+{
+    match k {
+        .LastDay => today.plus(-1),
+        .CurrentWeek => today.week_start(),
+        .Last7Days => today.plus(-7),
+        .CurrentMonth => today.month_start(),
+        .Last30Days => today.plus(-30),
+        .Last90Days => today.plus(-90),
+        .CurrentYear => today.year_start(),
+        .Last365Days => today.plus(-365),
+        .Last5Years => today.years_before(5),
+    }
+}
+
+/// One thing wrong with a requested custom period.
+@derive(Copy, std.Eq, std.Show)
+pub enum InvalidPeriod.Problem { NoStart, NoEnd, NoKey, StartAfterEnd }
+
+pub fn InvalidPeriod.Problem.message(p: InvalidPeriod.Problem) -> str {
+    match p {
+        .NoStart => "Start date can't be blank",
+        .NoEnd => "End date can't be blank",
+        .NoKey => "Key can't be blank",
+        .StartAfterEnd => "Start date must be before end date",
+    }
+}
+
+/// Dates that make no period, with everything that is wrong with them.
+@derive(std.Eq, std.Show)
+pub struct InvalidPeriod { pub problems: Vec<InvalidPeriod.Problem> }
+
+pub fn InvalidPeriod.message(e: InvalidPeriod) -> str {
+    let texts = [p.message() for p in e.problems]
+    "Validation failed: ${std.text.join(texts, ", ")}"
+}
+
+/// A range of days, both ends included, that never ends before it starts. Two periods are equal
+/// when they cover the same days, whatever they are called, and order by start, then end.
+@derive(Copy)
+pub struct Period {
+    priv key: Option<Key>,
+    priv start: Day,
+    priv end: Day,
+}
+
+/// The period named `key`, ending today.
+pub fn Period.of(key: Key) -> Period needs { balance.Calendar } { Period.ending(key, today()) }
+
+/// The period whose key is spelled `text`, ending today.
+pub fn Period.from_key(text: str) -> Period needs { balance.Calendar } fails { InvalidKey } { Period.of(Key.parse(text)?) }
+
+/// Every named period, ending today, in menu order.
+pub fn Period.all() -> Vec<Period> needs { balance.Calendar } {
+    let day = today()
+    [Period.ending(key, day) for key in Key.ALL]
+}
+
+/// The period named `key` as it is on the day `today`.
+pub fn Period.ending(key: Key, today: Day) -> Period { Period { key: .Some(key), start: key.start(today), end: today } }
+
+/// The days from `start` to `end`.
+pub fn Period.custom(start: Day, end: Day) -> Period fails { InvalidPeriod } {
+    if start > end { fail InvalidPeriod { problems: [.StartAfterEnd] } }
+    Period { key: .None, start, end }
+}
+
+/// `custom` for dates that may not have been filled in.
+pub fn Period.from_optional(start: Option<Day>, end: Option<Day>) -> Period fails { InvalidPeriod } {
+    if start is .Some(from) {
+        if end is .Some(to) { return Period.custom(from, to)? }
+    }
+    let problems: Vec<InvalidPeriod.Problem> = []
+    if start.is_none() { problems.push(.NoStart) }
+    if end.is_none() { problems.push(.NoEnd) }
+    problems.push(.NoKey)
+    fail InvalidPeriod { problems }
+}
+
+priv fn today() -> Day needs { balance.Calendar } { Day.from_days(balance.Calendar.today()) }
+
+/// The name the period was made from; `.None` for a custom one.
+pub fn Period.key(p: Period) -> Option<Key> { p.key }
+pub fn Period.start(p: Period) -> Day { p.start }
+pub fn Period.end(p: Period) -> Day { p.end }
+
+/// How many days the period covers, counting both ends.
+pub fn Period.days(p: Period) -> i64
+    ensures { r => r >= 1 }
+{
+    p.end.days() - p.start.days() + 1
+}
+
+pub fn Period.contains(p: Period, day: Day) -> bool { p.start <= day && day <= p.end }
+
+/// Whether every day of `p` is also in `other`.
+pub fn Period.within(p: Period, other: Period) -> bool { p.start >= other.start && p.end <= other.end }
+
+/// The longest period charted day by day: a leap year.
+priv const MOST_DAILY_POINTS: i64 = 366
+
+/// How far apart to chart the period's points.
+pub fn Period.interval(p: Period) -> Interval { if p.days() > MOST_DAILY_POINTS { .Weekly } else { .Daily } }
+
+pub fn Period.label(p: Period) -> str {
+    if p.key is .Some(key) { key.names().label } else { "Custom Period" }
+}
+
+pub fn Period.label_short(p: Period) -> str {
+    if p.key is .Some(key) { key.names().label_short } else { "Custom" }
+}
+
+/// What a change over the period is measured against: `vs. last month`, or the dates themselves
+/// (`Dec 08, 2026 to Dec 23, 2026`) for a custom period.
+pub fn Period.comparison_label(p: Period) -> str {
+    if p.key is .Some(key) { return key.names().comparison_label }
+    "${p.start.format("%b %d, %Y")} to ${p.end.format("%b %d, %Y")}"
+}
+
+impl std.Eq for Period {
+    fn eq(a: Self, b: Self) -> bool { a.start == b.start && a.end == b.end }
+}
+
+impl std.Ord for Period {
+    fn cmp(a: Self, b: Self) -> Ordering {
+        let by_start = std.Ord.cmp(a.start, b.start)
+        if by_start is .Equal { std.Ord.cmp(a.end, b.end) } else { by_start }
+    }
+    fn unordered(_v: Self) -> bool { false }
+}
