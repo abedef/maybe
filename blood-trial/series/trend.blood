@@ -78,7 +78,9 @@ pub fn Trend.color<T: Quantity + std.Copy>(t: Trend<T>) -> str { t.tone().color(
 
 pub fn Trend.icon<T: Quantity + std.Copy>(t: Trend<T>) -> str { t.direction().icon() }
 
-/// How much was gained since the previous value; negative for a loss.
+/// How much was gained since the previous value; negative for a loss. Exact while the difference
+/// fits a decimal's 28 digits; one that needs more is rounded, and only a whole part that does not
+/// fit fails.
 pub fn Trend.value<T: Quantity + std.Copy>(t: Trend<T>) -> T fails { std.Overflow } {
     if t.previous is .Some(before) { Quantity.minus(t.current, before)? } else { t.current }
 }

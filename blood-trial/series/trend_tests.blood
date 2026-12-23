@@ -10,6 +10,28 @@ test "a trend that no i64 or decimal can hold fails instead of wrapping" {
     assert (try { most.percent()?; false } catch { std.Overflow { .. } => true })
 }
 
+// The two fixture cases skipped for their size. Value and percent are the ones Rails gives.
+test "an amount too long for its display text fails instead of being cut" {
+    let table = small_table()?
+    provide { money.Currencies.Memory(move table) } {
+        let usd = money.DEFAULT_CURRENCY
+        let t = Trend {
+            current: money.Money.new(dec("1234567890123456789012345678")?, usd),
+            previous: .Some(money.Money.new(dec("9")?, usd)),
+        }
+        assert t.value()?.amount == dec("1234567890123456789012345669")?
+        assert t.percent()?.to_str() == "1.3717421001371743e+28"
+        assert (try { t.to_json()?; false } catch { std.Overflow { .. } => true, _ => ? })
+    }
+}
+
+// Ruby answers 9999999999999999999999999999.9999. The decimal package rounds a result that needs
+// more than its 28 or 29 digits and says nothing; numeric(19,4) amounts never get there.
+test "a change with more digits than a decimal holds is rounded, not refused" {
+    let t = Trend { current: dec("10000000000000000000000000000")?, previous: .Some(dec("0.0001")?) }
+    assert t.value()? == dec("10000000000000000000000000000")?
+}
+
 test "the defaults are no previous value and up is good" {
     let t = Trend { current: 3i64 }
     assert t.previous.is_none() && t.favorable is .Up

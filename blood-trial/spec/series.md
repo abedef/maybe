@@ -4,7 +4,7 @@ Behaviour of `app/models/period.rb`, `trend.rb` and `series.rb`, confirmed by ru
 
 ## Period
 
-A range of calendar days, both ends included.
+A range of calendar days, both ends included. Ruby's `Date` is Julian before October 15, 1582 and Gregorian after; a port may be Gregorian throughout.
 
 | Key | Starts | Short | Label | Comparison label |
 |---|---|---|---|---|

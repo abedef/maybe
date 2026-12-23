@@ -10,12 +10,16 @@ priv const CURRENCY_TABLE: str = "currencies_full.json"
 
 priv struct Skip { id: str, reason: str }
 
-// Inputs that Ruby accepts at run time and that cannot be written with this package's types.
+// Inputs that Ruby accepts and that this package's types cannot hold or answers differently.
+// What the package says for those it answers differently is pinned in the hand-written tests.
 priv fn skip_list() -> Vec<Skip> {
     [
         Skip { id: "series-period-new-021", reason: "a named period with no dates: Ruby builds an object whose `days` then raises NoMethodError" },
         Skip { id: "series-period-new-022", reason: "a named period with dates of the caller's choosing: no Rails code does this, and `Period.ending` takes only the last day" },
         Skip { id: "series-period-new-023", reason: "a custom period carrying an unknown key: `Period.key` holds a `Key`, not text" },
+        Skip { id: "series-period-new-038", reason: "a range from before October 15, 1582: Ruby's Date changes to the Julian calendar there, `Day` is Gregorian throughout" },
+        Skip { id: "series-trend-298", reason: "28 whole digits: the amount cannot also have the two decimals of its display text, so `to_json` fails std.Overflow" },
+        Skip { id: "series-trend-310", reason: "29 whole digits: as series-trend-298" },
         Skip { id: "series-trend-085", reason: "a trend with no current value: `Trend.current` is not optional" },
         Skip { id: "series-series-from-raw-029", reason: "an observation with no date: `Observation.date` is a required field" },
         Skip { id: "series-series-from-raw-030", reason: "an observation with no value: `Observation.value` is a required field" },
@@ -513,19 +517,19 @@ test "fixture: every case is executed or explicitly skipped" {
                 total.skipped += part.skipped
             }
         }
-        assert count(root, "case_count")? == 618 && count(root, "test_count")? == 18 && count(root, "oracle_count")? == 600
+        assert count(root, "case_count")? == 864 && count(root, "test_count")? == 18 && count(root, "oracle_count")? == 846
         assert total.tests == 18
-        assert total.oracles == 593
-        assert total.skipped == 7 && skip_list().len() == 7
+        assert total.oracles == 836
+        assert total.skipped == 10 && skip_list().len() == 10
         assert member(root, "groups")?.len() == GROUPS.len()
     }
 }
 
-test "fixture: period_from_key" { provide { std.sys.SystemFs } { check_with_table("period_from_key", Tally { tests: 4, oracles: 205 })? } }
-test "fixture: period_all" { provide { std.sys.SystemFs } { check_with_table("period_all", Tally { oracles: 22 })? } }
-test "fixture: period_new" { provide { std.sys.SystemFs } { check_with_table("period_new", Tally { tests: 5, oracles: 20, skipped: 3 })? } }
-test "fixture: period_compare" { provide { std.sys.SystemFs } { check_with_table("period_compare", Tally { oracles: 25 })? } }
-test "fixture: trend" { provide { std.sys.SystemFs } { check_with_table("trend", Tally { tests: 7, oracles: 270, skipped: 1, respelled: 19 })? } }
-test "fixture: percent_sweep" { provide { std.sys.SystemFs } { check_with_table("percent_sweep", Tally { oracles: 10 })? } }
-test "fixture: series_from_raw" { provide { std.sys.SystemFs } { check_with_table("series_from_raw", Tally { tests: 2, oracles: 28, skipped: 3 })? } }
-test "fixture: series_new" { provide { std.sys.SystemFs } { check_with_table("series_new", Tally { oracles: 13 })? } }
+test "fixture: period_from_key" { provide { std.sys.SystemFs } { check_with_table("period_from_key", Tally { tests: 4, oracles: 302 })? } }
+test "fixture: period_all" { provide { std.sys.SystemFs } { check_with_table("period_all", Tally { oracles: 32 })? } }
+test "fixture: period_new" { provide { std.sys.SystemFs } { check_with_table("period_new", Tally { tests: 5, oracles: 30, skipped: 4 })? } }
+test "fixture: period_compare" { provide { std.sys.SystemFs } { check_with_table("period_compare", Tally { oracles: 30 })? } }
+test "fixture: trend" { provide { std.sys.SystemFs } { check_with_table("trend", Tally { tests: 7, oracles: 372, skipped: 3, respelled: 25 })? } }
+test "fixture: percent_sweep" { provide { std.sys.SystemFs } { check_with_table("percent_sweep", Tally { oracles: 18 })? } }
+test "fixture: series_from_raw" { provide { std.sys.SystemFs } { check_with_table("series_from_raw", Tally { tests: 2, oracles: 36, skipped: 3 })? } }
+test "fixture: series_new" { provide { std.sys.SystemFs } { check_with_table("series_new", Tally { oracles: 16 })? } }

@@ -27,6 +27,7 @@ class SeriesOracle
     trend_cases
     series_cases
     test_cases
+    edge_cases # last, so that the ids above stay as they are
     write
   end
 
@@ -423,6 +424,86 @@ class SeriesOracle
       transcribed("series_from_raw", "preferences page includes chart with valid JSON data", "#{file}:41", preview, {
         "json_keys" => { "root" => %w[start_date end_date interval trend values], "trend" => %w[value percent current previous], "value" => %w[date value trend] }
       })
+    end
+
+    # --- a second set of edges, chosen by a reviewer of the port ------------------------
+
+    def edge_cases
+      { "a leap day on a Tuesday" => "2028-02-29", "the end of March" => "2026-03-31", "the end of May" => "2026-05-31",
+        "the day after a February without a leap day" => "2023-03-01", "a Monday that is a leap year's last but one day" => "2024-12-30",
+        "a Sunday that ends a year" => "2023-12-31", "a Monday that starts a year" => "2024-01-01", "February 28 of a leap year" => "2028-02-28",
+        "the first leap day after 1900" => "1904-02-29", "the last day of year 9999" => "9999-12-31" }.each do |name, today|
+        Period::PERIODS.each_key { |key| oracle("period_from_key", "#{key} on #{name}", { "today" => today, "key" => key }) }
+        oracle("period_all", "every period on #{name}", { "today" => today })
+      end
+      [ "Last_Day", "last_day\n", "last-30-days", "last_30_day", "last_30_days_", "\u00e9", "last_day\u0000" ].each do |key|
+        oracle("period_from_key", "unknown key #{key.inspect}", { "today" => TODAY.iso8601, "key" => key })
+      end
+
+      { "366 days over a leap day" => %w[2023-03-01 2024-02-29], "367 days over a leap day" => %w[2023-03-01 2024-03-01],
+        "366 days without one" => %w[2025-03-01 2026-03-01], "367 days without one" => %w[2025-03-01 2026-03-02],
+        "a leap day alone" => %w[2024-02-29 2024-02-29], "the turn of a year" => %w[2025-12-31 2026-01-01],
+        "up to the last day of year 9999" => %w[9999-12-30 9999-12-31], "the first Gregorian year" => %w[1583-01-01 1583-12-31],
+        "a century of days" => %w[1900-01-01 1999-12-31] }.each { |name, (from, to)| oracle("period_new", name, { "start_date" => from, "end_date" => to }) }
+      oracle("period_new", "a range from before the Gregorian calendar", { "start_date" => "1582-10-04", "end_date" => "1582-10-15" })
+      oracle("period_new", "reversed over a leap day", { "start_date" => "2024-03-01", "end_date" => "2024-02-29" })
+      [ [ %w[2024-02-29 2024-02-29], %w[2024-02-28 2024-03-01] ], [ %w[2024-02-28 2024-03-01], %w[2024-02-29 2024-02-29] ],
+        [ %w[2025-12-31 2025-12-31], %w[2026-01-01 2026-01-01] ], [ %w[2026-01-01 2026-12-31], %w[2026-01-02 2026-01-02] ],
+        [ %w[2026-01-02 2026-01-02], %w[2026-01-01 2026-12-31] ] ].each do |left, right|
+        oracle("period_compare", "#{left.join('..')} with #{right.join('..')}", { "left" => left, "right" => right })
+      end
+
+      # The largest and smallest amounts numeric(19,4) and an exact 28-digit decimal can hold, and
+      # digits past the 17 a double keeps, where turning the amount into a double has to round.
+      [ %w[999999999999999.9999 -999999999999999.9999], %w[0.0001 999999999999999.9999], %w[-0.0001 999999999999999.9999],
+        %w[0.0001 -0.0001], %w[-0.0001 0.0001], %w[9007199254740993 1], %w[9007199254740993 9007199254740992], %w[9007199254740992.5 3],
+        %w[123456789012345678.9012 123456789012345678.9011], %w[1234567890123456789012345678 9], %w[0.0000000000000000000000000001 3],
+        %w[3 0.0000000000000000000000000001], %w[0.0000000001 0.0000000003], %w[0.00000001 100000000], %w[0.5 0.4998], %w[79228162514264337593543950335 1] ].each do |current, previous|
+        trend("decimal #{current} from #{previous}", "decimal", current, previous)
+        trend("money #{current} from #{previous}", "money", [ current, "USD" ], [ previous, "USD" ], "down")
+      end
+      [ %w[9223372036854775807 1], %w[-9223372036854775808 -1], %w[9223372036854775807 9223372036854775806], %w[9007199254740993 9007199254740992],
+        %w[-4611686018427387904 4611686018427387903], %w[1 9223372036854775807], %w[-1 -9223372036854775808] ].each do |current, previous|
+        trend("integer #{current} from #{previous}", "integer", current, previous)
+      end
+      # Ties at a twentieth of a percent, from both sides and with both signs of the previous value.
+      [ %w[2001 2000], %w[1999 2000], %w[401 400], %w[399 400], %w[403 400], %w[200.1 200], %w[199.9 200], %w[1000.5 1000], %w[2.001 2], %w[8005 8000], %w[7995 8000] ].each do |current, previous|
+        [ [ current, previous ], [ "-#{current}", "-#{previous}" ], [ "-#{current}", previous ] ].each do |c, p|
+          trend("tie: decimal #{c} from #{p}", "decimal", c, p, "down")
+        end
+      end
+
+      # Ties and signs in the display text, and each way a currency writes its symbol.
+      [ %w[-0.004 USD], %w[-0.005 USD], %w[0.005 USD], %w[0.015 USD], %w[-0.5 JPY], %w[-0.4 JPY], %w[1.5 JPY], %w[2.5 JPY], %w[1.0005 KWD], %w[-1234567.8905 BHD],
+        %w[1234.5 AUD], %w[-1234.5 MXN], %w[1234.5 CHF], %w[1234.5 GBP], %w[1234.5 INR], %w[1234.5 BRL], %w[1234.5 PLN], %w[-1234.5 EUR], %w[0.00000001 BTC], %w[999.995 USD], %w[999999.995 EUR] ].each do |amount, code|
+        trend("display of #{amount} #{code}", "money", [ amount, code ], nil)
+      end
+      [ [ %w[100 GBP], %w[100 USD] ], [ %w[100 USD], %w[100 GBP] ], [ %w[-5 EUR], %w[-5 JPY] ], [ %w[0 JPY], %w[5 USD] ], [ %w[99.99 USD], %w[100 AUD] ], [ %w[-1 USD], %w[0 EUR] ] ].each do |current, previous|
+        trend("two currencies: #{current.join(' ')} from #{previous.join(' ')}", "money", current, previous, "down")
+      end
+      [ " down", "down ", "down\n", "DOWN", "updown" ].each { |f| trend("near miss favorable direction #{f.inspect}", "integer", "1", "2", f) }
+
+      sweep("ties below zero change", "200000", "199500", "10", 100)
+      sweep("steps of 2^-8 percent around no change", "25600", "25590", "1", 21)
+      sweep("steps of 2^-8 percent of a negative", "-25600", "-25610", "1", 21)
+      sweep("around the size Ruby stops rounding", "0.0007", "64000000000000", "4000000000.0001", 200)
+      # Ten times these is an odd integer just under 2^53, where adding a half before flooring goes wrong.
+      sweep("around 5 * 10^14 percent", "0.7", "3200000000000", "10000000007.3", 200)
+      sweep("nineteen-digit amounts", "123456789012345.6789", "-987654321098765.4321", "9876543210987.6543", 200)
+      sweep("twenty-seven digit amounts", "33333333333333333333333.3333", "-98765432109876543210987.6543", "987654321098765432109.8765", 200)
+      sweep("a tiny base", "0.0000000007", "0.0000000001", "0.0000000000013", 200)
+
+      raw("three values on one date", "integer", [ %w[2026-01-01 3], %w[2026-01-01 1], %w[2026-01-01 2] ])
+      raw("a shared first date and a shared last date", "integer", [ %w[2026-01-02 4], %w[2026-01-01 1], %w[2026-01-02 3], %w[2026-01-01 2] ])
+      raw("over a leap day, out of order", "decimal", [ %w[2024-03-01 3.05], %w[2024-02-28 1.01], %w[2024-02-29 2.02] ])
+      raw("year 9999", "integer", [ %w[9999-12-31 1], %w[9999-12-30 2] ])
+      raw("equal amounts in changing currencies", "money", [ [ "2026-01-01", %w[5 USD] ], [ "2026-01-02", %w[5 EUR] ], [ "2026-01-03", %w[5 USD] ], [ "2026-01-04", %w[0 JPY] ], [ "2026-01-05", %w[0 USD] ] ])
+      raw("from zero down and back", "money", [ [ "2026-01-01", %w[0 USD] ], [ "2026-01-02", %w[-0.0001 USD] ], [ "2026-01-03", %w[0 USD] ] ])
+      raw("the largest amounts", "money", [ [ "2026-01-01", %w[999999999999999.9999 JPY] ], [ "2026-01-02", %w[-999999999999999.9999 JPY] ] ])
+      raw("an unchanged negative", "decimal", [ %w[2026-01-01 -4.20], %w[2026-01-02 -4.2] ])
+      built("no point has a previous value", "integer", "down", [ [ "2026-01-02", "5", nil ], [ "2026-01-03", "5", nil ] ])
+      built("points outside the series' dates", "decimal", "down", [ %w[2025-01-01 1.5 2.5], %w[2027-01-01 -1.5 1.5] ])
+      built("one zero", "money", "down", [ [ "2026-01-02", %w[0 EUR], nil ] ])
     end
 
     def write

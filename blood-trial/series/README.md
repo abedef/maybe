@@ -2,7 +2,7 @@
 
 A Blood port of the reporting value types behind every chart and summary: `Period` (`app/models/period.rb`), `Trend` (`trend.rb`) and `Series` (`series.rb`). The behaviour is described in [`../spec/series.md`](../spec/series.md).
 
-34 tests pass: all 618 fixture cases are accounted for (18 from Ruby tests, 593 of 600 oracle cases executed, 7 skipped with reasons), 9 property laws and 16 hand-written tests.
+37 tests pass: all 864 fixture cases are accounted for (18 from Ruby tests, 836 of 846 oracle cases executed, 10 skipped with reasons), 9 property laws and 19 hand-written tests.
 
 ## Public API
 
@@ -68,27 +68,31 @@ Ruby tests used: `period_test.rb` (9 cases), `trend_test.rb` (7) and the two `on
 
 ### Skipped cases
 
-`skip_list()` in `fixture_tests.blood`: seven inputs Ruby accepts at run time and these types cannot express.
+`skip_list()` in `fixture_tests.blood`: seven inputs Ruby accepts at run time and these types cannot express, and three the port answers differently. What it does with those three is pinned by hand-written tests.
 
 | Case | Input |
 |---|---|
 | `series-period-new-021`, `-022`, `-023` | a named period with no dates, a named period with other dates, a custom period with an unknown key |
+| `series-period-new-038` | a range from October 4, 1582 (difference 12) |
+| `series-trend-298`, `-310` | money of 28 and 29 whole digits (difference 2) |
 | `series-trend-085` | no current value |
 | `series-series-from-raw-029`, `-030`, `-031` | an observation with no date, no value, a null value |
 
 ## Differences from Ruby
 
 1. **Percent is an enum**, not a float that may be infinite. It is the only floating-point value here. The reference computes it in doubles, and rounding ties depend on that, so it is reproduced bit for bit; amounts never pass through it.
-2. **Overflow fails.** Differences beyond `i64` or a 96-bit decimal fail `std.Overflow`; Ruby's numbers are unbounded.
+2. **Bounded amounts.** Ruby's numbers are unbounded. Here a difference beyond `i64`, or one whose whole part exceeds a 96-bit decimal, fails `std.Overflow`. So does the JSON of an amount that cannot also hold its currency's display decimals (from about 26 whole digits for USD). A decimal difference that needs more than 28 or 29 digits in all is **rounded without a signal** by the decimal package: 10^28 less 0.0001 is 10^28. Differences of `numeric(19,4)` amounts are exact.
 3. **English only.** `date_formatted` and `formatted` ignore the family's locale, which Rails applies.
 4. **Time zone.** `balance.Calendar.Utc` gives the UTC date. Rails uses the family's zone. An application needs a `Calendar` layer that knows the zone; nothing here would change.
 5. **One clock reading** per period, and one for all of `Period.all`. Ruby reads it several times.
-6. **JSON number spelling.** A percentage such as 100000000.0 is written in full where Ruby's json gem writes `1e+8`. The value is the same double. The fixtures have 19 such texts; every other JSON text is identical byte for byte.
+6. **JSON number spelling.** A percentage such as 100000000.0 is written in full where Ruby's json gem writes `1e+8`. The value is the same double. The fixtures have 25 such texts; every other JSON text is identical byte for byte.
 7. **Same-date observations keep their order.** Ruby leaves it undefined.
 8. **`Interval` is an enum**; Ruby takes any text. `Point` has no `date_formatted` field: it is derived when JSON is written. Ruby's `date_format:` option on Period, which nobody passes, is not ported.
 9. **Array methods** on a Ruby Series are `s.points` here.
 10. **Not representable:** negative zero amounts, Float amounts, and a trend whose two values have different kinds.
 11. **HTML escaping.** Rails writes `<`, `>` and `&` in JSON as `\u003c` and so on. No currency symbol contains them, so no output differs today.
+12. **Gregorian throughout.** Ruby's `Date` switches to the Julian calendar before October 15, 1582, so day counts and weekdays differ for earlier dates.
+13. **Not ported as functions:** `Period.as_options` (three views use it; it is `label_short()` and the key's `text` for each of `Period.all()`), `date_range` (`start()` and `end()`), and one method per key such as `Period.last_30_days` (`Period.of(.Last30Days)`).
 
 ## Ruby behaviour kept on purpose
 
@@ -134,9 +138,9 @@ Not used: the first-party `time` package (it adds IANA zones, needs the `Fs` cap
 | `blood lint series` | `ok: 0 lint findings` |
 | `blood lint --dead series` | `2 dead`, the two benchmarks; 83 definitions only tests use, as no application calls this package yet |
 | `blood map --smells series` | `max_cc=13` (`float_text`); `zero_prod_callers` lists the public API |
-| `blood test series --guard`, `--asan`, `--release` | 34 passed each |
+| `blood test series --guard`, `--asan`, `--release` | 37 passed each |
 | `blood test series -k law --seeds 64` | 9 passed |
 | `blood test series --slowest 5` | slowest listed 97 ms, a law (cached tests are not timed) |
 | `blood bench series` | one trend 5.1 ns; a 365-point series 0.8 µs |
 
-**Mutation check.** 47 one-line breaks of the library were tried. The first run let two real ones through (dropping the second rounding, and dropping the 2^63 limit); six oracle cases were added and both now fail. One break still passes because it changes nothing (`last > 1` for `last > 2` in `float_text`).
+**Mutation check.** The author tried 47 one-line breaks and a reviewer 100 others. The reviewer's first run let three real ones through: `starts_with("down")` for the favorable direction, a lower limit for Ruby's rounding, and `(10x + 0.5).floor()` for `round()`. Oracle cases now catch all three. Two breaks still pass because they change nothing: `last > 1` for `last > 2` in `float_text`, and `>` for `>=` at `LARGEST_ROUNDED` (2^63 rounds to itself).

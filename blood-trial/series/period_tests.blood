@@ -59,3 +59,8 @@ test "a day reads and writes only real dates" {
     assert day("2024-02-29")?.days() == 19_782
     assert Day.from_days(-1).to_str() == "1969-12-31"
 }
+
+// Ruby counts 2 days here: its Date goes from October 4, 1582 (Julian) straight to October 15.
+test "days are Gregorian even before that calendar began" {
+    assert Period.custom(day("1582-10-04")?, day("1582-10-15")?)?.days() == 12
+}
