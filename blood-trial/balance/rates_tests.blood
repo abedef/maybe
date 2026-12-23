@@ -28,6 +28,19 @@ test "a rate converts with one rounding to 4 places, half away from zero" {
     assert Rate.new(dec("1.2")?)?.convert(dec("500")?)? == dec("600")?
 }
 
+test "a conversion too large for a Decimal fails Overflow" {
+    let double = Rate.new(dec("2")?)?
+    for amount in [decimal.Decimal.MAX, decimal.Decimal.MIN] {
+        let overflowed = try {
+            let _ = double.convert(amount)?
+            false
+        } catch {
+            std.Overflow { .. } => true,
+        }
+        assert overflowed
+    }
+}
+
 test "rates in memory: the first quote for the pair and date, whatever the case of the codes" {
     let quotes = [
         quote("EUR", "USD", 10, "1.2")?,

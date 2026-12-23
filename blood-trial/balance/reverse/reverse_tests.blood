@@ -48,6 +48,35 @@ test "reverse asks the calendar once without a current anchor, and never with on
     }
 }
 
+/// No rate for anything, and each lookup reads the clock once, so `Clock.Test` counts them.
+pub layer ExchangeRates.Counted: ExchangeRates needs { std.sys.Clock } {
+    fn find(_from: str, _to: str, _date: i64) -> Option<Rate> {
+        let _ = std.sys.Clock.now()
+        .None
+    }
+}
+
+test "both calculators look up a rate for every foreign entry and holding, in or out of the range" {
+    // The Ruby sync cache converts them all, so an app whose layer fetches and saves missing
+    // rates saves the same ones. Anchors are entries too.
+    let entries = [
+        entry(.Transaction, 1, "1", "EUR")?,
+        entry(.OpeningAnchor, 3, "10", "EUR")?,
+        entry(.Transaction, 4, "1", "EUR")?,
+        entry(.Transaction, 4, "1", "usd")?,
+        entry(.CurrentAnchor, 5, "20", "USD")?,
+        entry(.Transaction, 9, "1", "EUR")?,
+    ]
+    let holdings = [holding(1, "1", "EUR")?, holding(4, "1", "EUR")?, holding(4, "1", "USD")?, holding(9, "1", "GBP")?]
+    provide { std.sys.Clock.Test, Calendar.Fixed(100), ExchangeRates.Counted } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        assert reverse(usd(.Investment), dec("0")?, entries, holdings)?.len() == 3
+        assert std.sys.Clock.Test.reading() == 7
+        assert forward(usd(.Investment), entries, holdings)?.len() == 7
+        assert std.sys.Clock.Test.reading() == 14
+    }
+}
+
 test "undoing a sum too large for a Decimal fails Overflow" {
     let entries = [
         entry(.CurrentAnchor, 10, "0", "USD")?,

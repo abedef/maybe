@@ -188,6 +188,104 @@ end
     entries: entries.shuffle(random: RANDOM), holdings:, rates:
 end
 
+# --- added by the audit of the port ---------------------------------------------------------------
+# A second set, aimed at what the ledgers above leave out. It has its own random generator, so
+# adding to it leaves every earlier case as it was.
+
+# Offsets from TODAY of days where calendars misbehave.
+LEAP_DAY = (Date.new(2024, 2, 29) - TODAY).to_i
+YEAR_END = (Date.new(2025, 12, 31) - TODAY).to_i
+CLOCK_CHANGE = (Date.new(2026, 3, 8) - TODAY).to_i
+JANUARY_END = (Date.new(2026, 1, 31) - TODAY).to_i
+
+ledger "audit-leap-day", "from 27 February to 2 March 2024", "Depository", entries: [ opening(LEAP_DAY - 2, "10"), txn(LEAP_DAY, "-1.5"), txn(LEAP_DAY + 1, "0.25"), current(LEAP_DAY + 2, "11.5") ]
+ledger "audit-year-end", "across 31 December, starting the day before the first entry", "CreditCard", entries: [ txn(YEAR_END + 1, "-1.5"), txn(YEAR_END, "7"), current(YEAR_END + 2, "11.5") ]
+ledger "audit-clock-change", "across the day American clocks go forward", "Investment", entries: [ txn(CLOCK_CHANGE, "3"), trade(CLOCK_CHANGE + 1, "2"), current(CLOCK_CHANGE + 1, "11.5") ], holdings: [ held(CLOCK_CHANGE - 1, "1"), held(CLOCK_CHANGE, "2"), held(CLOCK_CHANGE + 1, "4") ]
+ledger "audit-month-end-first-entry", "the first entry on 1 February, so the account opens on 31 January", "Loan", entries: [ txn(JANUARY_END + 1, "-3"), current(JANUARY_END + 2, "11.5") ]
+ledger "audit-forty-days", "forty days with entries on a few of them", "Depository", entries: [ opening(-40, "1000"), txn(-39, "1.01"), txn(-15, "-2.02"), txn(-14, "3.03"), current(0, "998.5") ]
+
+# Signs.
+%w[Depository CreditCard Loan OtherLiability Investment Property].each do |kind|
+  ledger "audit-negative-anchors-#{kind.downcase}", "both anchors below zero: #{kind}", kind, entries: [ opening(-3, "-100.25"), txn(-2, "30.5"), txn(-1, "-12.75"), current(0, "-81.5") ], holdings: kind == "Investment" ? [ held(-3, "5"), held(-1, "7.5"), held(0, "6") ] : []
+end
+%w[CreditCard Vehicle OtherLiability Crypto Loan].each do |kind|
+  ledger "audit-trades-both-ways-#{kind.downcase}", "a buy, a sale, a charge and a payment on one day: #{kind}", kind, entries: [ opening(-2, "50"), trade(-1, "30.3"), trade(-1, "-10.1"), txn(-1, "4.4"), txn(-1, "-2.2"), current(0, "60") ], holdings: [ held(-2, "9"), held(-1, "31"), held(0, "33") ]
+end
+
+# Anchors and dates.
+ledger "audit-current-anchor-before-first-entry", "no opening anchor and every entry after the current anchor", "Depository", balance: "3", entries: [ current(-3, "20"), txn(-1, "5") ]
+ledger "audit-current-anchor-day-before-first-entry", "the current anchor on the day the first entry would open", "Depository", balance: "3", entries: [ current(-2, "20"), txn(-1, "5") ]
+ledger "audit-current-anchor-on-first-entry", "the only entry on the current anchor's day", "CreditCard", entries: [ current(-2, "20"), txn(-2, "5") ]
+ledger "audit-reconciliation-before-opening", "a reconciliation older than the opening anchor does not move the start", "Depository", entries: [ recon(-5, "7"), opening(-2, "10"), txn(-1, "1"), current(0, "9.5") ]
+ledger "audit-reconciliation-after-current", "a reconciliation after the current anchor", "CreditCard", entries: [ opening(-4, "10"), current(-2, "12"), recon(-1, "15"), txn(0, "2") ]
+ledger "audit-opening-tomorrow", "an opening anchor tomorrow and only the cached balance", "Depository", balance: "44", entries: [ opening(1, "10") ]
+ledger "audit-opening-and-future-entry", "the cached balance is today's although an entry is dated later", "Depository", balance: "44", entries: [ opening(-1, "10"), txn(0, "3"), txn(2, "8") ]
+ledger "audit-two-opening-around-current", "two opening anchors with the current anchor between them", "Depository", entries: [ opening(-3, "10"), current(-2, "12"), opening(-1, "15"), txn(-2, "1") ]
+ledger "audit-two-opening-first-is-later", "the first opening anchor listed is after the current one", "Depository", entries: [ opening(-1, "10"), opening(-4, "5"), current(-2, "12"), txn(-2, "1") ]
+ledger "audit-second-current-foreign", "two current anchors in different currencies", "Depository", entries: [ current(-1, "12", "EUR"), current(0, "99"), txn(-1, "1") ], rates: EUR
+ledger "audit-cached-foreign-entries", "a cached balance walked back over foreign entries", "Depository", balance: "10.5", entries: [ txn(0, "1.0001", "EUR"), txn(-1, "-2.0001", "EUR") ], rates: EUR
+
+# Holdings.
+ledger "audit-opening-holdings-the-day-before", "holdings the day before the opening anchor, whose day has no holdings", "Investment", entries: [ opening(-2, "100"), current(0, "120") ], holdings: [ held(-3, "40"), held(-1, "50") ]
+ledger "audit-holdings-vanish", "holdings yesterday and none on the current anchor's day", "Investment", entries: [ opening(-3, "100"), current(0, "120") ], holdings: [ held(-2, "40"), held(-1, "50") ]
+ledger "audit-foreign-holding-before-range", "a foreign holding the day before the range, converted at that day's rate to a tie", "Investment", entries: [ txn(0, "1"), current(0, "10") ], holdings: [ held(-2, "0.0003", "EUR"), held(-1, "0.0005", "EUR"), held(0, "0.0007", "EUR") ], rates: [ rate(-2, "EUR", "USD", "0.5"), rate(-1, "EUR", "USD", "0.3"), rate(0, "EUR", "USD", "0.5") ]
+ledger "audit-foreign-valuation-and-holdings", "a EUR reconciliation on a day with GBP holdings", "Investment", entries: [ opening(-3, "100"), recon(-1, "90.0001", "EUR"), txn(-1, "2"), current(0, "120") ], holdings: [ held(-2, "10"), held(-1, "20.0001", "GBP"), held(0, "33") ], rates: [ rate(-1, "EUR", "USD", "1.5"), rate(-1, "GBP", "USD", "2.5") ]
+ledger "audit-cached-holdings-future", "no entries and holdings only in the future", "Crypto", balance: "9", holdings: [ held(1, "4"), held(2, "5") ]
+
+# Currencies other than the dollar on the account's side.
+# The rates that must not be used are listed first.
+BOTH_WAYS = [ rate(-1, "EUR", "USD", "1.25"), rate(-1, "USD", "GBP", "0.7"), rate(-1, "JPY", "USD", "0.0067"), rate(-1, "USD", "EUR", "0.8"), rate(-1, "GBP", "EUR", "1.15"), rate(-1, "JPY", "EUR", "0.0061") ].freeze
+ledger "audit-euro-account", "a EUR account, with rates in both directions and through other currencies", "Investment", currency: "EUR", entries: [ opening(-2, "100"), txn(-1, "10", "USD"), txn(-1, "-20", "GBP"), trade(-1, "3000", "JPY"), current(0, "125") ], holdings: [ held(-1, "15.5", "USD"), held(-1, "1000", "JPY"), held(0, "33") ], rates: BOTH_WAYS
+ledger "audit-dinar-account", "a KWD account (three decimal places) keeps four", "CreditCard", currency: "KWD", entries: [ txn(-1, "12.3456", "USD"), current(0, "50.0005") ], rates: [ rate(-1, "USD", "KWD", "0.30715") ]
+ledger "audit-mixed-case", "currency codes in mixed case", "Depository", currency: "uSd", entries: [ txn(-1, "-1", "UsD"), txn(-1, "-1", "eUr"), current(0, "50") ], rates: EUR
+
+# Rounding.
+ledger "audit-ties-below-zero", "anchors, a reconciliation and a cached balance that are ties below zero", "Depository", balance: "-7.00005", entries: [ opening(-3, "-1.00005"), recon(-2, "-2.00025"), txn(-1, "-3.00015") ]
+ledger "audit-current-tie-below-zero", "a current anchor that is a tie below zero", "Loan", entries: [ current(0, "-100.00005"), txn(-1, "-0.00015") ]
+ledger "audit-foreign-anchor-tie", "foreign anchors with more than 4 places, never converted by the reverse calculator", "CreditCard", entries: [ opening(-2, "-1.00005", "EUR"), current(0, "2.00025", "EUR"), txn(-1, "0.0001", "EUR") ], rates: HALF
+ledger "audit-foreign-recon-tie-below-zero", "a reconciliation that converts to a tie below zero", "Property", entries: [ opening(-3, "1"), recon(-1, "-100.0003", "EUR"), current(0, "10") ], rates: HALF
+ledger "audit-vanishing-inflow", "inflows too small to survive storage or conversion", "Investment", entries: [ txn(-1, "-0.00004"), txn(-1, "-0.0001", "EUR"), trade(-1, "-0.0001", "EUR"), current(0, "1") ], rates: [ rate(-1, "EUR", "USD", "0.4") ]
+ledger "audit-loan-foreign-ties", "payments and charges in EUR on a loan, each a tie", "Loan", entries: [ txn(-1, "0.0001", "EUR"), txn(-1, "0.0003", "EUR"), txn(-1, "-0.0005", "EUR"), txn(-2, "-0.0007", "EUR"), current(0, "10") ], rates: HALF
+ledger "audit-stored-tie-then-tie", "an amount that is a tie when stored and another when converted", "CreditCard", entries: [ txn(-1, "0.00005", "EUR"), txn(-1, "-0.00025", "EUR"), txn(-2, "0.00014", "EUR"), current(0, "10") ], rates: HALF
+ledger "audit-rounded-no-rate", "a foreign amount with more than 4 places and no rate", "Depository", entries: [ txn(-1, "-0.00005", "EUR"), txn(-1, "0.00015", "GBP"), current(0, "10") ]
+
+# Very large and very small.
+ledger "audit-largest-amounts", "the largest amounts the columns hold", "Investment", entries: [ opening(-2, "-1"), txn(-1, "-499999999999999.9999"), current(0, "999999999999999.9999") ], holdings: [ held(0, "0.0001") ]
+ledger "audit-smallest-amounts", "the smallest amounts the columns hold", "Crypto", entries: [ opening(-3, "0.0001"), txn(-2, "0.0001"), txn(-2, "-0.0001"), trade(-1, "0.0001"), current(0, "-0.0001") ], holdings: [ held(-1, "0.0001"), held(0, "0.0001") ]
+ledger "audit-large-rate", "a rate above a million on a tiny amount", "Depository", entries: [ txn(-1, "0.0001", "EUR"), txn(-1, "-0.0003", "EUR"), current(0, "10") ], rates: [ rate(-1, "EUR", "USD", "1234567890.00005") ]
+ledger "audit-28-place-rate", "a rate with 28 decimal places on a large amount", "Depository", entries: [ txn(-1, "99999999999999.9999", "EUR"), current(0, "10") ], rates: [ rate(-1, "EUR", "USD", "0.1234567890123456789012345678") ]
+ledger "audit-just-above-a-tie", "a product above a tie only at its 32nd decimal place", "Depository", entries: [ txn(-1, "0.0001", "EUR"), txn(-1, "-0.0001", "EUR"), txn(-1, "0.0001", "GBP"), current(0, "10") ], rates: [ rate(-1, "EUR", "USD", "0.5000000000000000000000000001"), rate(-1, "GBP", "USD", "0.4999999999999999999999999999") ]
+ledger "audit-smallest-rate", "a rate of 0.0000000000000000000000000001", "Depository", entries: [ txn(-1, "-999999999999999.9999", "EUR"), current(0, "10") ], rates: [ rate(-1, "EUR", "USD", "0.0000000000000000000000000001") ]
+
+AUDIT_RANDOM = Random.new(20261223)
+def audit_pick(list) = list[AUDIT_RANDOM.rand(list.size)]
+# One amount in three has a fifth decimal place, most of them a tie.
+def audit_amount(negative: true)
+  units = AUDIT_RANDOM.rand(audit_pick([ 10, 1000, 10_000_000 ]))
+  text = format("%d.%04d", units / 10_000, units % 10_000)
+  text += audit_pick(%w[5 5 5 4 6]) if AUDIT_RANDOM.rand(3).zero?
+  negative && AUDIT_RANDOM.rand(2).zero? && text.match?(/[1-9]/) ? "-#{text}" : text
+end
+
+(1..90).each do |n|
+  home = audit_pick(%w[USD USD EUR JPY])
+  code = -> { audit_pick([ nil, "USD", "EUR", "JPY", "GBP" ]) }
+  # Up to two anchors of a kind, on different days. Current anchors come after opening ones, or
+  # the reverse calculator would return no rows.
+  early = (-5..-2).to_a.shuffle(random: AUDIT_RANDOM)
+  late = (-1..1).to_a.shuffle(random: AUDIT_RANDOM)
+  entries = []
+  AUDIT_RANDOM.rand(0..2).times { entries << opening(early.pop, audit_amount, code.()) }
+  AUDIT_RANDOM.rand(0..2).times { entries << current(late.pop, audit_amount, code.()) }
+  AUDIT_RANDOM.rand(0..1).times { entries << recon(audit_pick([ early, late ]).pop, audit_amount, code.()) }
+  AUDIT_RANDOM.rand(0..8).times { entries << send(audit_pick(%i[txn trade]), AUDIT_RANDOM.rand(-5..1), audit_amount, code.()) }
+  holdings = AUDIT_RANDOM.rand(0..6).times.map { held(AUDIT_RANDOM.rand(-6..1), audit_amount(negative: false), code.()) }
+  used = (entries + holdings).filter_map { |i| [ i[:currency], i[:day] ] if i[:currency] && i[:currency] != home }.uniq
+  rates = used.filter_map { |from, day| rate(day, from, home, audit_pick(%w[0.5 0.25 0.05 1.5 1.23455 0.00675 151.05])) if AUDIT_RANDOM.rand(5) > 0 }
+  ledger format("audit-random-%03d", n), "random ledger with ties #{n}", KINDS[n % KINDS.size], currency: home, balance: audit_amount,
+    entries: entries.shuffle(random: AUDIT_RANDOM), holdings:, rates:
+end
+
 # --- running them --------------------------------------------------------------------------------
 
 def create_account(family, l)

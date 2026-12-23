@@ -1,6 +1,6 @@
 # Forward balance calculator
 
-Source: `app/models/balance/`. Fixtures: `fixtures/balance_forward.json` (from the Ruby tests) and `fixtures/balance_forward_oracle.json` (198 ledgers run through Rails; see `balance_reverse.md` for how to regenerate it).
+Source: `app/models/balance/`. Fixtures: `fixtures/balance_forward.json` (from the Ruby tests) and `fixtures/balance_forward_oracle.json` (337 ledgers run through Rails; see `balance_reverse.md` for how to regenerate it).
 
 ## Inputs (plain values in the port)
 
@@ -104,6 +104,7 @@ Confirmed by the same run (cases `foreign-opening-anchor-*`). The opening balanc
 - `account.valuations.opening_anchor.first`, earliest valuation, earliest non-valuation entry (start date and opening balance).
 - `ExchangeRate.find_or_fetch_rate`: a table lookup that, on a miss, may call an external rate provider and insert the result; on failure the calculator falls back to rate 1.
 - `Date.current` (application time zone): start date when the account has no entries, end date when it has no entries and no holdings.
+- Every entry of the account counts, including those marked `excluded`; neither calculator reads that column.
 - `account.id`, `account.currency`, `classification` (a generated column on `accounts`), `accountable_type`.
 
 ## Not exported

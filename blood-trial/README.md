@@ -3,7 +3,7 @@
 A time-boxed test of whether the financial core of this app can be ported to
 [Blood](https://blood-lang.org) (repository: `anomalyco/blood`, pre-alpha).
 
-Status: `Money`, the forward and reverse balance calculators and a PostgreSQL layer are written in Blood 0.0.19 and pass 180 tests (`money/` with `money/laws/`: 78, `balance/`: 69, `store/`: 33). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
+Status: `Money`, the forward and reverse balance calculators and a PostgreSQL layer are written in Blood 0.0.19 and pass 182 tests (`money/` with `money/laws/`: 78, `balance/`: 71, `store/`: 33). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
 
 ## Contents
 
@@ -13,7 +13,7 @@ Status: `Money`, the forward and reverse balance calculators and a PostgreSQL la
 | `fixtures/currencies.json` | USD, EUR, GBP, JPY, CAD from `config/currencies.yml` | Compared field by field |
 | `fixtures/balance_forward.json` | 14 cases (19 runs with account variants) from `forward_calculator_test.rb` | Compared mechanically against the Ruby test file; an independent BigDecimal port passes all runs. Later reproduced case for case by `tools/oracle/balance_transcribe.rb` while the Ruby tests ran and passed |
 | `fixtures/balance_reverse.json` | 10 cases (13 runs) from `reverse_calculator_test.rb` | Recorded while the Ruby tests ran and passed |
-| `fixtures/balance_forward_oracle.json`, `fixtures/balance_reverse_oracle.json` | 198 ledgers through each calculator | Calculated by Rails, stored and read back from Postgres (`tools/oracle/balance_oracle.rb`) |
+| `fixtures/balance_forward_oracle.json`, `fixtures/balance_reverse_oracle.json` | 337 ledgers through each calculator | Calculated by Rails, stored and read back from Postgres (`tools/oracle/balance_oracle.rb`) |
 | `spec/money.md` | Behaviour a `Money` port must reproduce | Corrected against the code |
 | `spec/balance_forward.md` | Forward calculator algorithm and the Postgres generated-column formulas | Corrected against the code |
 | `spec/balance_reverse.md` | Reverse calculator algorithm, its undefined cases, how to regenerate the fixtures | Every rule has an oracle case |

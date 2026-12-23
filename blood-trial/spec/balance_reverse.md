@@ -1,7 +1,7 @@
 # Reverse balance calculator
 
 Source: `app/models/balance/reverse_calculator.rb`, `base_calculator.rb`, `sync_cache.rb`, and the reading half of `app/models/account/anchorable.rb`, `current_balance_manager.rb`, `opening_balance_manager.rb`.
-Fixtures: `fixtures/balance_reverse.json` (10 cases, 13 runs, transcribed from the Ruby tests) and `fixtures/balance_reverse_oracle.json` (198 ledgers run through Rails).
+Fixtures: `fixtures/balance_reverse.json` (10 cases, 13 runs, transcribed from the Ruby tests) and `fixtures/balance_reverse_oracle.json` (337 ledgers run through Rails; the `audit-*` ones were added by a second agent that checked the port).
 
 Accounts linked to a bank use it: the bank says what the balance is now, and history is worked out backwards. Conversion, day flows, `ff`, `cash_of`, `holdings_value` and the generated columns are those of `balance_forward.md`.
 
@@ -65,7 +65,7 @@ All of these are pinned by oracle cases (ids in brackets, without the `rev-oracl
 
 - `account.valuations.current_anchor.first`, `.opening_anchor.first` (memoised per account object).
 - `accounts.balance` when there is no current anchor; Rails logs a warning.
-- Earliest valuation, earliest other entry; `account.entries.order(:date)`; `account.holdings`.
+- Earliest valuation, earliest other entry; `account.entries.order(:date)`; `account.holdings`. Every entry counts, including those marked `excluded` (confirmed in Rails), so a loader must not leave them out.
 - `ExchangeRate.find_or_fetch_rate`: table lookup, then possibly the Synth HTTP API and an insert.
 - `Date.current` when there is no current anchor, or no entries.
 - Nothing is written. `Balance::Materializer` saves the rows and, for this strategy, does not update the account.
@@ -92,4 +92,4 @@ bin/dx rails env RAILS_ENV=test PLAID_CLIENT_ID=foo PLAID_SECRET=bar \
   bin/rails runner blood-trial/tools/oracle/balance_oracle.rb  # both *_oracle.json files
 ```
 
-The transcriber records what the Ruby tests pass to their helpers while they run. Pointed at `forward_calculator_test.rb` it reproduces all 14 cases of `balance_forward.json`. The oracle script fixes today and its random seed, so its output is the same on every run; it rolls everything back and checks that row counts are unchanged.
+The transcriber records what the Ruby tests pass to their helpers while they run. Pointed at `forward_calculator_test.rb` it reproduces all 14 cases of `balance_forward.json`. The oracle script fixes today and its random seed, so its output is the same on every run (the `audit-*` ledgers have a seed of their own, so new ones can be added at the end without changing the others); it rolls everything back and checks that row counts are unchanged.

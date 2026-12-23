@@ -105,8 +105,8 @@ is `Quote`, and `Rate` is the validated number inside it; `BalanceType` and `bal
 
 ```sh
 cd blood-trial
-./ci.sh                         # check, lint with zero findings, every test: passed=180 failed=0
-blood test balance              # this package only: passed=69 failed=0
+./ci.sh                         # check, lint with zero findings, every test: passed=182 failed=0
+blood test balance              # this package only: passed=71 failed=0
 blood test balance/forward/laws_tests.blood --seeds 0:400   # the laws on 400 seeds each
 blood test --replay 'bt1_...' --engine vm                   # rerun a failing ledger from its token
 blood test balance/reverse/laws_tests.blood --seeds 0:200
@@ -125,15 +125,17 @@ blood bench                     # bench_{forward,reverse}_{year,decade}
   exact set of dates. It pins how much it compared: 48 expected rows and 664 expected amounts per
   pass. It fails if an expected row has a field it does not know, if a row lists only one of a
   pair of flows, or if the fixture header's `schema_version` or `row_invariants` change.
-- `oracle_tests.blood` runs both `*_oracle.json` files: 198 ledgers each, of which 195 are compared
-  (776 forward rows, 594 reverse rows, all 15 amounts of each, in Rails' row order). Three are on
-  an explicit skip list because the port refuses the input: a rate of zero and a negative rate
-  (difference 6), and an unknown currency (difference 7).
+- `oracle_tests.blood` runs both `*_oracle.json` files: 337 ledgers each, of which 334 are compared
+  (1463 forward rows, 1216 reverse rows, all 15 amounts of each, in Rails' row order). 36 of the
+  reverse ledgers and one forward ledger have no rows in Rails, and the test pins those counts too.
+  Three are on an explicit skip list: a rate of zero and a negative rate (difference 6), where the
+  test checks that `Rate.new` refuses the rate, and an unknown currency (difference 7), where it
+  checks that Rails raised.
 - `reverse/fixture_tests.blood` runs the 10 transcribed cases (13 runs, 44 rows, 601 amounts) at
   three values of today, through `reverse` and `reverse_at`.
 - `reverse/reverse_tests.blood` covers what Rails refuses to store (two valuations on one date, a
-  negative holding), how often the calendar is asked, overflow, the contract's rule and the
-  allocation budget.
+  negative holding), how often the calendar and the rates are asked, overflow, the contract's rule
+  and the allocation budget.
 - `reverse/laws_tests.blood` holds eight laws on 24 generated ledgers per seed: agreement with
   `reverse/reference_tests.blood`; one row per day, newest first; both ends are the anchors' own
   amounts; each day closes where the next one opened, except the opening anchor's; no
@@ -141,8 +143,11 @@ blood bench                     # bench_{forward,reverse}_{year,decade}
   entries outside the walk or an unused cached balance; and `reverse` retraces `forward` row for
   row from where `forward` ends. The reference comparison runs again on 300 ledgers with
   `ExchangeRates.Memory`.
-- Mutation check on `reverse.blood`, `daily.blood`, `forward.blood` and the two rounding modes: 25
-  one-line changes, all caught.
+- Mutation check by a second agent: 139 small changes to the implementation, one at a time. The
+  suite catches all but three: removing either `ensures` clause, which changes nothing while the
+  dates are right (stepping the date by 2 does trap), and the `InvalidScale` arm that never runs.
+  Two got through at first and now have tests: a conversion that overflowed could return the
+  amount unconverted, and entries outside the range could go without a rate lookup.
 - `forward/forward_tests.blood` covers what the fixture leaves out: per-item rounding of
   converted and unconverted amounts, missing, duplicate and same-currency rates, the date range,
   same-date valuations and opening anchors, Crypto and a sale, a trade on a cash account, a sum
@@ -360,7 +365,7 @@ copies the newest balance onto the account, which Rails does only for the forwar
 Blood 0.0.19. Nothing blocked the work.
 
 - **Tape tests and the native modes.** `blood test balance --guard`, `--asan` and `--release`
-  refuse the 20 tape tests (`tape, search and trace require VM execution`), although the other 49
+  refuse the 20 tape tests (`tape, search and trace require VM execution`), although the other 51
   pass. Hence the 300-ledger tests, which run natively.
 - **`for today: i64 in [0, 20810, -3]`** is refused with `untyped_literal`: the loop binder's type
   does not reach the list. Write `[0i64, 20810, -3]`.
