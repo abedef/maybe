@@ -1,0 +1,38 @@
+namespace holding
+
+/// What one share was worth at the end of a day.
+@derive(Copy, Eq, Show)
+pub struct Price {
+    pub date: i64,
+    pub value: money.Money,
+}
+
+/// A market price of one security on one day.
+@derive(Eq, Show)
+pub struct Quote {
+    pub security: str,
+    pub date: i64,
+    pub price: money.Money,
+}
+
+/// Where market prices come from (the `security_prices` table in the Ruby app, which a
+/// background sync fills from a provider; the calculators only read what is stored).
+pub service SecurityPrices {
+    /// The known prices of `security` from `from` to `to`, both included, in any order. When a
+    /// day is listed twice the calculators use the first.
+    fn between(security: str, from: i64, to: i64) -> Vec<Price>;
+}
+
+/// Prices from a list of quotes, in the order given.
+pub layer SecurityPrices.Memory(quotes: [Quote]): SecurityPrices {
+    fn between(security: str, from: i64, to: i64) -> Vec<Price> {
+        [Price { date: q.date, value: q.price } for q in quotes if q.security == security && q.date >= from && q.date <= to]
+    }
+}
+
+/// No market price is known for anything, as for a security that is not listed anywhere.
+pub layer SecurityPrices.Empty: SecurityPrices {
+    fn between(_security: str, _from: i64, _to: i64) -> Vec<Price> {
+        []
+    }
+}

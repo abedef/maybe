@@ -1,0 +1,9 @@
+Package {
+    name: "holding"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "balance", source: .Path { path: "../balance" } }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "money", source: .Path { path: "../money" } }
+    ]
+}

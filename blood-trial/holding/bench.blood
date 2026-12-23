@@ -1,0 +1,48 @@
+namespace holding
+
+/// `securities` securities over `days` days, each with a market price every day and a trade a week.
+priv fn bench_market(securities: u64, days: i64) -> (Vec<Trade>, Vec<Quote>) {
+    let trades: Vec<Trade> = []
+    let quotes: Vec<Quote> = []
+    for s in 0..securities {
+        let security = "SEC$s"
+        for date in 1..=days {
+            let price = money.Money.new(decimal.Decimal.from_i64(100 + date % 50), money.DEFAULT_CURRENCY)
+            if date % 7 == 1 { trades.push(Trade { security: security.clone(), date, qty: decimal.Decimal.TWO, price }) }
+            quotes.push(Quote { security: security.clone(), date, price })
+        }
+    }
+    (trades, quotes)
+}
+
+priv fn bench_forward(mut b: std.perf.Bencher, securities: u64, days: i64) -> u64 {
+    let (trades, quotes) = bench_market(securities, days)
+    let account = Account { currency: money.DEFAULT_CURRENCY }
+    let rows: u64 = 0
+    while b.step() {
+        rows += (forward_at(account, trades, quotes, [], days) ?? []).len()
+    }
+    rows
+}
+
+/// Ten securities for a year: 3,660 rows.
+pub fn bench_forward_year(mut b: std.perf.Bencher) -> u64 {
+    bench_forward(mut b, 10, 365)
+}
+
+/// Ten securities for ten years: 36,510 rows.
+pub fn bench_forward_decade(mut b: std.perf.Bencher) -> u64 {
+    bench_forward(mut b, 10, 3650)
+}
+
+/// Ten securities for ten years, backwards.
+pub fn bench_reverse_decade(mut b: std.perf.Bencher) -> u64 {
+    let (trades, quotes) = bench_market(10, 3650)
+    let account = Account { currency: money.DEFAULT_CURRENCY }
+    let held = [r.clone() for r in forward_at(account, trades, quotes, [], 3650) ?? [] if r.date == 3650]
+    let rows: u64 = 0
+    while b.step() {
+        rows += (reverse_at(account, trades, held, quotes, [], 3650) ?? []).len()
+    }
+    rows
+}

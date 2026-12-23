@@ -1,0 +1,44 @@
+namespace holding
+
+/// How much of a security an account holds.
+@derive(Eq, Show)
+pub struct Position {
+    pub security: str,
+    pub qty: decimal.Decimal,
+}
+
+/// What an account holds now, according to the holdings on record: the quantity of each
+/// security's latest one, whatever its date (`Holding::PortfolioSnapshot` in the Ruby app).
+///
+/// A traded security with no holding on record is included with a quantity of zero. Traded
+/// securities come first, in the order of `trades`; the others follow in order of their ids.
+/// When a security has two latest holdings on one date the first in `held` is used.
+pub fn snapshot(trades: [Trade], held: [Row]) -> Vec<Position> {
+    let positions: Vec<Position> = []
+    let places: Map<str, u64> = Map.new()
+    for t in trades {
+        if places.ensure_str(t.security, positions.len()) < positions.len() { continue }
+        positions.push(Position { security: t.security.clone(), qty: decimal.Decimal.ZERO })
+    }
+    let order = [i for i in 0..held.len()]
+    order.sort_by { a, b =>
+        if held[a].security != held[b].security {
+            std.text.cmp(held[a].security, held[b].security)
+        } else if held[a].date != held[b].date {
+            held[b].date.cmp(held[a].date)
+        } else {
+            a.cmp(b)
+        }
+    }
+    for k in 0..order.len() {
+        let latest = held[order[k]]
+        if k > 0 && held[order[k - 1]].security == latest.security { continue }
+        let place = places.ensure_str(latest.security, positions.len())
+        if place < positions.len() {
+            positions[place].qty = latest.qty
+        } else {
+            positions.push(Position { security: latest.security.clone(), qty: latest.qty })
+        }
+    }
+    positions
+}

@@ -1,0 +1,61 @@
+namespace holding
+
+/// One security held at the end of one day (an unsaved `Holding` record in the Ruby app).
+@derive(Eq, Show)
+pub struct Row {
+    pub security: str,
+    pub date: i64,
+    /// Less than zero when more was sold than the trades account for.
+    pub qty: decimal.Decimal,
+    /// What one share was worth.
+    pub price: decimal.Decimal,
+    /// `qty * price`, rounded.
+    pub amount: decimal.Decimal,
+    /// The currency of `price` and `amount`.
+    pub currency: money.Code,
+}
+
+/// Whether each row that follows one of the same security is dated the day after it.
+priv fn is_daily(rows: [Row]) -> bool {
+    for i in 1..rows.len() {
+        if rows[i].security == rows[i - 1].security && rows[i].date != rows[i - 1].date + 1 { return false }
+    }
+    true
+}
+
+/// Gives every security a row for each day from its first row to `today`, repeating the row
+/// before on days that have none (`Holding.gapfill` in the Ruby app).
+///
+/// Securities come out in the order they first appear in `rows`, each by ascending date. When a
+/// security has two rows on a day the first is used. Rows after `today` are dropped.
+pub fn gapfill(rows: [Row], today: i64) -> Vec<Row>
+    ensures { filled => is_daily(filled) }
+{
+    let by_security: Map<str, Vec<u64>> = Map.new()
+    for i in 0..rows.len() {
+        let group = by_security.ensure_str(rows[i].security, [])
+        by_security.push_at(group, i)
+    }
+    let filled: Vec<Row> = []
+    for group in by_security.values_view() {
+        let first = rows[group[0]].date
+        for i in group {
+            if rows[i].date < first { first = rows[i].date }
+        }
+        if first > today { continue }
+        let days = Vec.filled((today - first + 1).to_u64(), Option<u64>.None)
+        for i in group {
+            if rows[i].date > today { continue }
+            let slot = (rows[i].date - first).to_u64()
+            if days[slot].is_none() { days[slot] = .Some(i) }
+        }
+        let last = group[0]
+        let date = first
+        for day in days {
+            last = day ?? last
+            filled.push(Row { date, security: rows[last].security.clone(), ..rows[last] })
+            date += 1
+        }
+    }
+    filled
+}

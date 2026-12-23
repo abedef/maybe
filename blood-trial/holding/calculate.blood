@@ -1,0 +1,160 @@
+namespace holding
+
+/// A quantity of the security at `place` in a `PriceBook`.
+@derive(Copy)
+priv struct Stake {
+    place: u64,
+    qty: decimal.Decimal,
+}
+
+/// The quantities a calculator carries from day to day, in the order securities joined.
+priv struct Portfolio {
+    stakes: Vec<Stake> = [],
+    /// Where each place of the book is in `stakes`.
+    joined: Vec<Option<u64>>,
+}
+
+priv fn Portfolio.new(securities: u64) -> Portfolio {
+    Portfolio { joined: Vec.filled(securities, Option<u64>.None) }
+}
+
+/// Adds `change` to the quantity at `place`; a security that is not in the portfolio joins it.
+priv fn Portfolio.add(mut p: Portfolio, place: u64, change: decimal.Decimal) fails { std.Overflow } {
+    if p.joined[place] is .Some(i) {
+        p.stakes[i].qty = p.stakes[i].qty.checked_add(change)?
+        return
+    }
+    p.joined[place] = .Some(p.stakes.len())
+    p.stakes.push(Stake { place, qty: change })
+}
+
+/// Adds `change` to the quantity of a security that is in `book`, as every traded one is.
+priv fn Portfolio.change(mut p: Portfolio, book: PriceBook, security: str, change: decimal.Decimal) fails { std.Overflow } {
+    if book.places.index_of_str_opt(security) is .Some(place) { p.add(place, change)? }
+}
+
+/// Pushes a row for each stake that has a price on `date`.
+priv fn value_day(mut rows: Vec<Row>, book: PriceBook, portfolio: Portfolio, date: i64, source: Option<Source>) fails { std.Overflow } {
+    for stake in portfolio.stakes {
+        let .Some(price) = price_at(book, stake.place, date, source) else { continue }
+        rows.push(Row {
+            security: book.securities()[stake.place].clone(),
+            date,
+            qty: stored(stake.qty)?,
+            price,
+            amount: product(stake.qty, price)?,
+            currency: book.currency,
+        })
+    }
+}
+
+/// Calculates an account's daily holdings from its trades alone, starting from nothing
+/// (`Holding::ForwardCalculator#calculate` in the Ruby app).
+///
+/// There is a row for each traded security for each day from the first day it has a price, on
+/// or after `account.first_day`, to today. A day's price is the market price, or else the price
+/// of the first trade that day; on a day with neither, the row before is repeated with its
+/// quantity, price and amount. Prices are converted at today's rate. A trade after today adds
+/// its security but not its quantity. `trades` may be in any order; trades on one date count as
+/// made in the order given.
+pub fn forward(account: Account, trades: [Trade]) -> Vec<Row>
+    needs { balance.Calendar, SecurityPrices, money.Rates }
+    fails { std.Overflow }
+    ensures { rows => is_daily(rows) }
+{
+    let today = balance.Calendar.today()
+    let book = PriceBook.load(account, trades, [], today)?
+    let portfolio = Portfolio.new(book.securities().len())
+    for place in 0..book.securities().len() {
+        portfolio.add(place, decimal.Decimal.ZERO)?
+    }
+    let dates = [t.date for t in trades]
+    let order = chronological(dates)
+    let next: u64 = 0
+    let rows: Vec<Row> = []
+    let date = account.first_day(trades, today)
+    while date <= today {
+        while next < order.len() && trades[order[next]].date == date {
+            let trade = trades[order[next]]
+            portfolio.change(book, trade.security, trade.qty)?
+            next += 1
+        }
+        value_day(mut rows, book, portfolio, date, .None)?
+        date += 1
+    }
+    gapfill(rows, today)
+}
+
+/// Calculates an account's daily holdings backwards from what it holds now: `reverse_from` with
+/// the `snapshot` of `held` (how the Ruby `Holding::Materializer` runs a linked account).
+pub fn reverse(account: Account, trades: [Trade], held: [Row]) -> Vec<Row>
+    needs { balance.Calendar, SecurityPrices, money.Rates }
+    fails { std.Overflow }
+    ensures { rows => is_daily(rows) }
+{
+    try { reverse_from(account, trades, held, snapshot(trades, held))? } catch {
+        // Every security in the snapshot comes from `trades` or `held`, so this arm never runs.
+        UnknownSecurity { .. } => [],
+        _ => ?,
+    }
+}
+
+/// Calculates an account's daily holdings backwards from `portfolio`, what it holds at the end
+/// of today, undoing each day's trades to reach the day before
+/// (`Holding::ReverseCalculator#calculate` in the Ruby app).
+///
+/// `held` is the holdings on record. Today's rows use only the prices of today's holdings, which
+/// are what the provider reported. Any earlier day uses the market price, or else the price of
+/// the first trade that day, or else that of a holding recorded for that day. A security with no
+/// holding today, or no price on a day, repeats the row of the day before it. Trades after today
+/// are not undone. Fails `UnknownSecurity` when there are days to calculate and `portfolio` names
+/// a security that is in neither `trades` nor `held`; of two positions in one security the
+/// quantities add up.
+pub fn reverse_from(account: Account, trades: [Trade], held: [Row], portfolio: [Position]) -> Vec<Row>
+    needs { balance.Calendar, SecurityPrices, money.Rates }
+    fails { std.Overflow, UnknownSecurity }
+    ensures { rows => is_daily(rows) }
+{
+    let today = balance.Calendar.today()
+    let first = account.first_day(trades, today)
+    if first > today { return [] }
+    let book = PriceBook.load(account, trades, held, today)?
+    let current = Portfolio.new(book.securities().len())
+    for position in portfolio {
+        current.add(place_of(book, position.security)?, position.qty)?
+    }
+    let dates = [t.date for t in trades]
+    let order = chronological(dates)
+    // The trades not yet undone are the first `left` of `order`.
+    let left = order.len()
+    while left > 0 && trades[order[left - 1]].date > today { left -= 1 }
+    let rows: Vec<Row> = []
+    let date = today
+    while date >= first {
+        let source: Option<Source> = if date == today { .Some(.Holding) } else { .None }
+        value_day(mut rows, book, current, date, source)?
+        let end = left
+        while left > 0 && trades[order[left - 1]].date == date { left -= 1 }
+        for i in left..end {
+            let trade = trades[order[i]]
+            current.change(book, trade.security, trade.qty.neg())?
+        }
+        date -= 1
+    }
+    gapfill(rows, today)
+}
+
+/// `forward` from data alone: today is `today`, the only market prices are `quotes` and the only
+/// exchange rates are `rates` (the first listed for a day wins in both).
+pub fn forward_at(account: Account, trades: [Trade], quotes: [Quote], move rates: Vec<money.Quote>, today: i64) -> Vec<Row> fails { std.Overflow } {
+    provide { balance.Calendar.Fixed(today), SecurityPrices.Memory(quotes), money.Rates.Memory(move rates) } {
+        forward(account, trades)?
+    }
+}
+
+/// `reverse` from data alone, as `forward_at` is to `forward`.
+pub fn reverse_at(account: Account, trades: [Trade], held: [Row], quotes: [Quote], move rates: Vec<money.Quote>, today: i64) -> Vec<Row> fails { std.Overflow } {
+    provide { balance.Calendar.Fixed(today), SecurityPrices.Memory(quotes), money.Rates.Memory(move rates) } {
+        reverse(account, trades, held)?
+    }
+}

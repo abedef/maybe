@@ -1,0 +1,209 @@
+namespace holding
+
+// What the fixtures cannot express: what the services are asked, failures with their payloads,
+// orders Ruby leaves open, and the pieces on their own.
+
+/// Prices that say what was asked: `from` on day `from` and `to` on day `to`.
+pub layer SecurityPrices.Echo: SecurityPrices {
+    fn between(_security: str, from: i64, to: i64) -> Vec<Price> {
+        [Price { date: day, value: money.Money.new(decimal.Decimal.from_i64(day), money.DEFAULT_CURRENCY) } for day in [from, to]]
+    }
+}
+
+/// Rates that count how often they are asked, by reading a clock that steps at each reading.
+pub layer Rates.Counted: money.Rates needs { std.sys.Clock } {
+    fn find(_from: money.Code, _to: money.Code, date: std.time.Date) -> Option<money.Rate> {
+        let _ = std.sys.Clock.now()
+        (try money.Rate.new(decimal.Decimal.from_i64(std.time.days_from_civil(date)))).ok()
+    }
+}
+
+/// Market prices that count how often they are asked, in the same way.
+pub layer SecurityPrices.Counted: SecurityPrices needs { std.sys.Clock } {
+    fn between(_security: str, _from: i64, _to: i64) -> Vec<Price> {
+        let _ = std.sys.Clock.now()
+        []
+    }
+}
+
+test "market prices are asked for from the first day to today" {
+    let trades = [trade("A", 5, "2", "10 USD")?]
+    provide { balance.Calendar.Fixed(7), SecurityPrices.Echo, money.Rates.Empty } {
+        std.test.assert_eq_str("rows", sketch(forward(usd(), trades)?), "A@4=0x4 A@5=2x10 A@6=2x10 A@7=2x7")
+        let early = Account { first_entry: .Some(3), ..usd() }
+        std.test.assert_eq_str("earlier entry", sketch(forward(early, trades)?), "A@2=0x2 A@3=0x2 A@4=0x2 A@5=2x10 A@6=2x10 A@7=2x7")
+    }
+}
+
+test "market prices are asked once per security, and not at all when there are no days" {
+    let trades = [trade("A", 5, "2", "10 USD")?, trade("B", 5, "2", "10 USD")?, trade("A", 6, "2", "10 USD")?]
+    provide { std.sys.Clock.Test, SecurityPrices.Counted, money.Rates.Empty } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        provide { balance.Calendar.Fixed(9) } { assert forward(usd(), trades)?.len() == 10 }
+        assert std.sys.Clock.Test.reading() == 2
+        provide { balance.Calendar.Fixed(3) } { assert forward(usd(), trades)?.is_empty() }
+        assert std.sys.Clock.Test.reading() == 2
+    }
+}
+
+test "each foreign currency is looked up once, at the rate for today" {
+    let trades = [
+        trade("A", 1, "1", "10 EUR")?,
+        trade("A", 2, "1", "11 EUR")?,
+        trade("B", 2, "1", "5 JPY")?,
+        trade("B", 3, "1", "7 USD")?,
+    ]
+    provide { std.sys.Clock.Test, balance.Calendar.Fixed(4), SecurityPrices.Empty, Rates.Counted } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        std.test.assert_eq_str(
+            "rows",
+            sketch(forward(usd(), trades)?),
+            "A@1=1x40 A@2=2x44 A@3=2x44 A@4=2x44 B@2=1x20 B@3=2x7 B@4=2x7",
+        )
+        assert std.sys.Clock.Test.reading() == 2
+    }
+}
+
+test "the calendar is asked once" {
+    provide { std.sys.Clock.Test, balance.Calendar.Utc, SecurityPrices.Empty, money.Rates.Empty } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        assert forward(usd(), [trade("A", 0, "1", "1 USD")?])?.len() == 1
+        assert std.sys.Clock.Test.reading() == 1
+        assert reverse(usd(), [], [row("A", 0, "1", "1 USD")?])?.len() == 1
+        assert std.sys.Clock.Test.reading() == 2
+    }
+}
+
+test "market prices in memory: both ends included, in the order given, one security" {
+    let quotes = [quote("A", 4, "4 USD")?, quote("B", 3, "9 USD")?, quote("A", 2, "2 USD")?, quote("A", 1, "1 USD")?, quote("A", 5, "5 USD")?]
+    provide { SecurityPrices.Memory(quotes) } {
+        assert SecurityPrices.between("A", 2, 4) == [Price { date: 4, value: cash("4 USD")? }, Price { date: 2, value: cash("2 USD")? }]
+        assert SecurityPrices.between("C", 0, 9).is_empty()
+    }
+}
+
+test "of two prices from one source on one day the first is used" {
+    let quotes = [quote("A", 2, "5 USD")?, quote("A", 2, "6 USD")?]
+    let held = [row("A", 3, "1", "7 USD")?, row("A", 3, "1", "8 USD")?]
+    provide { SecurityPrices.Memory(quotes), money.Rates.Empty } {
+        let book = PriceBook.load(usd(), [trade("A", 1, "1", "3 USD")?, trade("A", 1, "1", "4 USD")?], held, 3)?
+        assert book.price("A", 1, .None)? == Option.Some(cash("3 USD")?)
+        assert book.price("A", 2, .None)? == Option.Some(cash("5 USD")?)
+        assert book.price("A", 3, .None)? == Option.Some(cash("7 USD")?)
+    }
+}
+
+test "an unknown security is named in the failure" {
+    let missing = try {
+        reverse_from_at_day_3([Position { security: "GONE", qty: dec("1")? }])?
+        ""
+    } catch {
+        UnknownSecurity { security } => security.clone(),
+        _ => ?,
+    }
+    assert missing == "GONE"
+}
+
+priv fn reverse_from_at_day_3(portfolio: [Position]) -> Vec<Row> fails { std.Overflow, UnknownSecurity } {
+    provide { balance.Calendar.Fixed(3), SecurityPrices.Empty, money.Rates.Empty } {
+        reverse_from(usd(), [], [], portfolio)?
+    }
+}
+
+test "two positions in one security add up" {
+    let held = [row("A", 3, "1", "7 USD")?]
+    provide { balance.Calendar.Fixed(3), SecurityPrices.Empty, money.Rates.Empty } {
+        let rows = reverse_from(usd(), [], held, [Position { security: "A", qty: dec("1")? }, Position { security: "A", qty: dec("2.5")? }])?
+        std.test.assert_eq_str("rows", sketch(rows), "A@3=3.5x7")
+    }
+}
+
+test "an amount too large for a decimal fails, it does not trap" {
+    let trades = [trade("A", 0, "79228162514264337593543950335", "10 USD")?]
+    let overflowed = try {
+        let _ = forward_at(usd(), trades, [], [], 0)?
+        false
+    } catch {
+        std.Overflow { .. } => true,
+    }
+    assert overflowed
+}
+
+test "an average keeps as many places as fit when a decimal cannot hold all of PostgreSQL's" {
+    // PostgreSQL gives 24 places here (4 of the price, 20 of the rate), which is 30 digits.
+    let rate = money.Rate.new(dec("0.98765432109876543211")?)?
+    let r = row("A", 3, "1", "1 USD")?
+    let trades = [trade("A", 1, "1", "900000.5 EUR")?, trade("A", 2, "1", "900001 EUR")?, trade("A", 3, "1", "900001 EUR")?]
+    provide { money.Rates.Fixed(rate) } {
+        let cost = r.avg_cost(trades, money.DEFAULT_CURRENCY)?
+        // The three costs add up to 2700002.5 times the rate.
+        let exact = dec("2700002.5")?.checked_mul(rate.value())?.checked_div(dec("3")?)?
+        assert cost.amount.scale() == 22
+        assert cost.amount.checked_sub(exact)?.abs().le(dec("0.000000000000000000001")?)
+    }
+}
+
+test "ten thousand buys: a count that fills a whole group of PostgreSQL's digits" {
+    // select avg(p * r) from (select (case when i = 1 then 1.0002 else 1.0001 end)::numeric(19,4) p,
+    //   1.0000000001::numeric r from generate_series(1, 10000) i) t
+    let trades = [trade("A", 1, "1", if i == 0 { "1.0002 EUR" } else { "1.0001 EUR" })? for i in 0..10_000]
+    provide { money.Rates.Fixed(money.Rate.new(dec("1.0000000001")?)?) } {
+        assert row("A", 1, "1", "1 USD")?.avg_cost(trades, money.DEFAULT_CURRENCY)?.amount == dec("1.00010001010001000100")?
+    }
+}
+
+test "a percentage too large for a decimal fails, it does not trap" {
+    let trend = Trend { current: cash("79228162514264337593543950335 USD")?, previous: cash("0.0001 USD")? }
+    let overflowed = try {
+        let _ = trend.percent()?
+        false
+    } catch {
+        std.Overflow { .. } => true,
+    }
+    assert overflowed
+}
+
+test "numbers with more than four places are rounded half away from zero" {
+    // Ruby's columns never hold more than four, so no fixture case can.
+    let rows = forward_at(usd(), [trade("A", 0, "2.00005", "0.00025 USD")?], [], [], 0)?
+    std.test.assert_eq_str("rounded up", sketch(rows), "A@0=2.0001x0.0003")
+    let sold = forward_at(usd(), [trade("A", 0, "-2.00005", "1 USD")?], [], [], 0)?
+    std.test.assert_eq_str("rounded down", sketch(sold), "A@0=-2.0001x1")
+}
+
+test "a snapshot lists traded securities as given, then the others by id" {
+    let trades = [trade("T", 9, "1", "1 USD")?, trade("C", 1, "1", "1 USD")?, trade("T", 1, "1", "1 USD")?]
+    let held = [row("Z", 1, "1", "1 USD")?, row("B", 2, "2", "1 USD")?, row("B", 2, "3", "1 USD")?, row("C", 1, "4", "1 USD")?, row("B", 1, "5", "1 USD")?]
+    let got = snapshot(trades, held)
+    let want = [("T", "0"), ("C", "4"), ("B", "2"), ("Z", "1")]
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i].security == want[i].0 && got[i].qty == dec(want[i].1)?
+    }
+}
+
+test "gapfill sorts, fills to today, keeps the first of two rows on a day and drops later ones" {
+    let rows = [row("B", 3, "1", "1 USD")?, row("A", 4, "2", "2 USD")?, row("A", 2, "3", "3 USD")?, row("A", 4, "9", "9 USD")?, row("A", 6, "8", "8 USD")?, row("C", 6, "7", "7 USD")?, row("D", 9, "7", "7 USD")?]
+    std.test.assert_eq_str("filled", sketch(gapfill(rows, 5)), "B@3=1x1 B@4=1x1 B@5=1x1 A@2=3x3 A@3=3x3 A@4=2x2 A@5=2x2")
+    assert gapfill([], 5).is_empty()
+}
+
+test "is_daily, the rule in the contracts, refuses a gap, a repeat and a step back" {
+    assert is_daily([])
+    assert is_daily([row("A", 1, "1", "1 USD")?, row("A", 2, "1", "1 USD")?, row("B", 1, "1", "1 USD")?])
+    assert !is_daily([row("A", 1, "1", "1 USD")?, row("A", 3, "1", "1 USD")?])
+    assert !is_daily([row("A", 1, "1", "1 USD")?, row("A", 1, "1", "1 USD")?])
+    assert !is_daily([row("A", 2, "1", "1 USD")?, row("A", 1, "1", "1 USD")?])
+}
+
+@budget(max_heap_allocs: 0)
+priv fn price_without_allocating(book: PriceBook) -> Option<money.Money> fails { UnknownSecurity } {
+    book.price("A", 1, .None)?
+}
+
+test "looking a price up allocates nothing" {
+    provide { SecurityPrices.Empty, money.Rates.Empty } {
+        let book = PriceBook.load(usd(), [trade("A", 1, "1", "3 USD")?], [], 3)?
+        assert price_without_allocating(book)? == Option.Some(cash("3 USD")?)
+    }
+}
