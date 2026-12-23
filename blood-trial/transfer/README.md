@@ -17,6 +17,10 @@ Rails gives a credit card payment two different kinds depending on how the trans
 
 The second looks like a bug: an automatically matched loan payment is not counted as spending, as the comment on `loan_payment` in `transaction.rb` says it should be. To fix it, read the inflow's account in `Ledger.auto_match`; the oracle fixture would then have to be regenerated from a fixed Rails.
 
+## Decision needed: transactions that cannot be deleted
+
+In Rails, deleting a transaction that has been rejected twice in the same role (say, an inflow whose first two suggested outflows were both dismissed) fails with `ActiveRecord::InvalidForeignKey`: `has_one :rejected_transfer_as_inflow, dependent: :destroy` removes one row, and the foreign key of the second refuses. `Ledger.delete_transaction` reproduces this as the failure `RejectedTwice`. To fix it, drop the check; Rails would need `has_many`, or `on_delete: :cascade` as `transfers` has.
+
 ## Files
 
 | File | Contents |
@@ -51,7 +55,7 @@ provide { money.Currencies.File(path), transfer.ExchangeRates.Memory(quotes) } {
 - `Ledger.candidates(family) -> Vec<Candidate> needs { ExchangeRates }`. `Candidate { pair, days_apart: DaysApart, rejected }`. Ordered by days apart, then the inflow's place in `transactions`, then the outflow's.
 - `Ledger.candidates_of(transaction) -> Vec<Candidate> needs { ExchangeRates }`.
 - `Ledger.auto_match(family) -> Vec<Match> needs { ExchangeRates }`. `Match { pair, inflow_kind, outflow_kind }`.
-- `Ledger.record(matches)`; `Ledger.confirm(pair)`, `unlink(pair)` and `reject(pair)`, each failing `NotLinked { pair }`; `Ledger.delete_transaction(id)`.
+- `Ledger.record(matches)`; `Ledger.confirm(pair)`, `unlink(pair)` and `reject(pair)`, each failing `NotLinked { pair }`. `confirm` checks the rules again, as `update!` does, and also fails `Refused { problems }`. `Ledger.delete_transaction(id) fails { RejectedTwice }`.
 - `problems(inflow: Party, outflow: Party, links) -> Vec<Problem>`: every rule broken, in Rails' order; `problem.message()` is Rails' text. `Party` is `.Missing`, `.Unposted(id)` (no entry) or `.Posted { transaction, side }`. `Ledger.side(id) -> Option<Side>` builds the side.
 - `draft(accounts, family, request) -> Draft needs { money.Currencies, ExchangeRates } fails { AccountNotFound, money.UnknownCurrency, Refused, std.Overflow }`. `Refused { problems }`.
 - `Kind.for_account(kind)`, `Kind.purpose()`, `Account.transfer_title()`, `is_liability()`, `is_categorizable()`.
@@ -59,9 +63,10 @@ provide { money.Currencies.File(path), transfer.ExchangeRates.Memory(quotes) } {
 - `service ExchangeRates { fn find(from, to, date) -> Option<decimal.Decimal> }`. Layers: `Memory(quotes)`, `Empty`.
 - `Kind.from_name`, `AccountStatus.from_name` read the names Rails stores and fail `UnknownKind`, `UnknownAccountStatus`.
 
-Two rules for callers:
+Three rules for callers:
 
-- Transaction ids are unique and account ids are unique.
+- Transaction ids, account ids and rejected pairs are unique.
+- Amounts are as the database stores them: at most 4 decimal places. Rounding an amount on the way in belongs to whoever saves entries (`draft` does it for the two it makes).
 - For matching, `ExchangeRates` must answer from **stored** rates only. The Ruby query never fetches a missing rate. The Ruby creator does, so `draft` may be given a layer that fetches.
 
 Dates are day numbers, as in `balance`. The account type is `balance.AccountKind`.
@@ -70,7 +75,7 @@ Dates are day numbers, as in `balance`. The account type is `balance.AccountKind
 
 ```sh
 bin/dx test                                    # the gate, from the repository root
-cd blood-trial && blood test transfer          # this package: 25 tests
+cd blood-trial && blood test transfer          # this package: 28 tests
 blood bench transfer
 ```
 
@@ -85,10 +90,11 @@ The script first replays `transfer.json` through Rails and stops if any transcri
 
 ## Tests
 
-- **Fixtures.** 25 cases from the 22 Ruby tests (one test has four steps) and 381 from Rails: 252 matching, 44 creating, 36 describing, 31 validating, 9 kinds, 9 changes to a transfer. None is skipped. The tests pin the number of cases and of expected fields compared (39 and 2,652), run at two values of today, and fail on an expected field they do not know.
+- **Fixtures.** 25 cases from the 22 Ruby tests (one test has four steps) and 525 from Rails: 339 matching, 64 creating, 36 describing, 49 validating, 9 kinds, 28 changes to a transfer. Twelve of the matching cases hold 360 converted pairs within a few ten-thousandths of a 5% bound. None is skipped. The tests pin the number of cases and of expected fields compared (39 and 3,628), run at two values of today, and fail on an expected field they do not know. `ties_change_pairs` and `ties_change_count` are checked one way only: when the ledger listed backwards gives another result here, Rails must have seen one too.
 - **Laws** (`laws_tests.blood`, with `verify`): matching agrees with the query written as nested loops (1,500 ledgers); no transaction is used twice and no rejected pair is chosen; a candidate is passed over only for one at least as close; every candidate is a valid transfer; after recording the matches there is nothing left to match; a rejected match does not come back; the order of the ledger changes only the order of ties; moving every date changes nothing; the tolerance agrees with cross-multiplying; a drafted transfer is one matching would find. One more test checks that the generated ledgers contain matches, conflicts, rejections and conversions.
 - **By hand** (`matching_tests.blood`, `ledger_tests.blood`): when a rate is asked for, the layers, the widest decimals, a rounding tie no stored amount can reach (checked in psql), and failures with their contents.
-- **Mutation check.** 55 one-line breaks of the code were tried. 51 failed a test at once; one test and two oracle cases were added to catch three more. The last, removing the zero check in `is_within_tolerance`, changes no result, so nothing can catch it.
+- **Mutation check.** An audit by a second agent tried 92 one-line breaks of the code; 90 fail a test. The other two change no result: removing the zero check in `is_within_tolerance`, and the fallback kind for an account that is not in the ledger. Each contract, the refined type, each rates layer and each law was also broken on purpose, and each caught its own break.
+- **Audit.** The same audit ran 144 new inputs through Rails and found four differences, all fixed: a whole amount with a rate of 13 or more places, a rate written with trailing zeros, deleting a transaction rejected twice, and confirming a transfer that has become invalid. A further 850 generated ledgers (not kept) then agreed.
 
 ## Differences from Ruby
 
@@ -99,6 +105,7 @@ The script first replays `transfer.json` through Rails and stops if any transcri
 5. **Numbers.** A rate has at most about 28 significant digits; the Ruby column has no limit. A product too large for a `Decimal` fails `std.Overflow` before the rules are checked, where Rails would report a broken rule first.
 6. **`Transfer#name` with no inflow account** ("Transfer") is not ported: a title always has an account.
 7. **`transfer_match_candidates` for an unknown transaction** is an empty list.
+8. **Not ported:** `Transaction#transfer?` and `#transfer`, `Transfer#sync_account_later`, and the building of a missing transaction in `TransferMatchesController`.
 
 ## Blood features used
 
@@ -136,6 +143,6 @@ The script first replays `transfer.json` through Rails and stops if any transcri
 | `blood check`, `blood lint transfer` | no findings |
 | `blood lint --dead transfer` | the benchmarks and their helpers; everything else is reached only by tests, since no application calls the package yet |
 | `blood map --smells transfer` | highest complexity 11, `transfer.unmatched` |
-| `blood test transfer --guard`, `--asan`, `--release` | 25 passed each |
-| `blood test transfer --slowest 5` | slowest 760 ms, the tolerance law |
-| `blood bench transfer` | one year (2,190 transactions) 0.35 ms, ten years 3.8 ms, one tolerance check 0.57 µs |
+| `blood test transfer --guard`, `--asan`, `--release` | 28 passed each |
+| `blood test transfer --slowest 5` | slowest 4.0 s, the Rails cases, with other work running on the machine; then 710 ms, the tolerance law |
+| `blood bench transfer` | one year (2,190 transactions) 0.34 ms, ten years 4.3 ms, one tolerance check 0.58 µs |

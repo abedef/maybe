@@ -92,6 +92,27 @@ test "a ratio exactly half a unit below 0.95 rounds up into range" {
     assert !is_within_tolerance(dec("1.89999999999999999998")?, decimal.Decimal.TWO, decimal.Decimal.ONE)
 }
 
+test "the zeros a number is written with change nothing" {
+    // 1.05 and a trace, which 16 places of quotient lose and 18 keep. The amounts have 4 places
+    // in the database however they are written here; see auto-match-253 to 259 in the oracle.
+    let long = dec("1.00000000000001")?
+    assert !is_within_tolerance(dec("-21000000000000.2101")?, dec("20000000000000")?, long)
+    assert !is_within_tolerance(dec("-21000000000000.2101")?, dec("20000000000000.0000")?, long)
+    let inflow = dec("-105000000000000.0002")?
+    let outflow = dec("100000000000000.0001")?
+    assert is_within_tolerance(inflow, outflow, decimal.Decimal.ONE)
+    assert is_within_tolerance(inflow, outflow, dec("1.00000000000000000000")?)
+    assert is_within_tolerance(dec("-21000000002100.0009")?, dec("20000000000000.00000000")?, dec("1.0000000001")?)
+}
+
+test "an amount with more places than the column keeps them all in the quotient" {
+    // Checked in psql: SELECT 21.000000000000000901 / 20.0000 <= 1.05 is false (18 places), and
+    // with 21.0000000000000009 it is true (16 places).
+    let twenty = decimal.Decimal.from_i64(20)
+    assert !is_within_tolerance(dec("21.000000000000000901")?, twenty, decimal.Decimal.ONE)
+    assert is_within_tolerance(dec("21.0000000000000009")?, twenty, decimal.Decimal.ONE)
+}
+
 test "a leading digit is a power of 10000 and a digit below 10000" {
     // 12345.6789 is 1 * 10000 and a bit; 0.00056 is 5.6 * 10000^-1, so 5; 0.00001 is 1000 * 10000^-2.
     let whole = leading(uint.U512.from_u64(123_456_789), 4)

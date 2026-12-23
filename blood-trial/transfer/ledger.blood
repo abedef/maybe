@@ -13,7 +13,7 @@ pub enum Status { Pending, Confirmed }
 pub struct Link { pub pair: Pair, pub status: Status = .Pending }
 
 /// Everything matching reads. The order of `transactions` breaks ties between equally close
-/// pairs. Transaction ids are unique, and so are account ids.
+/// pairs. Transaction ids are unique, and so are account ids and rejected pairs.
 @derive(Show)
 pub struct Ledger {
     pub accounts: Vec<Account> = [],
@@ -26,6 +26,10 @@ pub struct Ledger {
 /// No transfer is recorded for the pair.
 @derive(Eq, Show)
 pub struct NotLinked { pub pair: Pair }
+
+/// The transaction is the inflow, or the outflow, of more than one rejected pair.
+@derive(Eq, Show)
+pub struct RejectedTwice { pub id: str }
 
 priv fn Ledger.set_kind(mut l: Ledger, id: str, kind: Kind) {
     for t in mut l.transactions {
@@ -53,9 +57,14 @@ pub fn Ledger.record(mut l: Ledger, matches: [Match]) {
     }
 }
 
-/// Marks a recorded transfer as agreed (`Transfer#confirm!`).
-pub fn Ledger.confirm(mut l: Ledger, pair: Pair) fails { NotLinked } {
+/// Marks a recorded transfer as agreed (`Transfer#confirm!`). As in the Ruby app this checks the
+/// rules again, even when the transfer is confirmed already: editing one of its transactions can
+/// have broken them. Fails `Refused`, changing nothing, when one is broken.
+pub fn Ledger.confirm(mut l: Ledger, pair: Pair) fails { NotLinked, Refused } {
     let at = l.link_at(pair)?
+    let others = [k.clone() for k in l.links if k.pair != pair]
+    let broken = problems(party(l, pair.inflow), party(l, pair.outflow), others)
+    if !broken.is_empty() { fail Refused { problems: broken } }
     l.links[at].status = .Confirmed
 }
 
@@ -75,7 +84,19 @@ pub fn Ledger.reject(mut l: Ledger, pair: Pair) fails { NotLinked } {
 
 /// Deletes a transaction with every transfer and rejection it is part of. As in the Ruby app,
 /// the transaction at the other end of a deleted transfer keeps its kind.
-pub fn Ledger.delete_transaction(mut l: Ledger, id: str) {
+///
+/// Fails `RejectedTwice`, changing nothing, when more than one rejected pair has it as the
+/// inflow, or more than one as the outflow. That is a bug in the Ruby app, kept on purpose: it
+/// removes one rejection per role, and a foreign key then refuses the delete. See the README.
+pub fn Ledger.delete_transaction(mut l: Ledger, id: str) fails { RejectedTwice } {
+    let as_inflow: u64 = 0
+    let as_outflow: u64 = 0
+    for p in l.rejected {
+        if p.inflow == id { as_inflow += 1 }
+        if p.outflow == id { as_outflow += 1 }
+    }
+    if as_inflow > 1 || as_outflow > 1 { fail RejectedTwice { id: id.clone() } }
+
     l.transactions.retain { t => t.id != id }
     l.links.retain { k => k.pair.inflow != id && k.pair.outflow != id }
     l.rejected.retain { p => p.inflow != id && p.outflow != id }

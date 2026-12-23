@@ -56,6 +56,10 @@ pub fn Problem.message(p: Problem) -> str {
     }
 }
 
+/// The transfer breaks these rules, so it was not made or not confirmed.
+@derive(Eq, Show)
+pub struct Refused { pub problems: Vec<Problem> }
+
 /// In one currency the amounts must add up to nothing, and which of them is negative is not
 /// checked. In two currencies only the signs are checked, never the size.
 priv fn are_opposite(inflow: Side, outflow: Side) -> bool {
@@ -93,6 +97,15 @@ pub fn problems(inflow: Party, outflow: Party, links: [Link]) -> Vec<Problem> {
         _ => (),
     }
     found
+}
+
+/// One end of a recorded transfer. A transaction the ledger does not hold counts as one with no
+/// entry.
+priv fn party(l: Ledger, transaction: str) -> Party {
+    match l.side(transaction) {
+        .Some(side) => .Posted { transaction: transaction.clone(), side: side.clone() },
+        .None => .Unposted(transaction.clone()),
+    }
 }
 
 /// What the rules read about a transaction, or `.None` when it or its account is not in the

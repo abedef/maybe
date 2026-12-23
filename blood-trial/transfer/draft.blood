@@ -31,10 +31,6 @@ pub struct Draft { pub outflow: NewTransaction, pub inflow: NewTransaction }
 @derive(Eq, Show)
 pub struct AccountNotFound { pub id: str }
 
-/// The request would break these rules.
-@derive(Eq, Show)
-pub struct Refused { pub problems: Vec<Problem> }
-
 /// The first amount too large for the `decimal(19,4)` column amounts are stored in.
 priv const AMOUNT_LIMIT: i64 = 1_000_000_000_000_000
 

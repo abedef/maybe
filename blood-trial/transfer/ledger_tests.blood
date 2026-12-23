@@ -21,6 +21,7 @@ test "a change to a transfer that does not exist fails and changes nothing" {
         false
     } catch {
         NotLinked { pair: missing } => missing == backwards,
+        Refused { .. } => false,
     }
     assert named
     assert (try l.unlink(backwards)).is_err()
@@ -69,4 +70,23 @@ test "a refused request lists the rules it breaks" {
             assert missing == "z"
         }
     }
+}
+
+test "a transaction rejected twice in one role cannot be deleted, and nothing changes" {
+    // The oracle has the same cases; this checks the id in the failure too.
+    let l = Ledger { accounts: two_accounts(), links: [Link { pair: pair("i", "o") }], rejected: [pair("i", "o"), pair("i", "p"), pair("p", "i")] }
+    for id in ["i", "o", "p"] { l.transactions.push(usd(id, "a", 0, "5")?) }
+    let named = try {
+        l.delete_transaction("i")?
+        ""
+    } catch {
+        RejectedTwice { id } => id.clone(),
+    }
+    assert named == "i"
+    assert l.transactions.len() == 3 && l.links.len() == 1 && l.rejected.len() == 3
+    // Once in each role is allowed.
+    l.delete_transaction("p")?
+    assert l.transactions.len() == 2 && l.links.len() == 1 && l.rejected == [pair("i", "o")]
+    l.delete_transaction("i")?
+    assert l.links.is_empty() && l.rejected.is_empty()
 }

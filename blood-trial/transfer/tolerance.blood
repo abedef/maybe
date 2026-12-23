@@ -36,6 +36,13 @@ priv fn leading(mantissa: uint.U512, scale: u64) -> Leading {
     Leading { place, digit: digit.to_u64_wrapping() }
 }
 
+/// The decimal places PostgreSQL sees in a stored amount: those of its `decimal(19,4)` column,
+/// however few the number needs. An amount that never was in a column may have more.
+priv fn stored_places(amount: decimal.Decimal) -> u64 {
+    let column: u8 = balance.SCALE
+    std.num.max(amount.normalize().scale(), column).to_u64()
+}
+
 /// How many decimal places PostgreSQL gives `a / b` (`select_div_scale` in numeric.c): enough
 /// for 16 significant digits by its estimate, and no fewer than either operand has.
 priv fn quotient_scale(a: Leading, a_scale: u64, b: Leading, b_scale: u64) -> u64 {
@@ -45,8 +52,9 @@ priv fn quotient_scale(a: Leading, a_scale: u64, b: Leading, b_scale: u64) -> u6
 }
 
 /// Whether `inflow` is within 5% of `outflow` converted at `rate`, ignoring every sign. The
-/// ratio is rounded as PostgreSQL rounds it, half away from zero, before it is compared. False
-/// when the converted outflow is zero.
+/// ratio is rounded as PostgreSQL rounds it, half away from zero, before it is compared. How
+/// many zeros a number is written with makes no difference. False when the converted outflow is
+/// zero.
 pub fn is_within_tolerance(inflow: decimal.Decimal, outflow: decimal.Decimal, rate: decimal.Decimal) -> bool {
     let received = magnitude(inflow)
     let converted = magnitude(outflow).wrapping_mul(magnitude(rate))
@@ -64,7 +72,13 @@ pub fn is_within_tolerance(inflow: decimal.Decimal, outflow: decimal.Decimal, ra
 
     // round(a / b * 10^places) is between low and high when
     // 2 * a * 10^places + b is at least 2 * b * low and less than 2 * b * (high + 1).
-    let places = quotient_scale(leading(received, received_scale), received_scale, leading(converted, converted_scale), converted_scale)
+    // Rails stores a rate without trailing zeros.
+    let places = quotient_scale(
+        leading(received, received_scale),
+        stored_places(inflow),
+        leading(converted, converted_scale),
+        stored_places(outflow) + rate.normalize().scale().to_u64(),
+    )
     let unit = pow10(places - 2)
     let low = unit.wrapping_mul(uint.U512.from_u64(95))
     let past_high = unit.wrapping_mul(uint.U512.from_u64(105)).wrapping_add(uint.U512.ONE)

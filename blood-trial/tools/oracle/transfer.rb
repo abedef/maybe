@@ -216,12 +216,17 @@ class TransferOracle
     def op_confirm(input)
       find_transfer(input).confirm!
       state
+    rescue ActiveRecord::RecordInvalid => e
+      state.merge("error" => "invalid", "messages" => e.record.errors.full_messages)
     end
 
-    # What `entry.destroy` does (the Ruby test's way of deleting a transaction).
+    # What `entry.destroy` does (the Ruby test's way of deleting a transaction). The savepoint is
+    # what a failed DELETE leaves in place, so the state after an error is the real one.
     def op_delete_transaction(input)
-      Transaction.find(id(input["transaction"])).entry.destroy
+      ActiveRecord::Base.transaction(requires_new: true) { Transaction.find(id(input["transaction"])).entry.destroy }
       state
+    rescue ActiveRecord::InvalidForeignKey => e
+      state.merge("error" => e.class.name)
     end
 
     def state
@@ -257,6 +262,15 @@ class TransferCases
     descriptions
     lifecycle
     random_ledgers
+    stored_scales
+    near_bounds
+    calendar
+    two_families
+    more_ties
+    more_validations
+    more_creations
+    more_changes
+    fractional_ledgers
   end
 
   private
@@ -545,6 +559,186 @@ class TransferCases
         match("crowded ledger #{seed}", transactions, accounts: accounts,
               transfers: pairs.first(1).map { |i, o| link(i, o) }, rejected: pairs.drop(1).map { |i, o| no(i, o) },
               rates: currencies.uniq.size == 1 ? [] : rates)
+      end
+    end
+
+    # The amount columns are decimal(19,4), so PostgreSQL sees 4 decimal places however an amount
+    # is written, and those places count towards the scale of the quotient. Rails writes a rate
+    # without trailing zeros.
+    def stored_scales
+      long = "1.00000000000001"
+      fx("whole outflow, 14-place rate: 18 places tell 1.05 and a trace from 1.05", "20000000000000", "-21000000000000.2101", long)
+      fx("the same outflow written with 4 places", "20000000000000.0000", "-21000000000000.2101", long)
+      fx("whole outflow, 14-place rate: 1.05 exactly", "20000000000000", "-21000000000000.2100", long)
+      fx("one-place outflow, 13-place rate: a trace over 1.05 is lost at 17 places", "90000000000000.0", "-94500000000000.9451", "1.0000000000001")
+      fx("whole amounts, 14-place rate, a trace under 0.95", "200000000000000", "-190000000000001.8999", long)
+      fx("a rate written with trailing zeros keeps no extra places", "100000000000000.0001", "-105000000000000.0002", "1.00000000000000000000")
+      fx("a rate of 1.4 written with trailing zeros", "71428571428571.4286", "-105000000000000.0003", "1.400000000000000000000000")
+      fx("a whole outflow written with 8 places", "20000000000000.00000000", "-21000000002100.0009", "1.0000000001")
+      fx("a rate with 22 places puts the smallest amounts at 0.95", "0.0001", "-0.0001", "1.0526315789473684210526")
+      fx("a rate one unit higher in the 22nd place", "0.0001", "-0.0001", "1.0526315789473684210527")
+      fx("the smallest amounts just past 0.95", "0.0001", "-0.0001", "1.0526315789473684211")
+      fx("the smallest amounts at 1.05", "0.0001", "-0.0001", "0.9523809523809523809524")
+      fx("the smallest amounts just past 1.05", "0.0001", "-0.0001", "0.952380952380952380")
+      fx("a very small rate against the largest outflow", "999999999999999.9999", "-100", "0.0000000000001")
+      fx("a very large rate against the smallest outflow", "0.0001", "-99999999", "1000000000000")
+      fx("a rate for a zero outflow", "0", "-100", "1.4")
+      fx("a zero inflow", "100", "0", "1.4")
+      fx("negative rate exactly at the lower bound", "100", "-95", "-1")
+    end
+
+    # Converted pairs within a few ten-thousandths of a bound, each on days of its own, so every
+    # pair is decided by the query alone. Amounts are written with 0 to 4 places and rates with up
+    # to 20, large enough that the rounding of the quotient decides some of them.
+    def near_bounds
+      12.times do |seed|
+        rng = Random.new(5000 + seed)
+        transactions, rates = [], []
+        30.times do |n|
+          day = -7 * n
+          places = rng.rand(5)
+          out = BigDecimal(rng.rand(10**(places + 1)..10**(places + 8 + rng.rand(7)))) / 10**places
+          rate_places = rng.rand(21)
+          factor = BigDecimal(rng.rand(1..(3 * 10**rate_places))) / 10**rate_places
+          bound = BigDecimal(rng.rand(2).zero? ? "0.95" : "1.05")
+          inn = (out * factor * bound).round(4) + BigDecimal(rng.rand(-1..1)) / 10_000
+          next if inn <= 0 || inn >= 10**15 || out >= 10**15
+          rates << rate("USD", "CAD", day, factor.to_s("F"))
+          transactions << txn("o#{n}", "a", day, out.to_s("F").delete_suffix(".0"), "USD")
+          transactions << txn("i#{n}", "b", day, "-" + inn.to_s("F").delete_suffix(".0"), "CAD")
+        end
+        match("converted pairs near the bounds #{seed}", transactions, rates: rates)
+      end
+    end
+
+    # Days counted from TODAY to a calendar date.
+    def on(year, month, day) = (Date.new(year, month, day) - TransferOracle::TODAY).to_i
+
+    def calendar
+      { "leap February, 4 days" => [ [ 2024, 2, 27 ], [ 2024, 3, 2 ] ], "leap February, 5 days" => [ [ 2024, 2, 27 ], [ 2024, 3, 3 ] ],
+        "plain February, 4 days" => [ [ 2025, 2, 26 ], [ 2025, 3, 2 ] ], "year end, 4 days" => [ [ 2024, 12, 30 ], [ 2025, 1, 3 ] ],
+        "year end, 5 days, inflow first" => [ [ 2025, 1, 4 ], [ 2024, 12, 30 ] ], "far future, 4 days" => [ [ 2039, 12, 30 ], [ 2040, 1, 3 ] ],
+        "before 2000, 4 days, inflow first" => [ [ 2000, 1, 2 ], [ 1999, 12, 29 ] ] }.each do |name, (out, inn)|
+        pair = [ txn("o", "a", on(*out), "5"), txn("i", "b", on(*inn), "-5") ]
+        match(name, pair)
+        valid(name, "i", "o", pair)
+      end
+    end
+
+    def two_families
+      accounts = [ account("a"), account("b", "CreditCard"), account("c", "Loan", family: "other"), account("d", family: "other"), account("e", family: "other", status: "disabled") ]
+      transactions = [ txn("o", "a", 0, "5"), txn("i", "b", 0, "-5"), txn("p", "c", 0, "5"), txn("j", "d", 1, "-5"), txn("k", "e", 0, "-5"), txn("z", "d", 0, "0") ]
+      %w[home other].each do |family|
+        add("auto_match", "two families with the same amounts: #{family}",
+            { "family" => family, "accounts" => accounts, "transactions" => transactions, "transfers" => [], "rejected" => [], "rates" => [] })
+      end
+    end
+
+    def more_ties
+      match("tie: four days before and four days after", [ txn("o", "a", 0, "5"), txn("j", "b", 4, "-5"), txn("i", "b", -4, "-5") ])
+      match("tie: listed latest first", [ txn("i", "b", 2, "-5"), txn("j", "b", 1, "-5"), txn("k", "b", 0, "-5"), txn("o", "a", 2, "5"), txn("p", "a", 1, "5"), txn("q", "a", 0, "5") ])
+      match("tie: the first pair is rejected", [ txn("o", "a", 0, "5"), txn("i", "b", 0, "-5"), txn("j", "b", 0, "-5"), txn("p", "a", 0, "5") ], rejected: [ no("i", "o") ])
+      match("tie: outflows on two sides of the inflow, later one listed first", [ txn("p", "a", 1, "5"), txn("o", "a", -1, "5"), txn("i", "b", 0, "-5") ])
+      match("a closer converted pair beats an exact one", [ txn("o", "a", 0, "100"), txn("usd", "b", 1, "-100"), txn("cad", "b", 0, "-133", "CAD") ], rates: [ rate("USD", "CAD", 0, "1.4") ])
+      match("one outflow, inflows in three currencies", [ txn("o", "a", 0, "100"), txn("eur", "b", 0, "-90", "EUR"), txn("cad", "b", 0, "-140", "CAD"), txn("gbp", "b", 0, "-80", "GBP") ],
+            rates: [ rate("USD", "EUR", 0, "0.9"), rate("USD", "CAD", 0, "1.4"), rate("USD", "GBP", 0, "0.8") ])
+      match("an inflow already used as an outflow elsewhere", [ txn("o", "a", 0, "5"), txn("i", "b", 0, "-5"), txn("p", "a", 1, "5") ], transfers: [ link("p", "i") ])
+      match("a bigger transfer later in the ledger", [ txn("o", "a", 0, "5"), txn("p", "a", 0, "0.0001"), txn("j", "b", 0, "-0.0001"), txn("i", "b", 0, "-5") ])
+    end
+
+    def more_validations
+      ok = [ txn("o", "a", 0, "5"), txn("i", "b", 0, "-5") ]
+      bare = { "id" => "bare", "account" => nil, "kind" => "standard" }
+      valid("two transactions without entries", "bare", "bare2", [ bare, bare.merge("id" => "bare2") ])
+      valid("one entryless transaction twice", "bare", "bare", [ bare ])
+      valid("taken inflow, no outflow", "i", nil, ok, transfers: [ link("i", "o") ])
+      valid("entryless outflow that is taken", "i", "bare", ok + [ bare, txn("j", "b", 0, "-5") ], transfers: [ link("j", "bare") ])
+      valid("two currencies, both zero", "i", "o", [ txn("o", "a", 0, "0"), txn("i", "b", 0, "0", "CAD") ])
+      valid("two currencies, both positive", "i", "o", [ txn("o", "a", 0, "5"), txn("i", "b", 0, "5", "CAD") ])
+      valid("two currencies, both negative", "i", "o", [ txn("o", "a", 0, "-5"), txn("i", "b", 0, "-5", "CAD") ])
+      valid("two currencies in one account", "i", "o", [ txn("o", "a", 0, "5"), txn("i", "a", 0, "-7", "CAD") ])
+      valid("one currency, both positive", "i", "o", [ txn("o", "a", 0, "5"), txn("i", "b", 0, "5") ])
+      valid("largest amounts", "i", "o", [ txn("o", "a", 0, "999999999999999.9999"), txn("i", "b", 0, "-999999999999999.9998") ])
+      valid("two families, one of them disabled, five days", "i", "o", [ txn("o", "a", 5, "5"), txn("i", "b", 0, "-5") ],
+            accounts: [ account("a", status: "disabled"), account("b", family: "other") ])
+    end
+
+    def more_creations
+      usd = account("a")
+      cad = account("b", currency: "CAD")
+      creation("negative tie rounds away from zero", usd, account("b"), "-0.00005")
+      creation("just under a tie", usd, account("b"), "2.00004999999999999999")
+      creation("tie on an even digit", usd, account("b"), "0.00025")
+      creation("converted tie on an even digit", usd, cad, "0.0005", rates: [ rate("USD", "CAD", 0, "0.5") ])
+      creation("negative amount converted on a tie", usd, cad, "-0.0003", rates: [ rate("USD", "CAD", 0, "0.5") ])
+      creation("a product with more than 28 digits", usd, cad, "987654321012.3456", rates: [ rate("USD", "CAD", 0, "1.23456789012345678901") ])
+      creation("a product with more than 28 digits, just under a tie", usd, cad, "100000000000", rates: [ rate("USD", "CAD", 0, "1.000000000000000499999999") ])
+      creation("a product with more than 28 digits, on a tie", usd, cad, "100000000000", rates: [ rate("USD", "CAD", 0, "1.0000000000000005") ])
+      creation("source rounds to nothing, destination does not", usd, cad, "0.00004", rates: [ rate("USD", "CAD", 0, "100") ])
+      creation("converts up to the first amount too large", usd, cad, "999999999999999.9999", rates: [ rate("USD", "CAD", 0, "1.00000000000000001") ])
+      creation("too large but converts to little", usd, cad, "1000000000000000", rates: [ rate("USD", "CAD", 0, "0.0001") ])
+      creation("zero in one currency spelled two ways", account("a", currency: "usd"), account("b"), "0")
+      creation("mixed case code", account("a", currency: "Usd"), account("b", currency: "cAd"), "10", rates: [ rate("USD", "CAD", 0, "1.4") ])
+      creation("to itself with an unknown currency", account("a", currency: "ZZZ"), account("b"), "100", destination: "a")
+      creation("to itself with nothing to move", usd, account("b"), "0", destination: "a")
+      creation("yen has no cents but keeps them", usd, account("b", currency: "JPY"), "10.55", rates: [ rate("USD", "JPY", 0, "150.123") ])
+      creation("names are kept as they are", account("a", name: "Épargne  \"A\" & co "), account("b", "Loan", name: "貸付 #1"), "1")
+      creation("loan to credit card", account("a", "Loan"), account("b", "CreditCard"), "1")
+      creation("credit card to loan", account("a", "CreditCard"), account("b", "Loan"), "1")
+      creation("leap day", usd, cad, "100", rates: [ rate("USD", "CAD", on(2024, 2, 29), "1.5"), rate("USD", "CAD", on(2024, 3, 1), "9") ], day: on(2024, 2, 29))
+    end
+
+    def more_changes
+      transactions = [ txn("o", "a", 0, "5", kind: "one_time"), txn("i", "b", 0, "-5", kind: "one_time"), txn("p", "a", 0, "5", kind: "cc_payment"), txn("j", "b", 1, "-5") ]
+      world = { "accounts" => two, "transactions" => transactions, "transfers" => [], "rejected" => [] }
+      delete = ->(name, id, **rest) { add("delete_transaction", name, world.merge(rest.transform_keys(&:to_s)).merge("transaction" => id)) }
+      delete.("an inflow rejected twice cannot be deleted", "i", rejected: [ no("i", "o"), no("i", "p") ])
+      delete.("an outflow rejected twice cannot be deleted", "o", rejected: [ no("i", "o"), no("j", "o") ])
+      delete.("an inflow rejected twice cannot be deleted, matched or not", "i", transfers: [ link("i", "o") ], rejected: [ no("i", "o"), no("i", "p") ])
+      delete.("rejected once in each role", "i", rejected: [ no("i", "o"), no("p", "i") ])
+      delete.("another transaction is rejected twice", "o", rejected: [ no("i", "o"), no("i", "p") ])
+      delete.("in one transfer in each role", "i", transfers: [ link("i", "o"), link("p", "i", "pending") ])
+      delete.("not in any transfer", "j", transfers: [ link("i", "o") ])
+      both = world.merge("transfers" => [ link("i", "o"), link("p", "i", "pending") ], "inflow" => "i", "outflow" => "o")
+      %w[reject destroy confirm].each { |op| add(op, "#{op} a transfer whose inflow is the outflow of another", both) }
+      # confirm! is an update!, so it checks the rules again: a transfer can stop being valid when
+      # one of its transactions is edited.
+      confirm = lambda do |name, out, inn, transfers: [ link("i", "o", "pending") ], accounts: two, rejected: []|
+        add("confirm", name, { "accounts" => accounts, "transactions" => [ out, inn, txn("p", "a", 0, "5"), txn("j", "b", 0, "-5") ],
+                               "transfers" => transfers, "rejected" => rejected, "inflow" => "i", "outflow" => "o" })
+      end
+      out, inn = txn("o", "a", 0, "5"), txn("i", "b", 0, "-5")
+      confirm.("confirm after an amount was edited", out, txn("i", "b", 0, "-6"))
+      confirm.("confirm after a date was edited", out, txn("i", "b", 5, "-5"))
+      confirm.("confirm after everything was edited", out, txn("i", "a", 9, "-6"))
+      confirm.("confirm again after an amount was edited", out, txn("i", "b", 0, "-6"), transfers: [ link("i", "o") ])
+      confirm.("confirm when the inflow is in two transfers", out, inn, transfers: [ link("i", "o", "pending"), link("i", "p") ])
+      confirm.("confirm when the outflow is in two transfers", out, inn, transfers: [ link("i", "o", "pending"), link("j", "o") ])
+      confirm.("confirm two currencies of any size", out, txn("i", "b", 4, "-999", "CAD"))
+      confirm.("confirm a rejected pair in disabled accounts", out, inn, rejected: [ no("i", "o") ],
+               accounts: [ account("a", status: "disabled"), account("b", status: "disabled") ])
+      add("reject", "reject keeps other rejections", world.merge("transfers" => [ link("i", "o") ], "rejected" => [ no("j", "o"), no("o", "i") ], "inflow" => "i", "outflow" => "o"))
+    end
+
+    # Fractional amounts, long rates and wider date ranges than random_ledgers.
+    def fractional_ledgers
+      40.times do |seed|
+        rng = Random.new(9000 + seed)
+        accounts = %w[a b c].map { |name| account(name, TYPES.sample(random: rng), status: %w[active active active draft].sample(random: rng)) }
+        codes = %w[USD EUR JPY]
+        base = { "USD" => 1.to_d, "EUR" => "0.9173".to_d, "JPY" => "151.37219".to_d }
+        spread = 4 + rng.rand(10)
+        rates = codes.permutation(2).flat_map do |from, to|
+          (0...spread).filter_map { |day| rate(from, to, day, (base[to] / base[from] * (BigDecimal(rng.rand(985..1015)) / 1000)).round(4 + rng.rand(12)).to_s("F")) if rng.rand(8) > 0 }
+        end
+        transactions = Array.new(6 + rng.rand(14)) do |i|
+          code = codes.sample(random: rng)
+          size = (%w[12.3456 1999.99 0.5].sample(random: rng).to_d * base[code] * (BigDecimal([ 1000, 1000, 1000, 950, 1050, 1030 ].sample(random: rng)) / 1000)).round(4)
+          txn("t#{i}", accounts.sample(random: rng)["id"], rng.rand(spread), (rng.rand(2).zero? ? size : -size).to_s("F"), code, kind: %w[standard one_time].sample(random: rng))
+        end
+        outs, ins = transactions.partition { |t| !t["amount"].start_with?("-") }
+        pairs = outs.empty? || ins.empty? ? [] : Array.new(rng.rand(6)) { [ ins.sample(random: rng)["id"], outs.sample(random: rng)["id"] ] }.uniq
+        match("fractional ledger #{seed}", transactions, accounts: accounts, rejected: pairs.map { |i, o| no(i, o) }, rates: rates)
       end
     end
 end

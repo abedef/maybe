@@ -30,7 +30,7 @@ order by |i.date - o.date|
 - Currency codes are compared exactly, letter case included.
 - The rate is the one for the **outflow's** day and direction. No other day, no inverse, no fetching from a provider.
 - Signs are dropped from the ratio, so a negative rate matches by size.
-- `round(x, s)` is half away from zero. `s` is PostgreSQL's quotient scale (`select_div_scale`): write each number in base 10000, with `w` the place and `d` the value of its leading digit. Then `q = w(a) - w(b) - (1 if d(a) <= d(b) else 0)` and `s = max(16 - 4q, decimal places of a, decimal places of b)`. Near the bounds that is 16 or 20 places, more for a long rate. `105000000000000.0002 / 100000000000000.0001` is over 1.05 but rounds to it, and matches.
+- `round(x, s)` is half away from zero. `s` is PostgreSQL's quotient scale (`select_div_scale`): write each number in base 10000, with `w` the place and `d` the value of its leading digit. Then `q = w(a) - w(b) - (1 if d(a) <= d(b) else 0)` and `s = max(16 - 4q, decimal places of a, decimal places of b)`. An amount always counts 4 places, its column's, however it is written; a rate counts its own without trailing zeros, as Rails stores it; a product counts the sum. So `s` is above 16 once a rate has 13 or more places. Near the bounds that is 16 or 20 places, more for a long rate. `105000000000000.0002 / 100000000000000.0001` is over 1.05 but rounds to it, and matches.
 - A rejected pair is still a candidate. The list for picking a match by hand shows it; automatic matching skips it.
 
 The candidates **of one transaction** are those with it as the inflow if its amount is negative, else as the outflow.
@@ -85,10 +85,11 @@ Input: family, source account id, destination account id, date, amount.
 
 - type: from the outflow's kind: `loan_payment`, `cc_payment` -> `liability_payment`, anything else -> `transfer`.
 - name: `"Payment to X"` or `"Transfer to X"` by the inflow's account; date and size are the inflow's; it can carry a category when the inflow's account is a Loan.
-- confirm: status becomes `confirmed`.
+- confirm: the rules under Validity are checked again, leaving the transfer itself out of the "taken" ones. If one is broken (a transaction was edited, or is in a second transfer), `RecordInvalid` and nothing changes, even when the status is `confirmed` already. Otherwise the status becomes `confirmed`.
 - destroy: both kinds become `standard`, the transfer is deleted.
 - reject: record the rejection unless it exists, then destroy.
 - deleting a transaction deletes its transfers and rejections, but the **other** transaction keeps its kind.
+- a transaction that is the inflow of two or more rejected pairs, or the outflow of two or more, cannot be deleted: Rails removes one rejection per role (`has_one ... dependent: :destroy`) and the foreign key of the next refuses, `ActiveRecord::InvalidForeignKey`. Nothing changes.
 
 ## What touches the outside
 
