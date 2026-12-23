@@ -4,7 +4,7 @@ How an account's opening anchor, current anchor and reconciliations are created,
 
 The Ruby managers write to the database. Here each is a function over a `Ledger` held in memory that returns the changes to make. The only service is the calendar.
 
-Specification: `../spec/anchor.md`, with 15 bugs and surprises found in the original. Fixtures: `../fixtures/anchor.json` and `../fixtures/anchor_oracle.json`.
+Specification: `../spec/anchor.md`, with 16 bugs and surprises found in the original. Fixtures: `../fixtures/anchor.json` and `../fixtures/anchor_oracle.json`.
 
 ## Decision needed: moving an opening anchor
 
@@ -50,7 +50,8 @@ Rules for callers, also on `Ledger`:
 - Entry ids are unique, no two valuations share a day, no two balances share a day and a currency, and the currency is not blank.
 - Of several anchors of a kind the first in `entries` counts. List valuations in id order to agree with Rails.
 - `balances` needs only the days a reconciliation reads: the new day, and that of the entry it changes.
-- `Refused.changes` is what Rails has already saved when it fails: at most the opening anchor, and only for a balance of 10^15. Apply it to match Rails exactly; ignore it to change nothing.
+- `Refused.changes` is what Rails saves although it fails: the opening anchor, for a balance of 10^15, or the cached balance, when the valuation on today has no name. Apply it to match Rails exactly; ignore it to change nothing.
+- An entry's name or currency may be blank (pass NULL as empty text). Such an entry is refused when it is changed, as in Rails.
 
 Dates are `series.Day`; entry kinds and account types are those of `balance`.
 
@@ -58,19 +59,20 @@ Dates are `series.Day`; entry kinds and account types are those of `balance`.
 
 ```sh
 bin/dx test                              # the gate, from the repository root
-cd blood-trial && blood test anchor      # this package: 17 tests
+cd blood-trial && blood test anchor      # this package: 19 tests
 blood bench -k set_current
 bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/anchor.rb    # regenerate the oracle fixture
 ```
 
 ## Tests
 
-- **Fixtures.** 52 cases from the 24 Ruby tests of the managers (31 cases, since some hold several) and the 21 name tests, and 713 from Rails: 647 with one to four calls, 37 new accounts, 29 names. After each call the changes are applied and the whole ledger, the result and all the reading methods are compared with what Rails stored and said. The tests pin the number of cases, calls (42 and 1,110) and fields (152 and 16,933), and fail on a field they do not know.
+- **Fixtures.** 52 cases from the 24 Ruby tests of the managers (31 cases, since some hold several) and the 21 name tests, and 951 from Rails: 859 with one to five calls, 63 new accounts, 29 names. After each call the changes are applied and the whole ledger, the result and all the reading methods are compared with what Rails stored and said. The tests pin the number of cases, calls (42 and 1,624) and fields (152 and 24,823), and fail on a field they do not know.
 - **Skip list.** Two cases, `o-calls-313` and `o-calls-314`, are answered differently on purpose (difference 2). They must differ in exactly the fields the list names, at the call it names. The same calls with a fresh account object each time, `o-calls-319` and `o-calls-320`, agree.
 - **Laws** (`laws_tests.blood`, 600 ledgers each): setting the balance does what its strategy says and touches one entry at most; setting it again changes no entry; a new or dated opening anchor comes before every other entry, and is refused exactly when the date is not; a preview tells what the reconciliation then does, and what is not cash stays the same; the order of entries does not matter; amounts are stored with 4 places. One more test checks that the generated ledgers reach each situation.
-- **By hand** (`anchor_tests.blood`): the exact list and order of changes, what is left when nothing needs saving, the half-saved failure, overflow of `Decimal`, unknown ids, `Calendar.Utc`.
-- **Mutation check.** 58 one-line breaks; 56 fail a test (one of them only after a case was added for it). The other two change no result: rounding an account's balance before or after using it as the opening balance, and reporting a taken day once per valuation on it, which needs two valuations on one day.
-- **Larger comparison** (not kept): 3,000 more generated ledgers from other seeds, 6,476 calls in all, agreed with Rails.
+- **By hand** (`anchor_tests.blood`): the exact list and order of changes, what is left when nothing needs saving, the two half-saved failures, what is blank, overflow of `Decimal`, unknown ids, `Calendar.Utc`.
+- **Mutation check** (by a second agent, who audited the port). 138 one-line breaks, one at a time; all fail a test. Two survived at first: one was a branch no caller could reach, now removed, the other a loan whose balance is too large while its initial balance fits, now an oracle case.
+- **Fresh cases.** The audit added the last 238 oracle cases. 42 of them failed: the port did not check an entry's name and currency when changing it, and took only ASCII spaces for blank. Both are fixed.
+- **Larger comparison** (not kept): 4,000 more generated ledgers from other seeds, after those fixes, agreed with Rails.
 
 ## Differences from Ruby
 
@@ -82,8 +84,7 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/anchor.rb    # re
 6. **An unknown entry id fails `EntryNotFound`.** In Ruby the caller holds the record.
 7. **Form text is not read here.** Rails turns an amount that is no number into 0, and an empty `initial_balance` into 0; pass numbers, or `.None` for an empty field.
 8. **Numbers.** `Decimal` has about 28 significant digits. Adding amounts with more than 13 decimal places to amounts near 10^15 can round before the final rounding.
-9. **Blank names.** `trim` decides what is blank; Ruby's `blank?` may know more Unicode spaces.
-10. **Not ported:** the log warning when the current balance falls back to the cached one, and `opening_balance_money`, which raises in Rails.
+9. **Not ported:** the log warning when the current balance falls back to the cached one, and `opening_balance_money`, which raises in Rails.
 
 ## Blood features used
 
@@ -115,6 +116,6 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/anchor.rb    # re
 | `blood check`, `blood lint anchor` | no findings |
 | `blood lint --dead anchor` | the benchmark and its helper; everything else is reached only by tests, since no application calls the package yet |
 | `blood map --smells anchor` | highest complexity 10, `anchor.broken_rules` |
-| `blood test anchor --guard`, `--asan`, `--release` | 17 passed each |
-| `blood test anchor --slowest 5` | slowest 182 ms, the Rails cases; then 170 ms, the order law |
+| `blood test anchor --guard`, `--asan`, `--release` | 19 passed each |
+| `blood test anchor --slowest 5` | slowest 201 ms, the Rails cases; then 178 ms, the order law |
 | `blood bench -k set_current` | 8.4 µs to set the balance of an account with 3,650 transactions |

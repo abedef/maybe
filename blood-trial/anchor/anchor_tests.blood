@@ -58,6 +58,25 @@ test "a cached balance that does not fit leaves the opening anchor to be saved" 
     }
 }
 
+test "a valuation without a name is refused, and Rails sets the cached balance all the same" {
+    let house = Ledger { account: usd_account(.Property, 5), entries: [Entry { name: " ", ..usd_entry("r", .Reconciliation, 0, 5) }] }
+    let nameless = Problem.Invalid([.NameMissing])
+    provide { balance.Calendar.Fixed(TODAY) } {
+        let ten = decimal.Decimal.from_i64(10)
+        assert (try house.set_current_balance(ten)).err() == .Some(Refused { problem: nameless.clone(), changes: [cached(10)] })
+        let r = Reconciliation { balance: .Some(ten), date: .Some(at_day(0)) }
+        assert try { house.reconcile(r)?; false } catch { Refused { problem, changes } => problem == nameless && changes.is_empty(), EntryNotFound { .. } => false }
+    }
+}
+
+test "blank is what Unicode calls white space" {
+    assert is_blank("")
+    assert is_blank(" \t\n\r\u{b}\u{c}\u{85}\u{a0}\u{2003}\u{2028}\u{202f}\u{3000}")
+    // A zero width space is none, in Ruby as here.
+    assert !is_blank("\u{200b}")
+    assert !is_blank(" a ")
+}
+
 test "amounts beyond what a decimal can add are too large, not a trap" {
     let huge = decimal.Decimal.MAX
     let l = Ledger {

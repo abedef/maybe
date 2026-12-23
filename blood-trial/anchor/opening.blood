@@ -31,7 +31,7 @@ priv fn change_opening(l: Ledger, r: OpeningRequest, today: series.Day) -> Appli
         return move_anchor(l, at, r.date ?? l.entries[at].date, r.balance, today)?
     }
     let date = r.date ?? default_date(oldest, today)
-    let made = new_valuation(l, .OpeningAnchor, Draft { date: .Some(date), amount: .Some(r.balance) }, today)?
+    let made = new_valuation(l, .OpeningAnchor, Draft { date: .Some(date), amount: .Some(r.balance), currency: l.account.currency.clone() }, today)?
     Applied { changes: [move made], changes_made: true }
 }
 
@@ -68,9 +68,9 @@ pub struct Opened {
 /// balance starts out as cash, whatever its type.
 pub fn NewAccount.open(a: NewAccount) -> Opened needs { balance.Calendar } fails { Refused } {
     let broken: Vec<Rule> = []
-    if a.name.trim().is_empty() { broken.push(.NameMissing) }
+    if is_blank(a.name) { broken.push(.NameMissing) }
     if a.balance is .None { broken.push(.BalanceMissing) }
-    if a.currency.trim().is_empty() { broken.push(.CurrencyMissing) }
+    if is_blank(a.currency) { broken.push(.CurrencyMissing) }
     let .Some(asked) = a.balance else { fail Refused { problem: .Invalid(broken) } }
     if !broken.is_empty() { fail Refused { problem: .Invalid(broken) } }
 

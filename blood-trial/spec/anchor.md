@@ -29,10 +29,14 @@ Checked in this order; all broken rules are reported as `Validation failed: a, b
 | Rule | Message |
 |---|---|
 | date is set | Date can't be blank |
+| name is not blank | Name can't be blank |
 | amount is set | Amount can't be blank |
+| currency is not blank | Currency can't be blank |
 | a valuation is alone on its day in the account | Date has already been taken |
 | date is set (again, by the comparison rule) | Date can't be blank |
 | date > today - 30 years | Date must be greater than YYYY-MM-DD |
+
+"Blank" is empty or nothing but Unicode white space. The rules hold for a change to an existing entry too, so one stored without a name (only possible past the model) cannot be changed. An anchor keeps its own currency, which is checked; a reconciliation puts the account's in its place first.
 
 Then the amount is rounded to 4 places, half away from zero. At 10^15 or more PostgreSQL refuses it (`numeric field overflow`). "n years ago" keeps month and day; February 29 becomes February 28.
 
@@ -57,7 +61,7 @@ Validation and database errors are **raised**, not returned.
 2. **Manual cash account (Depository, CreditCard) without a reconciliation, on any day.** `set_opening_balance(opening balance + (balance - cached balance))`, no date. `changes_made` is always true.
 3. **Any other manual account.** Reconcile on today. `changes_made` is always true.
 
-Then the cached balance becomes `balance`, rounded. `cash_balance` is not touched. Every error is caught and returned with `success? = false`; the cached balance is then unchanged.
+Then the cached balance becomes `balance`, rounded. `cash_balance` is not touched. Every error is caught and returned with `success? = false`; the cached balance is then unchanged, except in way 3: the reconciliation returns its error instead of raising it, so the cached balance is set all the same (see surprise 16).
 
 ## Reconciling: `reconcile_balance(balance, date, entry or nothing, dry_run)`
 
@@ -105,6 +109,7 @@ An unknown kind is named like a reconciliation.
 1. **Several anchors of one kind.** Nothing forbids them. `.first` orders by the valuation's id, a random UUID. The port takes the first in the list; the oracle gives valuations rising ids.
 2. **Two valuations on one day.** The rule is a validation without a unique index, so concurrent requests can make them. `find_by` then picks either. Not ported: the port takes days to be unique.
 3. **Entries without a date.** The column allows NULL, the model does not. Not ported.
+4. **An account without a cached balance.** The same: the column allows NULL, the model does not. Not ported.
 
 ## Bugs and surprises in the original
 
@@ -125,6 +130,7 @@ Each was seen in Rails; the fixture file has a case, or an entry under `observat
 13. **`changes_made?` is not reliable.** It is always true for manual accounts, and for an anchor asked again for an amount with more than 4 places.
 14. **An old anchor blocks its account.** Once an opening anchor is 30 years old its amount cannot be changed, so neither can the balance of a cash account that depends on it. The default date for a new anchor can also fall outside the limit.
 15. **A linked account with another valuation on today cannot be updated:** the current anchor would share the day.
+16. **A refused valuation on today still changes the cached balance.** When a non-cash account has a valuation on today without a name, `set_current_balance` returns `success? = false`, `changes_made? = true` and the error, asks for no sync, and has set `accounts.balance`. If the amount does not fit the column either, nothing is saved and that error is returned instead. (Cases "the valuation on today is named ...".) The model does not let such a valuation be made, so it takes data written past it.
 
 ## Regenerating
 

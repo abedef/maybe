@@ -64,27 +64,30 @@ pub fn Ledger.apply(mut l: Ledger, changes: [Change], new_id: str) {
 priv const MAX_AGE_YEARS: i64 = 30
 
 /// The values an entry is about to be saved with.
-@derive(Copy)
-priv struct Draft { date: Option<series.Day>, amount: Option<decimal.Decimal> }
+priv struct Draft { date: Option<series.Day>, amount: Option<decimal.Decimal>, currency: str }
 
-/// What `Entry` validates. `at` is the entry's place when it exists already.
+/// Whether another valuation than the entry at `at` is on `date`.
+priv fn is_taken(l: Ledger, date: series.Day, at: Option<u64>) -> bool {
+    for i in 0..l.entries.len() {
+        if at != .Some(i) && l.entries[i].kind.is_valuation() && l.entries[i].date == date { return true }
+    }
+    false
+}
+
+/// What `Entry` validates. `at` is the entry's place when it exists already: it keeps its name,
+/// which is checked with the rest. A new entry is a valuation and always has a name.
 priv fn broken_rules(l: Ledger, d: Draft, at: Option<u64>, today: series.Day) -> Vec<Rule> {
     let broken: Vec<Rule> = []
     if d.date is .None { broken.push(.DateMissing) }
+    if at is .Some(i) && is_blank(l.entries[i].name) { broken.push(.NameMissing) }
     if d.amount is .None { broken.push(.AmountMissing) }
+    if is_blank(d.currency) { broken.push(.CurrencyMissing) }
     let .Some(date) = d.date else {
         broken.push(.DateMissing)
         return broken
     }
     let is_valuation = if at is .Some(i) { l.entries[i].kind.is_valuation() } else { true }
-    if is_valuation {
-        for i in 0..l.entries.len() {
-            if at != .Some(i) && l.entries[i].kind.is_valuation() && l.entries[i].date == date {
-                broken.push(.DateTaken)
-                break
-            }
-        }
-    }
+    if is_valuation && is_taken(l, date, at) { broken.push(.DateTaken) }
     let limit = today.years_before(MAX_AGE_YEARS)
     if date <= limit { broken.push(.DateTooOld(limit)) }
     broken
@@ -98,12 +101,12 @@ priv fn checked(l: Ledger, d: Draft, at: Option<u64>, today: series.Day) -> (ser
     (date, storable(amount)?)
 }
 
-/// A new valuation in the account's currency.
+/// A new valuation.
 priv fn new_valuation(l: Ledger, kind: balance.EntryKind, d: Draft, today: series.Day) -> Change fails { Refused }
     requires kind.is_valuation()
 {
     let (date, amount) = checked(l, d, .None, today)?
-    .CreateValuation { kind, date, name: valuation_name(kind, l.account.kind), amount, currency: l.account.currency.clone() }
+    .CreateValuation { kind, date, name: valuation_name(kind, l.account.kind), amount, currency: d.currency.clone() }
 }
 
 /// Gives an anchor another amount and date. An anchor that already has them is not saved, so not
@@ -112,6 +115,6 @@ priv fn move_anchor(l: Ledger, at: u64, date: series.Day, amount: decimal.Decima
     let e = l.entries[at]
     let changes_made = e.amount != amount || e.date != date
     if e.amount == rounded(amount)? && e.date == date { return Applied { changes: [], changes_made } }
-    let (day, kept) = checked(l, Draft { date: .Some(date), amount: .Some(amount) }, .Some(at), today)?
+    let (day, kept) = checked(l, Draft { date: .Some(date), amount: .Some(amount), currency: e.currency.clone() }, .Some(at), today)?
     Applied { changes: [.UpdateEntry { id: e.id.clone(), date: day, amount: kept, currency: e.currency.clone() }], changes_made }
 }

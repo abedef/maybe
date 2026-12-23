@@ -59,9 +59,17 @@ pub fn Problem.message(p: Problem) -> str {
 @derive(Eq, Show)
 pub struct Refused {
     pub problem: Problem,
-    /// What the Ruby app has already saved when it fails. Empty except for one case, in
+    /// What the Ruby app saves although it fails. Empty except for two cases, in
     /// `set_current_balance`. Leave these out to change nothing at all.
     pub changes: Vec<Change> = [],
+}
+
+/// Whether there is nothing but white space, Unicode's included, as Rails' `blank?` has it.
+priv fn is_blank(s: str) -> bool {
+    for c: u32 in s.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return false }
+    }
+    true
 }
 
 /// The first amount too large for the `decimal(19,4)` columns.

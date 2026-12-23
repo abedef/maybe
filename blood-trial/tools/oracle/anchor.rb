@@ -216,6 +216,7 @@ class AnchorCases
   TODAY = "2025-06-15"
   OVERFLOW = "1000000000000000"
   CODES = %w[USD EUR JPY].freeze
+  VALUATION_KINDS = %w[reconciliation opening_anchor current_anchor].freeze
 
   attr_reader :cases
 
@@ -230,6 +231,9 @@ class AnchorCases
     repeated
     random_ledgers
     other_currencies
+    blank_texts
+    edges
+    wide_ledgers
   end
 
   private
@@ -477,6 +481,108 @@ class AnchorCases
           end
         end
         calls("ledger #{seed}", account(pick.(TYPES + %w[Depository CreditCard Depository]), amount.(), currency: code, linked: rng.rand(3).zero?), entries, steps, balances: balances, today: today.iso8601)
+      end
+    end
+
+    # Entries that break a rule besides those on dates and amounts, and names that only look filled in.
+    def blank_texts
+      nameless = ->(*fields, name: "") { entry(*fields).merge("name" => name) }
+      [ "", "  ", "\u00a0\u3000", "\t\n\v\f\r" ].each do |name|
+        shown = name.inspect
+        calls("change an opening anchor named #{shown}", account, [ nameless.("a", "opening_anchor", "2025-01-10", name: name) ], [ set_opening("100"), set_opening("7"), set_opening("7", "1990-01-01") ])
+        calls("cash, adjust an opening anchor named #{shown}", account, [ nameless.("a", "opening_anchor", "2025-01-10", name: name) ], [ set_current("1000"), set_current("7") ])
+        calls("linked, change a current anchor named #{shown}", account(linked: true), [ nameless.("c", "current_anchor", "2025-06-14", name: name) ], [ set_current("7") ])
+        calls("the valuation on today is named #{shown}", account("Property"), [ nameless.("r", "reconciliation", TODAY, name: name) ], [ set_current("1400"), set_current("100") ])
+        [ false, true ].each do |dry|
+          calls("#{dry ? "preview" : "save"}: an entry named #{shown}", account, [ nameless.("t", "transaction", "2025-06-01", name: name), nameless.("r", "reconciliation", "2025-06-10", name: name) ],
+                [ reconcile("5", TODAY, entry: "t", dry_run: dry), reconcile("5", "2025-06-10", dry_run: dry), reconcile(nil, nil, entry: "r", dry_run: dry), reconcile("100", "2025-06-10", entry: "r", dry_run: dry) ])
+        end
+        add("open", "a name of #{shown}", { "today" => TODAY, "account" => { "name" => name, "type" => "Vehicle", "currency" => "USD", "balance" => "1" } })
+        add("open", "a currency of #{shown}", { "today" => TODAY, "account" => { "name" => "New", "type" => "Vehicle", "currency" => name, "balance" => "1" } })
+      end
+      calls("the valuation on today has no name and the amount is too large", account("Property"), [ nameless.("r", "reconciliation", TODAY) ], [ set_current(OVERFLOW) ])
+      # An anchor keeps its own currency, so that is validated too; a reconciliation replaces it.
+      calls("change an opening anchor without a currency", account, [ entry("a", "opening_anchor", "2025-01-10", "100", "") ], [ set_opening("100"), set_opening("7"), set_current("9") ])
+      calls("change a current anchor without name and currency", account(linked: true), [ nameless.("c", "current_anchor", "2025-06-14", "100", "") ], [ set_current("7") ])
+      calls("no name, no currency, day taken", account(linked: true), [ nameless.("c", "current_anchor", "2025-06-14", "100", ""), entry("r", "reconciliation", TODAY) ], [ set_current("7") ])
+      calls("no name, no currency, too old", account, [ nameless.("a", "opening_anchor", "1990-01-10", "100", "") ], [ set_opening("7") ])
+      calls("reconcile an entry without a currency", account, [ entry("r", "reconciliation", "2025-06-10", "100", "") ], [ reconcile("100", "2025-06-10", entry: "r") ])
+    end
+
+    def edges
+      # Text is copied and compared as it is: letter case, SQL wildcards, quotes.
+      calls("currencies that differ in case", account(currency: "usd"), [ entry("r", "reconciliation", "2025-06-10", "100", "USD") ], [ reconcile("100", "2025-06-10"), reconcile("6", TODAY) ],
+            balances: [ balance("2025-06-10", "5", "3", "USD"), balance("2025-06-10", "50", "30", "usd"), balance(TODAY, "8", "2", "Usd") ])
+      calls("a currency with wildcards", account(currency: "U%_"), [], [ reconcile("6", TODAY), set_current("7") ], balances: [ balance(TODAY, "8", "2", "USD"), balance("2025-06-10", "9", "1", "U%_") ])
+      calls("a name with wildcards and quotes", account, [ entry("a", "opening_anchor", "2025-01-10").merge("name" => "100%_\\ 'x' \"y\" \u00e9") ], [ set_opening("7"), reconcile("8", "2025-01-10") ])
+      # Rounding: ties of either sign, next to a tie, and a difference that is itself a tie.
+      %w[-0.00005 -0.00004999 -0.00015 0.00015 0.0001 -0.0001 0.00000000000000000001 -2.67495 2.67485 -999999999999999.9999 -999999999999999.99994 -999999999999999.99995 -0].each do |amount|
+        calls("opening balance #{amount}", account, [ entry("a", "opening_anchor", "2025-01-10", "0") ], [ set_opening(amount), set_opening(amount) ])
+        calls("current balance #{amount}, cash with an anchor of 0.0001", account("CreditCard", "0.0002"), [ entry("a", "opening_anchor", "2025-01-10", "0.0001") ], [ set_current(amount), set_current(amount) ])
+        calls("reconcile at #{amount} with cash below zero", account("Loan"), [], [ reconcile(amount, TODAY, dry_run: true), reconcile(amount, TODAY) ], balances: [ balance(TODAY, "-10.0001", "-20.0003") ])
+        add("open", "open a loan of 0.0001 with #{amount}", { "today" => TODAY, "account" => { "name" => "New", "type" => "Loan", "currency" => "KWD", "balance" => "0.0001", "initial_balance" => amount } })
+      end
+      calls("cash, the moved anchor just fits", account("Depository", "-0.0001"), [ entry("a", "opening_anchor", "2025-01-10", "0") ], [ set_current("999999999999999.9998") ])
+      calls("cash, the moved anchor just does not fit", account("Depository", "-0.0001"), [ entry("a", "opening_anchor", "2025-01-10", "0") ], [ set_current("999999999999999.9999") ])
+      calls("cash, the moved anchor just does not fit below zero", account("Depository", "0.0001"), [ entry("a", "opening_anchor", "2025-01-10", "0") ], [ set_current("-999999999999999.9999") ])
+      calls("the largest split of a balance", account("Investment"), [], [ reconcile("999999999999999.9999", TODAY), reconcile("-999999999999999.9999", TODAY) ], balances: [ balance(TODAY, "-499999999999999.9999", "499999999999999.9999") ])
+      # Month ends, leap days and years: the default date, the limit and the day before.
+      %w[2025-03-31 2026-02-28 2026-03-01 2028-02-28 2028-02-29 2028-03-01 2100-03-01 2025-12-31 2026-01-01].each do |today|
+        on = Date.iso8601(today)
+        calls("defaults on #{today}", account, [], [ { "op" => "read" }, set_opening("1") ], today: today)
+        calls("oldest entry around two years before #{today}", account, [ entry("t", "transaction", (on - 2.years + 1).iso8601) ], [ { "op" => "read" }, set_opening("1") ], today: today)
+        calls("limit on #{today}", account("Property"), [ entry("r", "reconciliation", (on - 30.years + 2).iso8601) ],
+              [ reconcile("1", (on - 30.years).iso8601), reconcile("2", (on - 30.years + 1).iso8601, entry: "r"), set_opening("3") ], today: today)
+      end
+      %w[2024-03-01 2025-03-01 2025-01-01 2025-05-01].each { |date| calls("read: a transaction on #{date}", account, [ entry("t", "transaction", date) ], [ { "op" => "read" } ]) }
+      # Ties on a day, and entries of every kind on it.
+      calls("everything on one day", account("Investment"), [ entry("t", "transaction", TODAY), entry("u", "trade", TODAY), entry("r", "reconciliation", TODAY), entry("v", "transaction", TODAY) ],
+            [ reconcile("5", TODAY), set_current("6"), reconcile("7", TODAY, entry: "u"), reconcile("8", TODAY, entry: "v"), set_opening("9", TODAY) ])
+      calls("a trade moves onto a valuation's day", account("Investment"), [ entry("u", "trade", "2025-06-01"), entry("r", "reconciliation", TODAY) ], [ reconcile("7", TODAY, entry: "u"), reconcile("8", "1990-01-01", entry: "u") ])
+      calls("a preview of a new day keeps the old day's figures", account("Crypto"), [ entry("a", "opening_anchor", "2025-06-05") ], [ reconcile("7", TODAY, entry: "a", dry_run: true), reconcile("7", nil, entry: "a", dry_run: true), reconcile(nil, "2025-06-05", entry: "a", dry_run: true) ],
+            balances: [ balance("2025-06-05", "0", "0"), balance(TODAY, "3", "5") ])
+      # The balance is refused by its column although the opening balance would fit.
+      { "a small initial balance" => "5", "an initial balance of 0" => "0" }.each do |label, amount|
+        [ OVERFLOW, "-999999999999999.99995" ].each { |much| add("open", "a loan of #{much} with #{label}", { "today" => TODAY, "account" => { "name" => "New", "type" => "Loan", "currency" => "USD", "balance" => much, "initial_balance" => amount } }) }
+      end
+      add("open", "a loan with no name, a balance too large and an initial balance", { "today" => TODAY, "account" => { "name" => "", "type" => "Loan", "currency" => "USD", "balance" => OVERFLOW, "initial_balance" => "5" } })
+      # A linked account looks at no other valuation, a manual one at no current anchor.
+      calls("linked, then its anchor is reconciled away", account("Investment", linked: true), [ entry("c", "current_anchor", TODAY, "5", "EUR") ], [ reconcile("6", "2025-06-01"), reconcile("7", TODAY), set_current("7"), reconcile("8", "2025-06-02", entry: "c"), set_current("8") ])
+      calls("manual, with a current anchor from when it was linked", account, [ entry("c", "current_anchor", "2025-06-01", "5"), entry("a", "opening_anchor", "2025-01-01", "5") ], [ set_current("6"), reconcile("6", "2025-06-01"), set_current("7"), reconcile("9", "2025-05-01"), set_current("8") ])
+    end
+
+    # Like random_ledgers with more to go wrong: several anchors of a kind, blank names and
+    # currencies, ties below zero, other days.
+    def wide_ledgers
+      100.times do |seed|
+        rng = Random.new(90_000 + seed)
+        pick = ->(list) { list[rng.rand(list.size)] }
+        today = Date.iso8601(pick.(%w[2025-06-15 2028-02-29 2026-03-01 2025-07-31 2026-01-01 2100-03-01]))
+        dates = [ 0, 0, 0, -1, -1, -3, 1 ].map { |n| today + n } + [ today - 2.years, today - 30.years ].flat_map { |d| [ d - 1, d, d + 1, d + 2 ] } + [ today.beginning_of_month, today.end_of_year ]
+        date = -> { pick.(dates).iso8601 }
+        amount = -> { pick.([ "0", "-0.0001", "250", (rng.rand(-99_999..99_999).to_d / 10_000).to_s("F"), (rng.rand(-9_999_999_999_999..9_999_999_999_999).to_d / 10_000).to_s("F") ]) }
+        asked = -> { pick.([ amount.(), "250.00005", "-250.00005", (rng.rand(-9_999_999..9_999_999).to_d / 100_000).to_s("F"), (rng.rand(-99_999_999..99_999_999).to_d / 1_000_000).to_s("F"), rng.rand(9).zero? ? OVERFLOW : "1" ]) }
+        coin = -> { rng.rand(5).zero? ? pick.(CODES + [ "usd" ]) : "USD" }
+        taken = []
+        entries = Array.new(rng.rand(7)) { pick.(%w[transaction trade reconciliation opening_anchor current_anchor]) }.each_with_index.filter_map do |kind, i|
+          on = date.()
+          valuation = VALUATION_KINDS.include?(kind)
+          next if valuation && taken.include?(on)
+          taken << on if valuation
+          made = entry("e#{i}", kind, on, amount.(), kind != "trade" && rng.rand(12).zero? ? "" : coin.())
+          rng.rand(8).zero? ? made.merge("name" => pick.([ "", " ", "\u2003" ])) : made
+        end
+        balances = Array.new(rng.rand(8)) { balance(date.(), amount.(), amount.(), coin.()) }.uniq { |b| b.values_at("date", "currency") }
+        steps = Array.new(1 + rng.rand(4)) do
+          case rng.rand(8)
+          when 0..2 then set_current(asked.())
+          when 3, 4 then set_opening(asked.(), rng.rand(2).zero? ? nil : date.())
+          else
+            existing = entries.any? && rng.rand(2).zero? ? pick.(entries)["id"] : nil
+            reconcile(rng.rand(8).zero? ? nil : asked.(), rng.rand(10).zero? ? nil : date.(), entry: existing, dry_run: rng.rand(3).zero?)
+          end
+        end
+        calls("wide ledger #{seed}", account(pick.(TYPES), amount.(), linked: rng.rand(3).zero?), entries, steps, balances: balances, today: today.iso8601)
       end
     end
 end

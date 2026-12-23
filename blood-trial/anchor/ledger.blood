@@ -18,6 +18,8 @@ pub struct Entry {
     pub id: str,
     pub kind: balance.EntryKind,
     pub date: series.Day,
+    /// Can be blank only in data not saved by the Ruby app's model, like `currency`. Such an entry
+    /// is refused when it is changed.
     pub name: str,
     pub amount: decimal.Decimal,
     pub currency: str,
@@ -53,18 +55,13 @@ priv fn valuation_on(l: Ledger, date: series.Day) -> Option<u64> {
     l.entries.find_index { e => e.kind.is_valuation() && e.date == date }
 }
 
-priv fn earliest(a: Option<series.Day>, b: Option<series.Day>) -> Option<series.Day> {
-    match (a, b) {
-        (.Some(x), .Some(y)) => .Some(std.num.min(x, y)),
-        (.Some(x), .None) => .Some(x),
-        (.None, other) => other,
-    }
-}
+/// The earlier of two days, of which the first may not be known yet.
+priv fn earliest(a: Option<series.Day>, b: series.Day) -> series.Day { if a is .Some(x) { std.num.min(x, b) } else { b } }
 
 /// The date of the oldest entry of any kind.
 pub fn Ledger.oldest_entry(l: Ledger) -> Option<series.Day> {
     let oldest: Option<series.Day> = .None
-    for e in l.entries { oldest = earliest(oldest, .Some(e.date)) }
+    for e in l.entries { oldest = .Some(earliest(oldest, e.date)) }
     oldest
 }
 
@@ -82,7 +79,7 @@ pub fn Ledger.opening_date(l: Ledger) -> series.Day needs { balance.Calendar } {
     let oldest: Option<series.Day> = .None
     for e in l.entries {
         let opened = if e.kind.is_valuation() { e.date } else { e.date.plus(-1) }
-        oldest = earliest(oldest, .Some(opened))
+        oldest = .Some(earliest(oldest, opened))
     }
     oldest ?? today()
 }

@@ -19,7 +19,7 @@ pub fn Ledger.strategy(l: Ledger) -> Strategy {
 
 priv fn Ledger.set_current_anchor(l: Ledger, target: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
     if first_of(l, .CurrentAnchor) is .Some(at) { return move_anchor(l, at, today, target, today)? }
-    let made = new_valuation(l, .CurrentAnchor, Draft { date: .Some(today), amount: .Some(target) }, today)?
+    let made = new_valuation(l, .CurrentAnchor, Draft { date: .Some(today), amount: .Some(target), currency: l.account.currency.clone() }, today)?
     Applied { changes: [move made], changes_made: true }
 }
 
@@ -30,17 +30,22 @@ priv fn Ledger.adjust_opening(l: Ledger, target: decimal.Decimal, today: series.
     Applied { changes: done.changes.clone(), changes_made: true }
 }
 
+/// When the valuation is refused, Rails sets the cached balance all the same.
 priv fn Ledger.reconcile_today(l: Ledger, target: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
-    let changes = change_valuation(l, valuation_on(l, today), Draft { date: .Some(today), amount: .Some(target) }, today)?
+    let d = Draft { date: .Some(today), amount: .Some(target), currency: l.account.currency.clone() }
+    let changes = change_valuation(l, valuation_on(l, today), d, today) catch {
+        Refused { problem, .. } => fail Refused { problem: problem.clone(), changes: [.SetCachedBalance(storable(target)?)] },
+    }
     Applied { changes, changes_made: true }
 }
 
 /// Brings the account to `target` as of today (`Account#set_current_balance`), sets the cached
 /// balance and requests a sync.
 ///
-/// Fails when the day or an amount is refused. In one case the Ruby app has then already saved
-/// something: with `.OpeningAdjustment`, the opening anchor can fit its column while the cached
-/// balance does not. `Refused.changes` holds that anchor.
+/// Fails when the entry or an amount is refused. In two cases the Ruby app has saved something all
+/// the same, and `Refused.changes` holds it. With `.OpeningAdjustment`, the opening anchor can fit
+/// its column while the cached balance does not. With `.Reconciliation`, a valuation on today
+/// without a name is refused, and the cached balance is set (`changes_made?` is then true).
 pub fn Ledger.set_current_balance(l: Ledger, target: decimal.Decimal) -> Applied needs { balance.Calendar } fails { Refused } {
     let day = today()
     let done = match l.strategy() {

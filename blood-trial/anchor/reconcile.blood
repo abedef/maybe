@@ -78,8 +78,8 @@ priv fn change_valuation(l: Ledger, at: Option<u64>, d: Draft, today: series.Day
     let e = l.entries[i]
     // Validated even when nothing changes, unlike an anchor.
     let (date, amount) = checked(l, d, at, today)?
-    if e.date == date && e.amount == amount && e.currency == l.account.currency { return [] }
-    [.UpdateEntry { id: e.id.clone(), date, amount, currency: l.account.currency.clone() }]
+    if e.date == date && e.amount == amount && e.currency == d.currency { return [] }
+    [.UpdateEntry { id: e.id.clone(), date, amount, currency: d.currency.clone() }]
 }
 
 /// Records what the account was worth on a day (`Account#create_reconciliation`, or
@@ -90,7 +90,7 @@ priv fn change_valuation(l: Ledger, at: Option<u64>, d: Draft, today: series.Day
 pub fn Ledger.reconcile(l: Ledger, r: Reconciliation) -> Reconciled needs { balance.Calendar } fails { Refused, EntryNotFound } {
     let named = named(l, r)?
     let at = if named.is_none() && r.date is .Some(date) { valuation_on(l, date) } else { named }
-    let changes = change_valuation(l, at, Draft { date: r.date, amount: r.balance }, today())?
+    let changes = change_valuation(l, at, Draft { date: r.date, amount: r.balance, currency: l.account.currency.clone() }, today())?
     changes.push(.RequestSync)
     Reconciled { changes, preview: l.preview(r)? }
 }
