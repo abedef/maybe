@@ -1,0 +1,110 @@
+namespace balance
+
+// The reference for `reverse`: the algorithm of ../spec/balance_reverse.md written the direct
+// way, scanning every entry and holding for every day, on the helpers of the forward reference.
+// "reverse agrees with the day-by-day reference" in laws_tests.blood compares the two.
+
+priv fn reference_reverse(account: Account, cached_balance: decimal.Decimal, entries: [Entry], holdings: [Holding], today: i64) -> Vec<Row> needs { ExchangeRates } fails { std.Overflow } {
+    let kind = account.composition()
+    let is_asset = account.classification() is .Asset
+    let is_loan = account.kind is .Loan
+    let zero = decimal.Decimal.ZERO
+
+    let posted: Vec<RefPosting> = []
+    let opening: Option<RefPosting> = .None
+    let current: Option<RefPosting> = .None
+    let oldest: Option<i64> = .None
+    for e in entries {
+        posted.push(RefPosting { kind: e.kind, date: e.date, amount: ref_convert(e.amount, e.currency, e.date, account.currency)? })
+        let raw = RefPosting { kind: e.kind, date: e.date, amount: ref_round(e.amount)? }
+        if e.kind is .OpeningAnchor && opening.is_none() { opening = .Some(raw) }
+        if e.kind is .CurrentAnchor && current.is_none() { current = .Some(raw) }
+        let opens = if e.kind.is_valuation() { e.date } else { e.date - 1 }
+        oldest = .Some(ref_earlier(oldest, opens))
+    }
+    let held: Vec<RefPosting> = []
+    for h in holdings {
+        held.push(RefPosting { kind: .Trade, date: h.date, amount: ref_convert(h.amount, h.currency, h.date, account.currency)? })
+    }
+
+    let date = today
+    let total = ref_round(cached_balance)?
+    if current is .Some(a) {
+        date = a.date
+        total = a.amount
+    }
+    let last_day = oldest ?? today
+    if opening is .Some(a) { last_day = a.date }
+
+    let end_cash = ref_cash_of(kind, total, held, date)?
+    let end_non_cash = total.checked_sub(end_cash)?
+    let rows: Vec<Row> = []
+    while date >= last_day {
+        let day = ref_day_on(posted, date)?
+        let flow_sum = day.txn_in.checked_add(day.txn_out)?.checked_add(day.trade_in)?.checked_add(day.trade_out)?
+        let signed = if is_asset { flow_sum } else { flow_sum.neg() }
+
+        let cash_inflows = zero
+        let cash_outflows = zero
+        let non_cash_inflows = zero
+        let non_cash_outflows = zero
+        if is_loan {
+            non_cash_inflows = day.txn_in.abs()
+            non_cash_outflows = day.txn_out
+        } else if !(kind is .NonCash) {
+            cash_inflows = day.txn_in.abs().checked_add(day.trade_in.abs())?
+            cash_outflows = day.txn_out.checked_add(day.trade_out)?
+            non_cash_inflows = day.trade_out
+            non_cash_outflows = day.trade_in.abs()
+        }
+
+        let start_cash = zero
+        let start_non_cash = zero
+        let net_market_flows = zero
+        let anchored = false
+        if opening is .Some(a) {
+            if a.date == date {
+                anchored = true
+                end_cash = ref_cash_of(kind, a.amount, held, date)?
+                end_non_cash = a.amount.checked_sub(end_cash)?
+                start_cash = end_cash
+                start_non_cash = end_non_cash
+            }
+        }
+        if !anchored {
+            start_cash = if kind is .NonCash { zero } else { end_cash.checked_add(signed)? }
+            start_non_cash = if is_loan {
+                end_non_cash.checked_add(signed)?
+            } else if kind is .Investment {
+                ref_holdings_value(held, date - 1)?
+            } else {
+                end_non_cash
+            }
+            if kind is .Investment {
+                let gained = ref_holdings_value(held, date)?.checked_sub(ref_holdings_value(held, date - 1)?)?
+                net_market_flows = gained.checked_sub(non_cash_inflows.checked_sub(non_cash_outflows)?)?
+            }
+        }
+
+        rows.push(Row {
+            date,
+            currency: account.currency.clone(),
+            balance: end_cash.checked_add(end_non_cash)?,
+            cash_balance: end_cash,
+            start_cash_balance: start_cash,
+            start_non_cash_balance: start_non_cash,
+            cash_inflows,
+            cash_outflows,
+            non_cash_inflows,
+            non_cash_outflows,
+            net_market_flows,
+            cash_adjustments: zero,
+            non_cash_adjustments: zero,
+            flows_factor: account.flows_factor(),
+        })
+        end_cash = start_cash
+        end_non_cash = start_non_cash
+        date -= 1
+    }
+    rows
+}

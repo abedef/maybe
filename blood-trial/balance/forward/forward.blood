@@ -1,248 +1,22 @@
 namespace balance
 
-/// How an account's cash and non-cash balances move from one day to the next.
-@derive(Copy)
-priv enum Regime {
-    /// Depository, credit card: entries move cash; non-cash never moves.
-    Cash,
-    /// Investment, crypto: entries move cash; non-cash is the value of the day's holdings.
-    Holdings,
-    /// Loan: entries move the principal, which is non-cash; cash is zero.
-    Principal,
-    /// Property, vehicle, other asset or liability: only a valuation moves the balance.
-    Appraised,
-}
-
-priv fn regime_of(kind: AccountKind) -> Regime {
-    if kind is .Loan { return .Principal }
-    match kind.composition() {
-        .Cash => .Cash,
-        .Investment => .Holdings,
-        .NonCash => .Appraised,
-    }
-}
-
-/// The days a calculation covers and the balance it opens with.
-@derive(Copy)
-priv struct Span {
-    start: i64,
-    end: i64,
-    opening: decimal.Decimal,
-}
-
-/// How many days the span covers: none when it ends before it starts.
-priv fn Span.len(s: Span) -> u64 {
-    if s.end < s.start { 0 } else { (s.end - s.start + 1).to_u64() }
-}
-
-/// Where `date` falls among the span's days, counting from 0.
-priv fn Span.slot(s: Span, date: i64) -> Option<u64> {
-    if date < s.start || date > s.end { .None } else { .Some((date - s.start).to_u64()) }
-}
-
-priv fn earlier(seen: Option<i64>, date: i64) -> i64 {
-    match seen {
-        .Some(d) => if d < date { d } else { date },
-        .None => date,
-    }
-}
-
-priv fn later(seen: Option<i64>, date: i64) -> i64 {
-    match seen {
-        .Some(d) => if d > date { d } else { date },
-        .None => date,
-    }
-}
-
-/// From the first opening anchor, or else the earlier of the first valuation and the day before
-/// the first other entry, to the last entry or holding. Asks what day it is only when the ledger
-/// has no entries (for the start) or nothing at all (for both ends), and then once.
-priv fn span_of(entries: [Entry], holdings: [Holding]) -> Span needs { Calendar } fails { std.Overflow } {
-    let anchor: Option<Span> = .None
-    let first_valuation: Option<i64> = .None
-    let first_flow: Option<i64> = .None
-    let last: Option<i64> = .None
-    for e in entries {
-        if e.kind.is_valuation() {
-            if e.kind is .OpeningAnchor && anchor.is_none() {
-                // The opening balance is the anchor's own amount, not the converted one.
-                anchor = .Some(Span { start: e.date, end: e.date, opening: stored(e.amount)? })
-            }
-            first_valuation = .Some(earlier(first_valuation, e.date))
-        } else {
-            first_flow = .Some(earlier(first_flow, e.date))
-        }
-        last = .Some(later(last, e.date))
-    }
-    for h in holdings {
-        last = .Some(later(last, h.date))
-    }
-
-    let .Some(end) = last else {
-        let today = Calendar.today()
-        return Span { start: today, end: today, opening: decimal.Decimal.ZERO }
-    }
-    if anchor is .Some(a) { return Span { end, ..a } }
-    let start: i64 = match first_flow {
-        .Some(flow) => earlier(first_valuation, flow - 1),
-        .None => match first_valuation {
-            .Some(valuation) => valuation,
-            .None => Calendar.today(),
-        },
-    }
-    Span { start, end, opening: decimal.Decimal.ZERO }
-}
-
-/// What the ledger says about one day, in the account currency.
-priv struct Activity {
-    /// The first valuation dated that day, if there is one.
-    valuation: Option<decimal.Decimal> = .None,
-    /// Sum of the negative transaction amounts (zero or less).
-    txn_in: decimal.Decimal = decimal.Decimal.ZERO,
-    /// Sum of the other transaction amounts.
-    txn_out: decimal.Decimal = decimal.Decimal.ZERO,
-    /// Sum of the negative trade amounts (zero or less).
-    trade_in: decimal.Decimal = decimal.Decimal.ZERO,
-    /// Sum of the other trade amounts.
-    trade_out: decimal.Decimal = decimal.Decimal.ZERO,
-    /// Sum of the holdings dated that day.
-    held: decimal.Decimal = decimal.Decimal.ZERO,
-}
-
-priv fn Activity.post(mut day: Activity, kind: EntryKind, amount: decimal.Decimal) fails { std.Overflow } {
-    match kind {
-        .Transaction => {
-            if amount.is_negative() {
-                day.txn_in = day.txn_in.checked_add(amount)?
-            } else {
-                day.txn_out = day.txn_out.checked_add(amount)?
-            }
-        },
-        .Trade => {
-            if amount.is_negative() {
-                day.trade_in = day.trade_in.checked_add(amount)?
-            } else {
-                day.trade_out = day.trade_out.checked_add(amount)?
-            }
-        },
-        .OpeningAnchor | .CurrentAnchor | .Reconciliation => {
-            if day.valuation.is_none() { day.valuation = .Some(amount) }
-        },
-    }
-}
-
-/// A day's four flows. All are zero or more.
-@derive(Copy)
-priv struct Flows {
-    cash_in: decimal.Decimal = decimal.Decimal.ZERO,
-    cash_out: decimal.Decimal = decimal.Decimal.ZERO,
-    non_cash_in: decimal.Decimal = decimal.Decimal.ZERO,
-    non_cash_out: decimal.Decimal = decimal.Decimal.ZERO,
-}
-
-priv fn flows_of(regime: Regime, day: Activity) -> Flows fails { std.Overflow } {
+/// Where a day that opens at `start` closes. A valuation sets the balance; without one the day's
+/// entries move it.
+priv fn close_of_day(account: Account, regime: Regime, start: Position, day: Activity) -> Position fails { std.Overflow } {
+    if day.valuation is .Some(total) { return split(regime, total, day.held)? }
+    let change = balance_change(account, day)?
     match regime {
-        .Principal => Flows { non_cash_in: day.txn_in.abs(), non_cash_out: day.txn_out },
-        .Cash | .Holdings => Flows {
-            cash_in: day.txn_in.abs().checked_add(day.trade_in.abs())?,
-            cash_out: day.txn_out.checked_add(day.trade_out)?,
-            // A buy takes cash out and puts the same value into holdings.
-            non_cash_in: day.trade_out,
-            non_cash_out: day.trade_in.abs(),
-        },
-        .Appraised => Flows {},
+        .Cash => Position { cash: start.cash.checked_add(change)?, non_cash: start.non_cash },
+        .Holdings => Position { cash: start.cash.checked_add(change)?, non_cash: day.held },
+        .Principal => Position { cash: decimal.Decimal.ZERO, non_cash: start.non_cash.checked_add(change)? },
+        .Appraised => Position { cash: decimal.Decimal.ZERO, non_cash: start.non_cash },
     }
 }
 
-/// The cash part of a total balance on a day whose holdings are worth `held`.
-priv fn cash_part(regime: Regime, total: decimal.Decimal, held: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
-    match regime {
-        .Holdings => total.checked_sub(held)?,
-        .Cash => total,
-        .Principal | .Appraised => decimal.Decimal.ZERO,
-    }
-}
-
-/// An amount in the account currency, as the ledger stores it. Converted at the rate of its own
-/// date; a missing rate counts as 1.
-priv fn in_currency(amount: decimal.Decimal, currency: str, date: i64, account_currency: str) -> decimal.Decimal needs { ExchangeRates } fails { std.Overflow } {
-    if same_currency(currency, account_currency) { return stored(amount)? }
-    match ExchangeRates.find(currency, account_currency, date) {
-        .Some(rate) => rate.convert(amount)?,
-        .None => stored(amount)?,
-    }
-}
-
-/// What one day hands to the next: the two end-of-day balances and the value of the holdings.
-@derive(Copy)
-priv struct Carry {
-    cash: decimal.Decimal,
-    non_cash: decimal.Decimal,
-    held: decimal.Decimal,
-}
-
-/// Closes `date`: returns its row and leaves `c` as the next day's start.
-priv fn Carry.advance(mut c: Carry, account: Account, regime: Regime, date: i64, day: Activity) -> Row fails { std.Overflow } {
-    let zero = decimal.Decimal.ZERO
-    let factor = account.flows_factor()
-    let posted = day.txn_in.checked_add(day.txn_out)?.checked_add(day.trade_in)?.checked_add(day.trade_out)?
-    // A positive entry amount lowers an asset and raises a liability.
-    let moved = match account.classification() {
-        .Asset => posted.neg(),
-        .Liability => posted,
-    }
-
-    let cash = match day.valuation {
-        .Some(total) => cash_part(regime, total, day.held)?,
-        .None => match regime {
-            .Cash | .Holdings => c.cash.checked_add(moved)?,
-            .Principal | .Appraised => zero,
-        },
-    }
-    let non_cash = match day.valuation {
-        .Some(total) => total.checked_sub(cash)?,
-        .None => match regime {
-            .Principal => c.non_cash.checked_add(moved)?,
-            .Holdings => day.held,
-            .Cash | .Appraised => c.non_cash,
-        },
-    }
-
-    // Flows are counted on valuation days too; the adjustment absorbs the difference.
-    let flows = flows_of(regime, day)?
-    let net_cash = net_flows(flows.cash_in, flows.cash_out, factor)?
-    let net_non_cash = net_flows(flows.non_cash_in, flows.non_cash_out, factor)?
-    let net_market_flows = match regime {
-        .Holdings => day.held.checked_sub(c.held)?.checked_sub(flows.non_cash_in.checked_sub(flows.non_cash_out)?)?,
-        .Cash | .Principal | .Appraised => zero,
-    }
-    let cash_adjustments = match regime {
-        .Cash | .Holdings => cash.checked_sub(c.cash)?.checked_sub(net_cash)?,
-        .Principal | .Appraised => zero,
-    }
-    let non_cash_adjustments = match regime {
-        .Principal | .Appraised => non_cash.checked_sub(c.non_cash)?.checked_sub(net_non_cash)?,
-        .Cash | .Holdings => zero,
-    }
-
-    let row = Row {
-        date,
-        currency: account.currency.clone(),
-        balance: cash.checked_add(non_cash)?,
-        cash_balance: cash,
-        start_cash_balance: c.cash,
-        start_non_cash_balance: c.non_cash,
-        cash_inflows: flows.cash_in,
-        cash_outflows: flows.cash_out,
-        non_cash_inflows: flows.non_cash_in,
-        non_cash_outflows: flows.non_cash_out,
-        net_market_flows,
-        cash_adjustments,
-        non_cash_adjustments,
-        flows_factor: factor,
-    }
-    c = Carry { cash, non_cash, held: day.held }
-    row
+/// What the day's flows leave unexplained in one part of the balance. Flows are counted on
+/// valuation days too, and this absorbs the difference.
+priv fn unexplained(start: decimal.Decimal, end: decimal.Decimal, inflows: decimal.Decimal, outflows: decimal.Decimal, factor: FlowsFactor) -> decimal.Decimal fails { std.Overflow } {
+    end.checked_sub(start)?.checked_sub(net_flows(inflows, outflows, factor)?)?
 }
 
 /// Calculates one balance row per day, walking forward from the account's opening date to its
@@ -259,32 +33,37 @@ pub fn forward(account: Account, entries: [Entry], holdings: [Holding]) -> Vec<R
     fails { std.Overflow }
     ensures { rows => is_daily(rows) }
 {
-    let span = span_of(entries, holdings)?
+    let seen = survey(entries, holdings)?
+    let start = opening_day(seen) ?? Calendar.today()
+    // A ledger with neither entries nor holdings covers its opening day, which is today.
+    let span = Span { start, end: seen.last ?? start }
     let regime = regime_of(account.kind)
+    let sorted = sort_into_days(span, account, entries, holdings)?
 
-    // Every amount is converted, as in the Ruby sync cache; only those in the span are counted.
-    let days = Vec.filled(span.len(), Activity {})
-    for e in entries {
-        let amount = in_currency(e.amount, e.currency, e.date, account.currency)?
-        if span.slot(e.date) is .Some(i) { days[i].post(e.kind, amount)? }
+    let rows = Vec.with_capacity<Row>(sorted.days.len())
+    let .Some(first) = sorted.days.get_view(0) else { return rows }
+    let opening = match seen.opening {
+        .Some(anchor) => anchor.total,
+        .None => decimal.Decimal.ZERO,
     }
-    let held_before = decimal.Decimal.ZERO
-    for h in holdings {
-        let amount = in_currency(h.amount, h.currency, h.date, account.currency)?
-        if span.slot(h.date) is .Some(i) {
-            days[i].held = days[i].held.checked_add(amount)?
-        } else if regime is .Holdings && h.date == span.start - 1 {
-            held_before = held_before.checked_add(amount)?
-        }
-    }
-
-    let rows = Vec.with_capacity<Row>(days.len())
-    let .Some(first) = days.get_view(0) else { return rows }
-    let cash = cash_part(regime, span.opening, first.held)?
-    let carry = Carry { cash, non_cash: span.opening.checked_sub(cash)?, held: held_before }
+    let position = split(regime, opening, first.held)?
+    let held_before = sorted.held_before
     let date: i64 = span.start
-    for day in days {
-        rows.push(carry.advance(account, regime, date, day)?)
+    for day in sorted.days {
+        let end = close_of_day(account, regime, position, day)?
+        let flows = flows_of(regime, day)?
+        let row = day_row(account, date, position, end, flows, market_flows(regime, day.held, held_before, flows)?)?
+        match regime {
+            .Cash | .Holdings => {
+                row.cash_adjustments = unexplained(position.cash, end.cash, flows.cash_in, flows.cash_out, row.flows_factor)?
+            },
+            .Principal | .Appraised => {
+                row.non_cash_adjustments = unexplained(position.non_cash, end.non_cash, flows.non_cash_in, flows.non_cash_out, row.flows_factor)?
+            },
+        }
+        rows.push(row)
+        position = end
+        held_before = day.held
         date += 1
     }
     rows

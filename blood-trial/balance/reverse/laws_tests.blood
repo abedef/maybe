@@ -1,0 +1,180 @@
+namespace balance
+
+// Laws of `reverse` over the generated ledgers of ../forward/laws_tests.blood. As there, tape
+// tests take their rates from `ExchangeRates.Made`, and the last test makes its own tapes so that
+// it runs natively with `ExchangeRates.Memory`.
+
+priv fn reverse_rows(c: Case, cached: decimal.Decimal) -> Vec<Row> fails { std.Overflow } {
+    provide { Calendar.Fixed(c.today), ExchangeRates.Made(c.salt) } {
+        reverse(c.account, cached, c.entries, c.holdings)?
+    }
+}
+
+/// The first anchor of this kind in the case, or `.None`.
+priv fn anchor_of(c: Case, kind: EntryKind) -> Option<Anchor> fails { std.Overflow } {
+    for e in c.entries {
+        if e.kind == kind { return .Some(Anchor { date: e.date, total: stored(e.amount)? }) }
+    }
+    .None
+}
+
+/// Where the walk starts: the current anchor, or the cached balance today.
+priv fn walk_start(c: Case, cached: decimal.Decimal) -> Anchor fails { std.Overflow } {
+    anchor_of(c, .CurrentAnchor)? ?? Anchor { date: c.today, total: stored(cached)? }
+}
+
+/// Whether this row is the day of the opening anchor, where the walk is cut short.
+priv fn is_anchored(c: Case, row: Row) -> bool fails { std.Overflow } {
+    match anchor_of(c, .OpeningAnchor)? {
+        .Some(anchor) => anchor.date == row.date,
+        .None => false,
+    }
+}
+
+test "reverse agrees with the day-by-day reference" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let cached = draw_amount(mut t)
+        let reference = provide { ExchangeRates.Made(c.salt) } {
+            reference_reverse(c.account, cached, c.entries, c.holdings, c.today)?
+        }
+        assert reverse_rows(c, cached)? == reference
+    }
+}
+
+test "reverse gives one row per day, newest first, from the current anchor to the opening date" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let newest = walk_start(c, decimal.Decimal.ZERO)?.date
+        let (oldest, _) = expected_span(c)
+        let rows = reverse_rows(c, decimal.Decimal.ZERO)?
+        let days: i64 = if newest < oldest { 0 } else { newest - oldest + 1 }
+        assert rows.len().to_i64() == days
+        for i in 0..rows.len() {
+            assert rows[i].date == newest - i.to_i64()
+        }
+    }
+}
+
+test "both ends of a reverse calculation are the anchors' own amounts" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let cached = draw_amount(mut t)
+        let rows = reverse_rows(c, cached)?
+        if rows.is_empty() { continue }
+        if !is_anchored(c, rows[0])? { assert rows[0].balance == walk_start(c, cached)?.total }
+        if anchor_of(c, .OpeningAnchor)? is .Some(anchor) {
+            let oldest = rows[rows.len() - 1]
+            assert oldest.date == anchor.date
+            assert oldest.balance == anchor.total
+            assert oldest.start_balance()? == anchor.total
+        }
+    }
+}
+
+test "each day closes where the next one opened, except the opening anchor's day" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let rows = reverse_rows(c, draw_amount(mut t))?
+        for i in 1..rows.len() {
+            if is_anchored(c, rows[i])? { continue }
+            assert rows[i].cash_balance == rows[i - 1].start_cash_balance
+            assert rows[i].balance == rows[i - 1].start_balance()?
+        }
+    }
+}
+
+test "a reverse row has no adjustments, and its flows explain its balance off the opening anchor's day" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        // A trade is a flow of holdings, which only an investment account has.
+        let explained = c.account.composition() is .Investment || !c.entries.any({ e => e.kind is .Trade })
+        for row in reverse_rows(c, draw_amount(mut t))? {
+            assert row.cash_adjustments.is_zero() && row.non_cash_adjustments.is_zero()
+            assert !row.cash_inflows.is_negative() && !row.cash_outflows.is_negative()
+            assert !row.non_cash_inflows.is_negative() && !row.non_cash_outflows.is_negative()
+            if is_anchored(c, row)? { continue }
+            assert row.cash_balance == row.end_cash_balance()?
+            if explained { assert row.balance == row.end_balance()? }
+        }
+    }
+}
+
+test "what a reconciliation says never matters to reverse" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let cached = draw_amount(mut t)
+        let before = reverse_rows(c, cached)?
+        for e in mut c.entries {
+            if e.kind is .Reconciliation { e.amount = draw_amount(mut t) }
+        }
+        assert reverse_rows(c, cached)? == before
+    }
+}
+
+test "entries and holdings outside the walk, and an unused cached balance, never matter to reverse" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let cached = draw_amount(mut t)
+        let rows = reverse_rows(c, cached)?
+        if anchor_of(c, .CurrentAnchor)?.is_some() {
+            assert reverse_rows(c, draw_amount(mut t))? == rows
+        }
+        let newest = walk_start(c, cached)?.date
+        c.entries.push(Entry { kind: .Transaction, date: newest + 1 + t.int_span(0, 5), amount: draw_amount(mut t), currency: "USD" })
+        c.holdings.push(Holding { date: newest + 1 + t.int_span(0, 5), amount: draw_amount(mut t), currency: "USD" })
+        if anchor_of(c, .OpeningAnchor)? is .Some(anchor) {
+            c.entries.push(Entry { kind: .Transaction, date: anchor.date - 1 - t.int_span(0, 5), amount: draw_amount(mut t), currency: "USD" })
+        } else if rows.is_empty() {
+            // The opening date follows the first entry, so a new first entry could move it.
+            continue
+        }
+        // With no opening anchor and no entries the new entry would set the opening date.
+        if c.entries.len() == 1 { continue }
+        assert reverse_rows(c, cached)? == rows
+    }
+}
+
+test "reverse retraces forward: from where forward ends, every day after the opening is the same row" (seed: u64, mut t: std.Tape) {
+    for _round in 0..LEDGERS_PER_SEED {
+        let c = draw_case(mut t)
+        let opened = c.today - 7
+        // One opening anchor in the account currency, and no other valuation.
+        let entries: Vec<Entry> = [Entry { kind: .OpeningAnchor, date: opened, amount: draw_amount(mut t), currency: c.account.currency.clone() }]
+        for e in c.entries {
+            // A trade on a loan moves the principal but is no flow. `forward` posts the
+            // difference as an adjustment and `reverse` leaves it out, as in Ruby.
+            if e.kind is .Trade && c.account.kind is .Loan { continue }
+            if !e.kind.is_valuation() { entries.push(e.clone()) }
+        }
+        let forwards = provide { Calendar.Fixed(c.today), ExchangeRates.Made(c.salt) } { forward(c.account, entries, c.holdings)? }
+        let last = forwards.len() - 1
+        entries.push(Entry { kind: .CurrentAnchor, date: forwards[last].date, amount: forwards[last].balance, currency: c.account.currency.clone() })
+        // The last day may be the opening day itself: nothing to retrace.
+        if last == 0 { continue }
+        let backwards = provide { Calendar.Fixed(c.today), ExchangeRates.Made(c.salt) } { reverse(c.account, decimal.Decimal.ZERO, entries, c.holdings)? }
+        assert backwards.len() == forwards.len()
+        for i in 0..last {
+            assert backwards[i] == forwards[last - i]
+        }
+        assert backwards[last].balance == forwards[0].balance
+        assert backwards[last].cash_balance == forwards[0].cash_balance
+    }
+}
+
+test "reverse_at agrees with the reference on 300 ledgers, with rates from ExchangeRates.Memory" {
+    let days: u64 = 0
+    for seed in 0u64..300 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let cached = draw_amount(mut t)
+        let quotes = draw_quotes(mut t, c)?
+        let reference = provide { ExchangeRates.Memory(quotes) } {
+            reference_reverse(c.account, cached, c.entries, c.holdings, c.today)?
+        }
+        let rows = reverse_at(c.account, cached, c.entries, c.holdings, quotes, c.today)?
+        std.test.assert_msg(rows == reference, "seed $seed: reverse_at and the reference give different rows")
+        days += rows.len()
+    }
+    assert days > 300
+}

@@ -59,3 +59,11 @@ priv fn is_daily(rows: [Row]) -> bool {
     }
     true
 }
+
+/// Whether each row is dated the day before the one before it.
+priv fn is_daily_newest_first(rows: [Row]) -> bool {
+    for i in 1..rows.len() {
+        if rows[i].date != rows[i - 1].date - 1 { return false }
+    }
+    true
+}

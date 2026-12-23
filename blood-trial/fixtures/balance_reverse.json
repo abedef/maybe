@@ -1,0 +1,277 @@
+{
+  "schema_version": 1,
+  "target": "Balance::ReverseCalculator#calculate",
+  "layer": "test",
+  "generated_by": "blood-trial/tools/oracle/balance_transcribe.rb",
+  "conventions": {
+    "dates": "Every date is an integer 'date_offset' in days relative to 'today' (0 = Date.current).",
+    "money": "Decimal strings. Compare numerically, not textually.",
+    "account": "'balance' is the cached accounts.balance column, which the reverse calculator falls back to. A case has either 'account' (one run) or 'account_variants' (one run per variant).",
+    "order": "'expected' lists rows in the order the calculator returned them: newest first for the reverse calculator, oldest first for the forward one.",
+    "expected": "Rows hold only the fields the Ruby test asserts for that date. start_balance and the end_* fields are recomputed by the Ruby helper with the generated-column formulas.",
+    "assert_dates": "exact_set: the calculated rows must cover exactly the expected dates."
+  },
+  "row_invariants": [
+    "cash_balance == start_cash_balance + (cash_inflows - cash_outflows) * flows_factor + cash_adjustments",
+    "balance == cash_balance + start_non_cash_balance + (non_cash_inflows - non_cash_outflows) * flows_factor + net_market_flows + non_cash_adjustments"
+  ],
+  "row_invariants_source": "test/support/ledger_testing_helper.rb:277",
+  "cases": [
+    {
+      "id": "rev-01",
+      "name": "when missing anchor and no entries, falls back to cached account balance",
+      "source": "test/models/balance/reverse_calculator_test.rb:7",
+      "account": {"type": "Depository", "classification": "asset", "balance_type": "cash", "currency": "USD", "balance": "20000.0000", "cash_balance": "20000.0000", "expected_flows_factor": 1},
+      "entries": [],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-02",
+      "name": "reconciliation valuations do not affect balance for reverse syncs",
+      "source": "test/models/balance/reverse_calculator_test.rb:35",
+      "account": {"type": "Depository", "classification": "asset", "balance_type": "cash", "currency": "USD", "balance": "20000.0000", "cash_balance": "20000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "reconciliation", "date_offset": -1, "balance": "17000.0000", "currency": "USD"},
+        {"type": "reconciliation", "date_offset": -2, "balance": "17000.0000", "currency": "USD"},
+        {"type": "opening_anchor", "date_offset": -4, "balance": "15000.0000", "currency": "USD"}
+      ],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -3, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -4, "balance": "15000.0000", "cash_balance": "15000.0000", "start_balance": "15000.0000", "start_cash_balance": "15000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "15000.0000", "end_non_cash_balance": "0.0000", "end_balance": "15000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-03",
+      "name": "anchors on investment accounts calculate cash balance dynamically based on holdings value",
+      "source": "test/models/balance/reverse_calculator_test.rb:97",
+      "account": {"type": "Investment", "classification": "asset", "balance_type": "investment", "currency": "USD", "balance": "20000.0000", "cash_balance": "10000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "opening_anchor", "date_offset": -1, "balance": "15000.0000", "currency": "USD"}
+      ],
+      "holdings": [
+        {"date_offset": 0, "ticker": "AAPL", "qty": "100.0000", "price": "100.0000", "amount": "10000.0000", "currency": "USD"},
+        {"date_offset": -1, "ticker": "AAPL", "qty": "100.0000", "price": "100.0000", "amount": "10000.0000", "currency": "USD"}
+      ],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "10000.0000", "start_balance": "20000.0000", "start_cash_balance": "10000.0000", "start_non_cash_balance": "10000.0000", "end_cash_balance": "10000.0000", "end_non_cash_balance": "10000.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "15000.0000", "cash_balance": "5000.0000", "start_balance": "15000.0000", "start_cash_balance": "5000.0000", "start_non_cash_balance": "10000.0000", "end_cash_balance": "5000.0000", "end_non_cash_balance": "10000.0000", "end_balance": "15000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-04",
+      "name": "transactions on depository accounts affect cash balance",
+      "source": "test/models/balance/reverse_calculator_test.rb:133",
+      "account": {"type": "Depository", "classification": "asset", "balance_type": "cash", "currency": "USD", "balance": "20000.0000", "cash_balance": "20000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -2, "amount": "100.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -4, "amount": "-500.0000", "currency": "USD"}
+      ],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20100.0000", "start_cash_balance": "20100.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "100.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -3, "balance": "20100.0000", "cash_balance": "20100.0000", "start_balance": "20100.0000", "start_cash_balance": "20100.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20100.0000", "end_non_cash_balance": "0.0000", "end_balance": "20100.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -4, "balance": "20100.0000", "cash_balance": "20100.0000", "start_balance": "19600.0000", "start_cash_balance": "19600.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20100.0000", "end_non_cash_balance": "0.0000", "end_balance": "20100.0000", "cash_inflows": "500.0000", "cash_outflows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -5, "balance": "19600.0000", "cash_balance": "19600.0000", "start_balance": "19600.0000", "start_cash_balance": "19600.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "19600.0000", "end_non_cash_balance": "0.0000", "end_balance": "19600.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-05",
+      "name": "transactions on credit card accounts affect cash balance inversely",
+      "source": "test/models/balance/reverse_calculator_test.rb:194",
+      "account": {"type": "CreditCard", "classification": "liability", "balance_type": "cash", "currency": "USD", "balance": "2000.0000", "cash_balance": "2000.0000", "expected_flows_factor": -1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "2000.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -2, "amount": "100.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -4, "amount": "-500.0000", "currency": "USD"}
+      ],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "2000.0000", "cash_balance": "2000.0000", "start_balance": "2000.0000", "start_cash_balance": "2000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "2000.0000", "end_non_cash_balance": "0.0000", "end_balance": "2000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "2000.0000", "cash_balance": "2000.0000", "start_balance": "2000.0000", "start_cash_balance": "2000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "2000.0000", "end_non_cash_balance": "0.0000", "end_balance": "2000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "2000.0000", "cash_balance": "2000.0000", "start_balance": "1900.0000", "start_cash_balance": "1900.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "2000.0000", "end_non_cash_balance": "0.0000", "end_balance": "2000.0000", "cash_inflows": "0.0000", "cash_outflows": "100.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -3, "balance": "1900.0000", "cash_balance": "1900.0000", "start_balance": "1900.0000", "start_cash_balance": "1900.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "1900.0000", "end_non_cash_balance": "0.0000", "end_balance": "1900.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -4, "balance": "1900.0000", "cash_balance": "1900.0000", "start_balance": "2400.0000", "start_cash_balance": "2400.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "1900.0000", "end_non_cash_balance": "0.0000", "end_balance": "1900.0000", "cash_inflows": "500.0000", "cash_outflows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -5, "balance": "2400.0000", "cash_balance": "2400.0000", "start_balance": "2400.0000", "start_cash_balance": "2400.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "2400.0000", "end_non_cash_balance": "0.0000", "end_balance": "2400.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-06",
+      "name": "loan payment transactions affect non cash balance",
+      "source": "test/models/balance/reverse_calculator_test.rb:257",
+      "account": {"type": "Loan", "classification": "liability", "balance_type": "non_cash", "currency": "USD", "balance": "198000.0000", "cash_balance": "0.0000", "expected_flows_factor": -1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "198000.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -1, "amount": "-2000.0000", "currency": "USD"}
+      ],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "198000.0000", "cash_balance": "0.0000", "start_balance": "198000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "198000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "198000.0000", "end_balance": "198000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "198000.0000", "cash_balance": "0.0000", "start_balance": "200000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "200000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "198000.0000", "end_balance": "198000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "2000.0000", "non_cash_outflows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "200000.0000", "cash_balance": "0.0000", "start_balance": "200000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "200000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "200000.0000", "end_balance": "200000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-07",
+      "name": "non cash accounts can only use valuations and transactions will be recorded but ignored for balance calculation",
+      "source": "test/models/balance/reverse_calculator_test.rb:299",
+      "account_variants": [
+        {
+          "variant_id": "Property",
+          "type": "Property",
+          "classification": "asset",
+          "balance_type": "non_cash",
+          "currency": "USD",
+          "balance": "1000.0000",
+          "cash_balance": "0.0000",
+          "expected_flows_factor": 1
+        },
+        {
+          "variant_id": "Vehicle",
+          "type": "Vehicle",
+          "classification": "asset",
+          "balance_type": "non_cash",
+          "currency": "USD",
+          "balance": "1000.0000",
+          "cash_balance": "0.0000",
+          "expected_flows_factor": 1
+        },
+        {
+          "variant_id": "OtherAsset",
+          "type": "OtherAsset",
+          "classification": "asset",
+          "balance_type": "non_cash",
+          "currency": "USD",
+          "balance": "1000.0000",
+          "cash_balance": "0.0000",
+          "expected_flows_factor": 1
+        },
+        {
+          "variant_id": "OtherLiability",
+          "type": "OtherLiability",
+          "classification": "liability",
+          "balance_type": "non_cash",
+          "currency": "USD",
+          "balance": "1000.0000",
+          "cash_balance": "0.0000",
+          "expected_flows_factor": -1
+        }
+      ],
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "1000.0000", "currency": "USD"},
+        {"type": "transaction", "date_offset": -1, "amount": "-100.0000", "currency": "USD"}
+      ],
+      "holdings": [],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "1000.0000", "cash_balance": "0.0000", "start_balance": "1000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "1000.0000", "end_balance": "1000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "1000.0000", "cash_balance": "0.0000", "start_balance": "1000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "1000.0000", "end_balance": "1000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "1000.0000", "cash_balance": "0.0000", "start_balance": "1000.0000", "start_cash_balance": "0.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "0.0000", "end_non_cash_balance": "1000.0000", "end_balance": "1000.0000", "cash_inflows": "0.0000", "cash_outflows": "0.0000", "non_cash_inflows": "0.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-08",
+      "name": "holdings and trades sync",
+      "source": "test/models/balance/reverse_calculator_test.rb:344",
+      "account": {"type": "Investment", "classification": "asset", "balance_type": "investment", "currency": "USD", "balance": "20000.0000", "cash_balance": "19000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "trade", "date_offset": -1, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"}
+      ],
+      "holdings": [
+        {"date_offset": 0, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"},
+        {"date_offset": -1, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"}
+      ],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "19000.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "1000.0000", "non_cash_inflows": "1000.0000", "non_cash_outflows": "0.0000", "net_market_flows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "20000.0000", "cash_balance": "20000.0000", "start_balance": "20000.0000", "start_cash_balance": "20000.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "20000.0000", "end_non_cash_balance": "0.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    },
+    {
+      "id": "rev-09",
+      "name": "properly calculates balances when a holding has no trade history",
+      "source": "test/models/balance/reverse_calculator_test.rb:393",
+      "account": {"type": "Investment", "classification": "asset", "balance_type": "investment", "currency": "USD", "balance": "20000.0000", "cash_balance": "19000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "trade", "date_offset": -1, "ticker": "AAPL", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"}
+      ],
+      "holdings": [
+        {"date_offset": 0, "ticker": "AAPL", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"},
+        {"date_offset": -1, "ticker": "AAPL", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"},
+        {"date_offset": 0, "ticker": "MSFT", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"},
+        {"date_offset": -1, "ticker": "MSFT", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"},
+        {"date_offset": -2, "ticker": "MSFT", "qty": "5.0000", "price": "100.0000", "amount": "500.0000", "currency": "USD"}
+      ],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "19000.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "19500.0000", "start_non_cash_balance": "500.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_inflows": "0.0000", "cash_outflows": "500.0000", "non_cash_inflows": "500.0000", "non_cash_outflows": "0.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "20000.0000", "cash_balance": "19500.0000", "start_balance": "19500.0000", "start_cash_balance": "19500.0000", "start_non_cash_balance": "0.0000", "end_cash_balance": "19500.0000", "end_non_cash_balance": "500.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ],
+      "notes": [
+        "The Ruby test writes market_flows: -500 at offset -2, which its helper never checks; Rails calculates net_market_flows 500.0000."
+      ]
+    },
+    {
+      "id": "rev-10",
+      "name": "uses provider reported holdings and cash value on current day",
+      "source": "test/models/balance/reverse_calculator_test.rb:443",
+      "account": {"type": "Investment", "classification": "asset", "balance_type": "investment", "currency": "USD", "balance": "20000.0000", "cash_balance": "19000.0000", "expected_flows_factor": 1},
+      "entries": [
+        {"type": "current_anchor", "date_offset": 0, "balance": "20000.0000", "currency": "USD"},
+        {"type": "opening_anchor", "date_offset": -2, "balance": "15000.0000", "currency": "USD"}
+      ],
+      "holdings": [
+        {"date_offset": 0, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"},
+        {"date_offset": -1, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"},
+        {"date_offset": -2, "ticker": "AAPL", "qty": "10.0000", "price": "100.0000", "amount": "1000.0000", "currency": "USD"}
+      ],
+      "security_prices": [],
+      "exchange_rates": [],
+      "assert_dates": "exact_set",
+      "expected": [
+        {"date_offset": 0, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "19000.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -1, "balance": "20000.0000", "cash_balance": "19000.0000", "start_balance": "20000.0000", "start_cash_balance": "19000.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "19000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "20000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"},
+        {"date_offset": -2, "balance": "15000.0000", "cash_balance": "14000.0000", "start_balance": "15000.0000", "start_cash_balance": "14000.0000", "start_non_cash_balance": "1000.0000", "end_cash_balance": "14000.0000", "end_non_cash_balance": "1000.0000", "end_balance": "15000.0000", "cash_adjustments": "0.0000", "non_cash_adjustments": "0.0000"}
+      ]
+    }
+  ]
+}

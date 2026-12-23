@@ -1,0 +1,74 @@
+namespace balance
+
+/// Where a day that closes at `end` opened: its entries undone. `held_before` is the value of the
+/// holdings the day before.
+priv fn open_of_day(account: Account, regime: Regime, end: Position, day: Activity, held_before: decimal.Decimal) -> Position fails { std.Overflow } {
+    let change = balance_change(account, day)?
+    match regime {
+        .Cash => Position { cash: end.cash.checked_sub(change)?, non_cash: end.non_cash },
+        .Holdings => Position { cash: end.cash.checked_sub(change)?, non_cash: held_before },
+        .Principal => Position { cash: decimal.Decimal.ZERO, non_cash: end.non_cash.checked_sub(change)? },
+        .Appraised => Position { cash: decimal.Decimal.ZERO, non_cash: end.non_cash },
+    }
+}
+
+/// Calculates one balance row per day, newest first, walking backwards from the account's current
+/// anchor to its opening date (`Balance::ReverseCalculator#calculate` in the Ruby app). This is
+/// how accounts linked to a bank are calculated: the bank says what the balance is now.
+///
+/// The walk starts from the first current anchor in `entries`, or from `cached_balance` today
+/// when there is none. It ends at the first opening anchor, whose day closes at the anchor's
+/// amount whatever the walk arrived at; without one it ends at the earlier of the first valuation
+/// and the day before the first other entry. Reconciliations are ignored, except that one can be
+/// that first valuation. Entries after the start or before the end of the walk are ignored too.
+///
+/// Amounts are converted and rounded as in `forward`, but the two anchors are taken as they are,
+/// even when their currency is not the account's. Adjustments are always zero. On the opening
+/// anchor's day a row opens and closes at the same balance and still lists the day's flows, so
+/// its `end_balance()` can differ from its `balance`.
+///
+/// `Calendar` is asked for today only when there is no current anchor.
+pub fn reverse(account: Account, cached_balance: decimal.Decimal, entries: [Entry], holdings: [Holding]) -> Vec<Row>
+    needs { Calendar, ExchangeRates }
+    fails { std.Overflow }
+    ensures { rows => is_daily_newest_first(rows) }
+{
+    let seen = survey(entries, holdings)?
+    let current = match seen.current {
+        .Some(anchor) => anchor,
+        .None => Anchor { date: Calendar.today(), total: stored(cached_balance)? },
+    }
+    // A ledger with no entries has no current anchor either, so it covers today.
+    let span = Span { start: opening_day(seen) ?? current.date, end: current.date }
+    let regime = regime_of(account.kind)
+    let sorted = sort_into_days(span, account, entries, holdings)?
+
+    let count = sorted.days.len()
+    let rows = Vec.with_capacity<Row>(count)
+    if count == 0 { return rows }
+    let position = split(regime, current.total, sorted.days[count - 1].held)?
+    for back in 1..=count {
+        let i = count - back
+        let date = span.start + i.to_i64()
+        let day = sorted.days[i]
+        let flows = flows_of(regime, day)?
+        if seen.opening is .Some(anchor) && anchor.date == date {
+            let anchored = split(regime, anchor.total, day.held)?
+            rows.push(day_row(account, date, anchored, anchored, flows, decimal.Decimal.ZERO)?)
+            break
+        }
+        let held_before = if i == 0 { sorted.held_before } else { sorted.days[i - 1].held }
+        let start = open_of_day(account, regime, position, day, held_before)?
+        rows.push(day_row(account, date, start, position, flows, market_flows(regime, day.held, held_before, flows)?)?)
+        position = start
+    }
+    rows
+}
+
+/// `reverse` from data alone: today is `today`, and the only rates are `quotes` (the first
+/// listed for a pair and date wins).
+pub fn reverse_at(account: Account, cached_balance: decimal.Decimal, entries: [Entry], holdings: [Holding], quotes: [Quote], today: i64) -> Vec<Row> fails { std.Overflow } {
+    provide { Calendar.Fixed(today), ExchangeRates.Memory(quotes) } {
+        reverse(account, cached_balance, entries, holdings)?
+    }
+}

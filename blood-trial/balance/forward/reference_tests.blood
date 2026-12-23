@@ -31,7 +31,8 @@ priv fn ref_convert(amount: decimal.Decimal, currency: str, date: i64, account_c
     let .Some(rate) = ExchangeRates.find(currency, account_currency, date) else {
         return ref_round(amount)?
     }
-    try { amount.mul_rounded(rate.value(), 4, .HalfAwayFromZero)? } catch {
+    // Rails has already rounded the amount once, when it was stored.
+    try { ref_round(amount)?.mul_rounded(rate.value(), 4, .HalfAwayFromZero)? } catch {
         decimal.InvalidScale { .. } => fail std.Overflow {},
         _ => ?,
     }

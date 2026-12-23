@@ -1,6 +1,6 @@
 # Forward balance calculator
 
-Source: `app/models/balance/`. Fixture: `fixtures/balance_forward.json`.
+Source: `app/models/balance/`. Fixtures: `fixtures/balance_forward.json` (from the Ruby tests) and `fixtures/balance_forward_oracle.json` (198 ledgers run through Rails; see `balance_reverse.md` for how to regenerate it).
 
 ## Inputs (plain values in the port)
 
@@ -86,7 +86,17 @@ The calculator returns unsaved rows, so these are nil until persisted. The test 
 
 ## Rounding
 
-`amount * rate` is exact BigDecimal, but each converted entry and holding amount is then rounded to 4 dp (half away from zero) before any summing: `converted_entry.amount = ...` (sync_cache.rb:24, :37) writes a `decimal(19,4)` attribute, which Rails rounds to the column scale on assignment. That is Rails 7.2 framework behaviour, not verified by a run; no case exercises it (500 * 1.2 is exact). Entry and holding amounts arrive at 4 dp and later steps only add, subtract and negate, so rows stay at 4 dp and storage rounding (`decimal(19,4)`) changes nothing. `exchange_rates.rate` is unbounded numeric. Round each converted amount to 4 dp; do not round only on output.
+Confirmed by running Rails 7.2 (`fixtures/balance_forward_oracle.json`, cases `tie-*`, `below-half-*`, `more-than-4-places*`, `rounds-twice`):
+
+- `amount * rate` is exact, then **each** converted entry and holding amount is rounded to 4 decimal places before any summing: `converted_entry.amount = ...` (sync_cache.rb:24, :37) writes a `decimal(19,4)` attribute, which Rails rounds to the column scale on assignment. Two entries of 0.0001 at a rate of 0.5 make 0.0002, not 0.0001.
+- The mode is **half away from zero**: 0.00005 becomes 0.0001 and -0.00005 becomes -0.0001.
+- An amount given with more than 4 places is rounded once when it is stored and again after conversion.
+
+Later steps only add, subtract and negate, so storing the rows changes nothing; the oracle checks that on every row. `exchange_rates.rate` is unbounded numeric.
+
+## Opening anchor in a foreign currency
+
+Confirmed by the same run (cases `foreign-opening-anchor-*`). The opening balance is the anchor's own amount, not converted. The same entry is also the valuation of its day, and that one is converted. So 100 EUR at 1.2 gives a first row that starts at 100, ends at 120 and has an adjustment of 20.
 
 ## Database and clock touchpoints
 
