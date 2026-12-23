@@ -1,0 +1,117 @@
+namespace anchor
+
+/// Something the caller must do to the stored account. Amounts are as the columns hold them.
+///
+/// Nothing in this piece of the Ruby app deletes a valuation, so there is no change for it.
+@derive(Eq, Show)
+pub enum Change {
+    /// Create an entry with a valuation of this kind.
+    CreateValuation {
+        kind: balance.EntryKind,
+        date: series.Day,
+        name: str,
+        amount: decimal.Decimal,
+        currency: str,
+    },
+    /// Give an entry these values. Its kind and name stay as they are.
+    UpdateEntry {
+        id: str,
+        date: series.Day,
+        amount: decimal.Decimal,
+        currency: str,
+    },
+    /// Set `accounts.balance`. `accounts.cash_balance` is left alone, as in the Ruby app.
+    SetCachedBalance { balance: decimal.Decimal },
+    /// Recalculate the account (`sync_later`).
+    RequestSync,
+}
+
+/// A change that went through.
+@derive(Eq, Show)
+pub struct Applied {
+    /// What to do, in this order.
+    pub changes: Vec<Change>,
+    /// What the Ruby app reports, which is not always whether `changes` holds an entry. Anchors
+    /// are compared with the number asked for before it is rounded, and setting the balance of a
+    /// manual account always counts as a change.
+    pub changes_made: bool,
+}
+
+/// Carries changes out in memory. A created entry gets the id `new_id`; no operation creates more
+/// than one.
+pub fn Ledger.apply(mut l: Ledger, changes: [Change], new_id: str) {
+    for c in changes {
+        match c {
+            .CreateValuation { kind, date, name, amount, currency } => {
+                l.entries.push(Entry { id: new_id.clone(), kind, date, name: name.clone(), amount, currency: currency.clone() })
+            },
+            .UpdateEntry { id, date, amount, currency } => {
+                for e in mut l.entries {
+                    if e.id == id {
+                        e.date = date
+                        e.amount = amount
+                        e.currency = currency.clone()
+                    }
+                }
+            },
+            .SetCachedBalance(balance) => { l.account.balance = balance },
+            .RequestSync => {},
+        }
+    }
+}
+
+/// How far back an entry can be dated.
+priv const MAX_AGE_YEARS: i64 = 30
+
+/// The values an entry is about to be saved with.
+@derive(Copy)
+priv struct Draft { date: Option<series.Day>, amount: Option<decimal.Decimal> }
+
+/// What `Entry` validates. `at` is the entry's place when it exists already.
+priv fn broken_rules(l: Ledger, d: Draft, at: Option<u64>, today: series.Day) -> Vec<Rule> {
+    let broken: Vec<Rule> = []
+    if d.date is .None { broken.push(.DateMissing) }
+    if d.amount is .None { broken.push(.AmountMissing) }
+    let .Some(date) = d.date else {
+        broken.push(.DateMissing)
+        return broken
+    }
+    let is_valuation = if at is .Some(i) { l.entries[i].kind.is_valuation() } else { true }
+    if is_valuation {
+        for i in 0..l.entries.len() {
+            if at != .Some(i) && l.entries[i].kind.is_valuation() && l.entries[i].date == date {
+                broken.push(.DateTaken)
+                break
+            }
+        }
+    }
+    let limit = today.years_before(MAX_AGE_YEARS)
+    if date <= limit { broken.push(.DateTooOld(limit)) }
+    broken
+}
+
+/// The date and amount an entry is stored with.
+priv fn checked(l: Ledger, d: Draft, at: Option<u64>, today: series.Day) -> (series.Day, decimal.Decimal) fails { Refused } {
+    let broken = broken_rules(l, d, at, today)
+    let (Some(date), Some(amount)) = (d.date, d.amount) else { fail Refused { problem: .Invalid(broken) } }
+    if !broken.is_empty() { fail Refused { problem: .Invalid(broken) } }
+    (date, storable(amount)?)
+}
+
+/// A new valuation in the account's currency.
+priv fn new_valuation(l: Ledger, kind: balance.EntryKind, d: Draft, today: series.Day) -> Change fails { Refused }
+    requires kind.is_valuation()
+{
+    let (date, amount) = checked(l, d, .None, today)?
+    .CreateValuation { kind, date, name: valuation_name(kind, l.account.kind), amount, currency: l.account.currency.clone() }
+}
+
+/// Gives an anchor another amount and date. An anchor that already has them is not saved, so not
+/// validated either: it may by now be older than an entry is allowed to be.
+priv fn move_anchor(l: Ledger, at: u64, date: series.Day, amount: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
+    let e = l.entries[at]
+    let changes_made = e.amount != amount || e.date != date
+    if e.amount == rounded(amount)? && e.date == date { return Applied { changes: [], changes_made } }
+    let (day, kept) = checked(l, Draft { date: .Some(date), amount: .Some(amount) }, .Some(at), today)?
+    Applied { changes: [.UpdateEntry { id: e.id.clone(), date: day, amount: kept, currency: e.currency.clone() }], changes_made }
+}

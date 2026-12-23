@@ -1,0 +1,111 @@
+namespace anchor
+
+// What the fixtures cannot show: the exact list of changes, and the edges of this package's own
+// types.
+
+priv fn created(kind: balance.EntryKind, day: i64, name: str, amount: i64) -> Change {
+    .CreateValuation { kind, date: at_day(day), name: name.clone(), amount: decimal.Decimal.from_i64(amount), currency: "USD" }
+}
+
+priv fn updated(id: str, day: i64, amount: i64) -> Change {
+    .UpdateEntry { id: id.clone(), date: at_day(day), amount: decimal.Decimal.from_i64(amount), currency: "USD" }
+}
+
+priv fn cached(amount: i64) -> Change { .SetCachedBalance(decimal.Decimal.from_i64(amount)) }
+
+test "the changes come in the order Rails makes them" {
+    let ten = decimal.Decimal.from_i64(10)
+    provide { balance.Calendar.Fixed(TODAY) } {
+        let house = Ledger { account: usd_account(.Property, 5) }
+        assert house.set_current_balance(ten)? == Applied { changes: [created(.Reconciliation, 0, "Manual value update", 10), cached(10), Change.RequestSync], changes_made: true }
+
+        let checking = Ledger { account: usd_account(.Depository, 5), entries: [usd_entry("a", .OpeningAnchor, -9, 1)] }
+        assert checking.set_current_balance(ten)? == Applied { changes: [updated("a", -9, 6), cached(10), Change.RequestSync], changes_made: true }
+
+        let linked = Ledger { account: Account { is_linked: true, ..usd_account(.Loan, 5) }, entries: [usd_entry("c", .CurrentAnchor, -1, 5)] }
+        assert linked.set_current_balance(ten)? == Applied { changes: [updated("c", 0, 10), cached(10), Change.RequestSync], changes_made: true }
+
+        assert checking.set_opening_balance(OpeningRequest { balance: ten, date: .Some(at_day(-10)) })? == Applied { changes: [updated("a", -10, 10), Change.RequestSync], changes_made: true }
+        assert checking.reconcile(Reconciliation { balance: .Some(ten), date: .Some(at_day(-2)) })?.changes == [created(.Reconciliation, -2, "Manual balance update", 10), Change.RequestSync]
+    }
+}
+
+test "nothing to save: only the cached balance and the sync are left" {
+    let five = decimal.Decimal.from_i64(5)
+    provide { balance.Calendar.Fixed(TODAY) } {
+        let checking = Ledger { account: usd_account(.Depository, 5), entries: [usd_entry("a", .OpeningAnchor, -9, 1)] }
+        // A manual account reports a change all the same.
+        assert checking.set_current_balance(five)? == Applied { changes: [cached(5), Change.RequestSync], changes_made: true }
+        let linked = Ledger { account: Account { is_linked: true, ..usd_account(.Loan, 5) }, entries: [usd_entry("c", .CurrentAnchor, 0, 5)] }
+        assert linked.set_current_balance(five)? == Applied { changes: [cached(5), Change.RequestSync], changes_made: false }
+        // So does an anchor asked for an amount that rounds to the one it has.
+        assert linked.set_current_balance(dec("5.00001")?)? == Applied { changes: [cached(5), Change.RequestSync], changes_made: true }
+        assert checking.set_opening_balance(OpeningRequest { balance: decimal.Decimal.ONE })? == Applied { changes: [Change.RequestSync], changes_made: false }
+        let house = Ledger { account: usd_account(.Property, 5), entries: [usd_entry("r", .Reconciliation, 0, 5)] }
+        assert house.reconcile(Reconciliation { balance: .Some(five), date: .Some(at_day(0)), entry: .Some("r") })?.changes == [Change.RequestSync]
+    }
+}
+
+test "a cached balance that does not fit leaves the opening anchor to be saved" {
+    let half = 500_000_000_000_000
+    let checking = Ledger { account: usd_account(.Depository, half), entries: [usd_entry("a", .OpeningAnchor, -9, 1)] }
+    let house = Ledger { account: usd_account(.Property, half) }
+    let target = decimal.Decimal.from_i64(1_000_000_000_000_000)
+    provide { balance.Calendar.Fixed(TODAY) } {
+        let failure = (try checking.set_current_balance(target)).err()
+        assert failure == .Some(Refused { problem: .TooLarge, changes: [updated("a", -9, half + 1)] })
+        assert (try house.set_current_balance(target)).err() == .Some(Refused { problem: .TooLarge })
+    }
+}
+
+test "amounts beyond what a decimal can add are too large, not a trap" {
+    let huge = decimal.Decimal.MAX
+    let l = Ledger {
+        account: Account { balance: huge.neg(), ..usd_account(.Depository, 0) },
+        balances: [DayBalance { date: at_day(0), currency: "USD", balance: huge.neg(), cash_balance: decimal.Decimal.ZERO }],
+    }
+    provide { balance.Calendar.Fixed(TODAY) } {
+        assert (try l.set_current_balance(huge)).err() == .Some(Refused { problem: .TooLarge })
+        let r = Reconciliation { balance: .Some(huge), date: .Some(at_day(0)) }
+        assert try { l.preview(r)?; false } catch { Refused { problem, .. } => problem == .TooLarge, EntryNotFound { .. } => false }
+    }
+}
+
+test "an entry the ledger does not have is not found, in a preview too" {
+    let l = Ledger { account: usd_account(.Loan, 5), entries: [usd_entry("a", .Reconciliation, -1, 5)] }
+    let r = Reconciliation { balance: .Some(decimal.Decimal.ONE), date: .Some(at_day(0)), entry: .Some("b") }
+    provide { balance.Calendar.Fixed(TODAY) } {
+        assert try { l.reconcile(r)?; false } catch { EntryNotFound { id } => id == "b", Refused { .. } => false }
+        assert try { l.preview(r)?; false } catch { EntryNotFound { id } => id == "b", Refused { .. } => false }
+    }
+}
+
+test "an oldest entry seen before is used in place of the ledger's" {
+    let l = Ledger { account: usd_account(.Depository, 5), entries: [usd_entry("a", .OpeningAnchor, -9, 1)] }
+    let ask = OpeningRequest { balance: decimal.Decimal.ONE, date: .Some(at_day(-9)) }
+    provide { balance.Calendar.Fixed(TODAY) } {
+        assert (try l.set_opening_balance(ask)).err() == .Some(Refused { problem: .NotBeforeOldestEntry })
+        assert !l.set_opening_balance(OpeningRequest { oldest_seen: .Some(at_day(-3)), ..ask })?.changes_made
+        assert (try l.set_opening_balance(OpeningRequest { oldest_seen: .Some(at_day(-20)), ..ask })).is_err()
+    }
+}
+
+test "applying changes leaves other entries alone and ignores an unknown id" {
+    let l = Ledger { account: usd_account(.Loan, 5), entries: [usd_entry("a", .Reconciliation, -1, 5), usd_entry("b", .Transaction, -1, 6)] }
+    let before = l.clone()
+    l.apply([updated("zzz", 0, 1), Change.RequestSync], "new")
+    assert l == before
+    l.apply([updated("b", 0, 7), created(.CurrentAnchor, 0, "Current loan balance", 9), cached(9)], "new")
+    assert l.entries[0] == before.entries[0]
+    assert l.entries[1] == Entry { date: at_day(0), amount: decimal.Decimal.from_i64(7), ..before.entries[1].clone() }
+    assert l.entries[2].id == "new" && l.entries[2].name == "Current loan balance"
+    assert l.account.balance == decimal.Decimal.from_i64(9)
+}
+
+test "today comes from the system clock through balance.Calendar.Utc" {
+    provide { std.sys.Clock.Fixed, balance.Calendar.Utc } {
+        let l = Ledger { account: usd_account(.Loan, 5) }
+        assert l.current_date().days() == balance.Calendar.today()
+        assert l.start_date().days() == balance.Calendar.today() - 1
+    }
+}

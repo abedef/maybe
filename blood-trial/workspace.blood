@@ -1,5 +1,5 @@
 Workspace {
-    members: ["money", "money/laws", "balance", "store", "holding", "transfer", "series", "csvimport"]
+    members: ["money", "money/laws", "balance", "store", "holding", "transfer", "series", "csvimport", "anchor"]
     grants: [
         Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
         Grant { via: ["sql.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
