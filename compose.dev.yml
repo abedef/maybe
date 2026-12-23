@@ -39,12 +39,14 @@ services:
       timeout: 3s
       retries: 30
 
-  # The Rails app on the Ruby version it pins (3.4.4): the reference the port is checked against.
+  # The Rails app on the Ruby version in .ruby-version: the reference the port is checked against.
   rails:
     profiles: ["tools"]
     build:
       context: docker
       dockerfile: rails-reference.Dockerfile
+      args:
+        RUBY_VERSION: ${DX_RUBY_VERSION:?run bin/dx}
     working_dir: /workspace
     environment:
       <<: *rails_env

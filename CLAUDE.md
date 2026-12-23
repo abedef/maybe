@@ -42,7 +42,7 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 ### Commands (`bin/dx help` lists all)
 - `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
 - `bin/dx linux` - the same in a Linux container on a clean copy, as CI runs it
-- `bin/dx oracle [test files]` - run Rails tests on Ruby 3.4.4 in a container (default: the tests the fixtures came from). The Rails app does not run on the host Ruby
+- `bin/dx oracle [test files]` - run Rails tests in a container on the Ruby version in `.ruby-version` (default: the tests the fixtures came from). The Rails app does not run on the host Ruby
 - `bin/dx rails <cmd>` - any command in the Rails container, e.g. `bin/dx rails bin/rails runner '...'` to get a reference value
 - `bin/dx up | down [-v] | status | env | psql` - this checkout's Postgres and Redis
 - `bin/dx wt new <name> | ls | rm <name>` - git worktrees in `../maybe-worktrees/`

@@ -1,15 +1,12 @@
 name: Blood
 
+# Runs on every branch push (no pull request needed) and can be started by hand.
 on:
-  pull_request:
-    paths:
-      - "blood-trial/**"
-      - ".github/workflows/blood.yml"
   push:
-    branches: [main]
     paths:
       - "blood-trial/**"
       - ".github/workflows/blood.yml"
+  workflow_dispatch:
 
 concurrency:
   group: blood-${{ github.ref }}

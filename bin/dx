@@ -29,7 +29,7 @@ Blood
   skill            copy the agent skill shipped with the installed Blood toolchain into
                    .claude/skills/blood (rerun after upgrading Blood)
 
-Rails reference app (Ruby 3.4.4 in a container)
+Rails reference app (in a container, on the Ruby version in .ruby-version)
   rails <cmd...>   run a command, e.g. bin/dx rails bin/rails console
   oracle [files]   run Rails tests; default is the tests the fixtures were taken from
 
@@ -84,6 +84,8 @@ load_env() {
   set +a
   export DX_BLOOD_VERSION
   DX_BLOOD_VERSION="$(tr -d '[:space:]' <"$BLOOD_DIR/.blood-version")"
+  export DX_RUBY_VERSION
+  DX_RUBY_VERSION="$(tr -d '[:space:]' <"$ROOT/.ruby-version")"
   export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${DX_DB_PORT}/blood_dev"
   export REDIS_URL="redis://127.0.0.1:${DX_REDIS_PORT}/0"
 }
@@ -155,14 +157,14 @@ cmd_skill() {
 cmd_rails() {
   need_docker
   [ $# -gt 0 ] || die "usage: bin/dx rails <command...>"
-  dc run --rm rails "$@"
+  dc run --rm --build rails "$@"
 }
 
 cmd_oracle() {
   need_docker
   local files=("$@")
   [ ${#files[@]} -gt 0 ] || files=("${LEDGER_TESTS[@]}")
-  dc run --rm -e RAILS_ENV=test -e PLAID_CLIENT_ID=foo -e PLAID_SECRET=bar rails sh -ec '
+  dc run --rm --build -e RAILS_ENV=test -e PLAID_CLIENT_ID=foo -e PLAID_SECRET=bar rails sh -ec '
     bundle check >/dev/null 2>&1 || bundle install --quiet
     bin/rails db:create >/dev/null
     bin/rails db:schema:load >/dev/null
