@@ -1,0 +1,202 @@
+namespace csvimport
+
+// Laws of the pipeline over generated input. `blood test` runs each for seeds 0..7 (more with
+// `--seeds N`), shrinks a failing tape and prints a `bt1_` token for `--replay`. Tape tests run
+// on the VM engine, which refuses layers that own heap state, so they provide `SampleCodes`.
+
+priv const DRAWS: u64 = 32
+
+priv const FORMATS: [NumberFormat; 4] = [.CommaDot, .DotComma, .SpaceComma, .Whole]
+
+priv const CELL_ALPHABET: [str; 12] = ["a", "B", "7", " ", ",", ";", "\"", "\n", "|", "-", ".", "é"]
+
+priv fn draw_text(mut t: std.Tape, most: u64) -> str {
+    let text = ""
+    for _ in 0..t.uint_span(0, most) { text.push(CELL_ALPHABET[t.pick(CELL_ALPHABET.len())]) }
+    text
+}
+
+// Digits with the format's mark between thousands.
+priv fn grouped(digits: str, mark: str) -> str {
+    let out = ""
+    let bytes: [u8] = digits
+    for i in 0..bytes.len() {
+        if i > 0 && (bytes.len() - i) % 3 == 0 { out.push(mark) }
+        push_byte(mut out, bytes[i])
+    }
+    out
+}
+
+test "law: a number written in a format is read back digit for digit" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let format = FORMATS[t.pick(FORMATS.len())]
+        let whole = "${t.uint_span(0, 9_999_999_999)}"
+        let cents = "${t.uint_span(10, 99)}"
+        let sign = if t.pick(2) == 0 { "-" } else { "" }
+        let (written, plain) = match format {
+            .CommaDot => ("$$$sign${grouped(whole, ",")}.$cents USD", "$sign$whole.$cents"),
+            .DotComma => ("$sign${grouped(whole, ".")},$cents €", "$sign$whole.$cents"),
+            .SpaceComma => (" $sign${grouped(whole, " ")},$cents ", "$sign$whole.$cents"),
+            .Whole => ("$sign${grouped(whole, ",")} JPY", "$sign$whole"),
+        }
+        assert format.clean(written) == plain
+        assert format.clean(whole) == whole
+    }
+}
+
+test "law: cleaning gives a number or nothing, whatever the cell" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let cell = draw_text(mut t, 8)
+        for format in FORMATS {
+            let cleaned = format.clean(cell)
+            assert cleaned.is_empty() || is_number(cleaned)
+        }
+    }
+}
+
+// The writer does not quote an empty cell, so it reads as one that is not there.
+priv fn expected_cell(written: str) -> Option<str> { if written.is_empty() { .None } else { .Some(strip(written)) } }
+
+test "law: a file written by the csv package is read back cell for cell" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let separator = t.draw<Separator>()
+        let options = csv.Options {
+            delimiter: match separator {
+                .Comma => ',',
+                .Semicolon => ';',
+            },
+        }
+        let width = t.uint_span(1, 4)
+        // A header with no line end decides that "\n" separates rows, and an "x" at the end keeps
+        // the last line from being stripped away.
+        let out = std.bytes.Bytes.new()
+        for i in 0..width {
+            if i > 0 { out.push_byte(options.delimiter) }
+            out.push_str("h$i")
+        }
+        let want: Vec<Vec<str>> = []
+        for _row in 0..t.uint_span(0, 5) {
+            let cells = [draw_text(mut t, 6) for _i in 0..width]
+            cells.push("x")
+            out.push_byte('\n')
+            for i in 0..cells.len() {
+                if i > 0 { out.push_byte(options.delimiter) }
+                csv.write_field(mut out, cells[i], options)
+            }
+            want.push(move cells)
+        }
+        let table = Table.parse(out.to_str()?, separator)?
+        assert table.rows.len() == want.len()
+        for i in 0..want.len() {
+            for j in 0..want[i].len() { assert (table.rows[i].get_cloned(j) ?? .None) == expected_cell(want[i][j]) }
+        }
+    }
+}
+
+test "law: a day written in an offered format is read back, and passes exactly when it is in range" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let pattern = DateFormat.OFFERED[t.pick(DateFormat.OFFERED.len())]
+        let today = t.int_span(15_000, 30_000)
+        let oldest = oldest_day(today)
+        // Half of the days are within two of a limit.
+        let day = match t.pick(4) {
+            0 => today + t.int_span(-2, 2),
+            1 => oldest + t.int_span(-2, 2),
+            _ => t.int_span(0, 40_000),
+        }
+        let at_midnight = std.time.utc(std.time.Timestamp { ns: day * 86_400_000_000_000 })
+        let row = Row { date: std.time.format_civil(at_midnight, pattern.replace("%e", "%d")), ..good_row() }
+        let config = Config { date_format: DateFormat.from_pattern(pattern)?, ..transactions() }
+        assert row.day(config) == Option.Some(day)
+        provide { balance.Calendar.Fixed(today), SampleCodes } {
+            assert row.problems(config).is_empty() == (day >= oldest && day <= today)
+        }
+    }
+}
+
+priv fn draw_row(mut t: std.Tape) -> Row {
+    let names: [str; 5] = ["", "a", "b", "A", " "]
+    let tags: [str; 6] = ["", "a", "a|b", "|", "b||a", "a|"]
+    let amount = decimal.Decimal.from_i64_scale(t.int_span(-9_999_999, 9_999_999), t.pick(7).to_u8()) ?? decimal.Decimal.ZERO
+    Row {
+        amount: amount.to_str(),
+        qty: "${t.int_span(-50, 50)}",
+        price: "${t.uint_span(0, 999)}.${t.uint_span(0, 99_999)}",
+        ticker: "X",
+        account: names[t.pick(names.len())].clone(),
+        category: names[t.pick(names.len())].clone(),
+        tags: tags[t.pick(tags.len())].clone(),
+        entity_type: names[t.pick(names.len())].clone(),
+        ..good_row()
+    }
+}
+
+priv fn draw_catalog(mut t: std.Tape) -> Catalog {
+    let known: Vec<Resource> = if t.pick(2) == 0 { [resource("a")] } else { [resource("b"), resource("A")] }
+    Catalog { accounts: known.clone(), categories: known.clone(), tags: known.clone() }
+}
+
+test "law: turning the signage around turns every amount around" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let row = draw_row(mut t)
+        for kind in [Kind.Transactions, Kind.Trades] {
+            let positive = Config { kind, default_currency: "USD" }
+            let negative = Config { signage: .InflowsNegative, ..positive.clone() }
+            assert row.signed_amount(positive)? == row.signed_amount(negative)?.neg()
+        }
+        // A type column takes the place of the signage.
+        let by_type = Config { amount_rule: .ByType(.Some("a")), ..transactions() }
+        let amount = row.signed_amount(by_type)?
+        assert amount == row.signed_amount(Config { signage: .InflowsNegative, ..by_type.clone() })?
+        assert amount.abs() == dec(row.amount)?.abs()
+    }
+}
+
+test "law: every value of every row has exactly one mapping" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let rows = t.vec<Row>(6) { mut t => draw_row(mut t) }
+        let mappings = find_mappings(transactions(), rows, draw_catalog(mut t))
+        let uses: [u64; 3] = [0, 0, 0]
+        for m in mappings {
+            let same = [o.uses for o in mappings if o.kind == m.kind && o.key == m.key]
+            assert same.len() == 1 && m.uses > 0
+            // A record is never made for an empty value.
+            if is_blank(m.key) { assert m.target is .Nothing }
+            match m.kind {
+                .Category => uses[0] += m.uses,
+                .Tag => uses[1] += m.uses,
+                .Account | .AccountType => uses[2] += m.uses,
+            }
+        }
+        let tag_count: u64 = 0
+        for row in rows { tag_count += row.tags_list().len() }
+        assert uses[0] == rows.len() && uses[1] == tag_count && uses[2] == rows.len()
+    }
+}
+
+test "law: a plan has one record per row, and makes each record its links need once" (seed: u64, mut t: std.Tape) {
+    for _ in 0..DRAWS {
+        let rows = t.vec<Row>(6) { mut t => draw_row(mut t) }
+        rows.push(draw_row(mut t))
+        let config = transactions()
+        let mappings = find_mappings(config, rows, draw_catalog(mut t))
+        // Rows with no account go somewhere, as the user would have to say.
+        for m in mut mappings {
+            if m.kind is .Account && is_blank(m.key) { m.target = .Existing(resource("Checking")) }
+        }
+        let made = provide { balance.Calendar.Fixed(TODAY), SampleCodes } { plan(config, rows, mappings)? }
+        let .Transactions { rows: count, categories, tags } = dry_run(config, rows, mappings) else { fail BadFixture { why: "not transactions" } }
+        assert [c.name.clone() for c in made.creates if c.kind is .Category].len() == categories
+        assert [c.name.clone() for c in made.creates if c.kind is .Tag].len() == tags
+        let .Transactions(drafts) = made.records else { fail BadFixture { why: "not transactions" } }
+        assert drafts.len() == rows.len() && count == rows.len()
+        for i in 0..drafts.len() {
+            let exact = rows[i].signed_amount(config)?
+            // Stored amounts are within half of the last place of the exact ones.
+            assert drafts[i].amount.checked_sub(exact)?.abs() <= dec("0.00005")?
+            assert drafts[i].amount.scale() <= balance.SCALE
+            if drafts[i].account is .New(name) { assert made.creates.contains(Creation { kind: .Account, name: name.clone() }) }
+            if drafts[i].category is .Some(.New(name)) { assert made.creates.contains(Creation { kind: .Category, name: name.clone() }) }
+        }
+    }
+}

@@ -1,0 +1,176 @@
+namespace csvimport
+
+/// What a file holds, which decides its columns, its rules and what its rows become.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Kind { Transactions, Trades, Accounts, Mint }
+
+/// An import type name this package does not know.
+@derive(Eq, Show)
+pub struct UnknownKind { pub name: str }
+
+/// Reads a kind from the name the Ruby app stores (`"TransactionImport"`, ...).
+pub fn Kind.from_name(name: str) -> Kind fails { UnknownKind } {
+    match name {
+        "TransactionImport" => .Transactions,
+        "TradeImport" => .Trades,
+        "AccountImport" => .Accounts,
+        "MintImport" => .Mint,
+        _ => fail UnknownKind { name: name.clone() },
+    }
+}
+
+/// One field of an import row.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    Account,
+    Date,
+    Qty,
+    Ticker,
+    ExchangeOperatingMic,
+    Price,
+    Amount,
+    Currency,
+    Name,
+    Category,
+    Tags,
+    EntityType,
+    Notes,
+}
+
+/// The field's name in the Ruby app: `date`, `exchange_operating_mic`, ...
+pub fn Field.to_str(f: Field) -> str {
+    match f {
+        .Account => "account",
+        .Date => "date",
+        .Qty => "qty",
+        .Ticker => "ticker",
+        .ExchangeOperatingMic => "exchange_operating_mic",
+        .Price => "price",
+        .Amount => "amount",
+        .Currency => "currency",
+        .Name => "name",
+        .Category => "category",
+        .Tags => "tags",
+        .EntityType => "entity_type",
+        .Notes => "notes",
+    }
+}
+
+/// The field's name at the start of an error sentence: `Date`, `Exchange operating mic`, ...
+pub fn Field.title(f: Field) -> str {
+    let name = f.to_str().replace("_", " ")
+    let initial = name[0..1].clone()
+    let title = std.text.ascii_upper_str(initial)
+    title.push(name[1..])
+    title
+}
+
+/// The fields a row must fill in, in the order their errors are reported.
+pub fn Kind.required_fields(k: Kind) -> Vec<Field> {
+    match k {
+        .Transactions | .Mint => [.Date, .Amount],
+        .Trades => [.Date, .Ticker, .Qty, .Price],
+        .Accounts => [.Name, .Amount],
+    }
+}
+
+/// The fields a user can edit, in display order. A file going into one account has no account
+/// column, except a Mint file.
+pub fn Kind.fields(k: Kind, into_one_account: bool) -> Vec<Field> {
+    let fields: Vec<Field> = match k {
+        .Transactions => [.Account, .Date, .Amount, .Name, .Currency, .Category, .Tags, .Notes],
+        .Trades => [.Account, .Date, .Ticker, .ExchangeOperatingMic, .Currency, .Qty, .Price, .Name],
+        .Accounts => [.EntityType, .Name, .Amount, .Currency],
+        .Mint => [.Date, .Amount, .Name, .Currency, .Category, .Tags, .Account, .Notes],
+    }
+    if into_one_account && k is .Transactions | .Trades { fields.drop_front(1) }
+    fields
+}
+
+/// How many rows one file may hold and still be imported.
+pub fn Kind.max_rows(k: Kind) -> u64 {
+    match k {
+        .Accounts => 50,
+        .Transactions | .Trades | .Mint => 10_000,
+    }
+}
+
+/// The character between columns.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Separator { Comma, Semicolon }
+
+/// Which sign the file gives money coming in (for trades: shares coming in). An import with no
+/// convention stored behaves as `InflowsNegative`.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Signage { InflowsPositive, InflowsNegative }
+
+/// How a transaction file says which way the money went.
+@derive(Eq, Show)
+pub enum AmountRule {
+    /// By the amount's sign, read with `Config.signage`.
+    BySign,
+    /// By a type column: a row is an inflow when its type is exactly `inflow`, and the amount is
+    /// negated then. With no `inflow` value nothing is.
+    ByType { inflow: Option<str> },
+}
+
+/// The header label each row field is read from. A field left out has no label.
+@derive(Eq, Show)
+pub struct Columns {
+    pub account: Option<str> = Option.None,
+    pub date: Option<str> = Option.None,
+    pub qty: Option<str> = Option.None,
+    pub ticker: Option<str> = Option.None,
+    pub exchange_operating_mic: Option<str> = Option.None,
+    pub price: Option<str> = Option.None,
+    pub amount: Option<str> = Option.None,
+    pub currency: Option<str> = Option.None,
+    pub name: Option<str> = Option.None,
+    pub category: Option<str> = Option.None,
+    pub tags: Option<str> = Option.None,
+    pub entity_type: Option<str> = Option.None,
+    pub notes: Option<str> = Option.None,
+}
+
+/// The columns a Mint import starts with: those of a Mint export. The user can change them.
+pub fn Columns.mint() -> Columns {
+    Columns {
+        account: .Some("Account Name"),
+        date: .Some("Date"),
+        amount: .Some("Amount"),
+        currency: .Some("Currency"),
+        name: .Some("Description"),
+        category: .Some("Category"),
+        tags: .Some("Labels"),
+        entity_type: .Some(MINT_TYPE_LABEL),
+        notes: .Some("Notes"),
+    }
+}
+
+// The column that says which way a Mint amount goes, whatever `Columns.entity_type` says.
+priv const MINT_TYPE_LABEL: str = "Transaction Type"
+
+/// Something that already exists in the family: an account, a category or a tag.
+@derive(Eq, Show)
+pub struct Resource { pub id: str, pub name: str }
+
+/// Everything the user configured about one import.
+pub struct Config {
+    pub kind: Kind,
+    /// The family's currency, for rows that name none.
+    pub default_currency: str,
+    pub columns: Columns = Columns {},
+    pub separator: Separator = Separator.Comma,
+    pub number_format: NumberFormat = NumberFormat.CommaDot,
+    pub date_format: DateFormat = DateFormat.us(),
+    pub amount_rule: AmountRule = AmountRule.BySign,
+    pub signage: Signage = Signage.InflowsPositive,
+    /// The account every row goes into, when the user picked one.
+    pub account: Option<Resource> = Option.None,
+}
+
+/// The configuration a Mint import starts with. The user can change its columns, date format and
+/// signage; the column of `MINT_TYPE_LABEL` is always the one that says which way an amount goes.
+pub fn Config.mint(default_currency: str) -> Config {
+    Config { kind: .Mint, default_currency: default_currency.clone(), columns: Columns.mint() }
+}

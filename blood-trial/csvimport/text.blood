@@ -1,0 +1,35 @@
+namespace csvimport
+
+/// The characters Ruby's `String#strip` removes: ASCII spaces, and NUL.
+priv fn is_stripped(c: u8) -> bool { c == '\0' || is_ruby_space(c) }
+
+/// Space, tab, line feed, vertical tab, form feed and carriage return (`\s` in Ruby).
+priv fn is_ruby_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// `text` without the spaces and NULs at its ends. No-break and other Unicode spaces stay.
+priv fn strip(text: str) -> str {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    let to = bytes.len()
+    while from < to && is_stripped(bytes[from]) { from += 1 }
+    while to > from && is_stripped(bytes[to - 1]) { to -= 1 }
+    let kept: view str = text[from..to]
+    kept.to_owned()
+}
+
+/// Whether `text` is empty or only spaces, Unicode ones included (`blank?` in Rails).
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        if !is_space_char(c) { return false }
+    }
+    true
+}
+
+priv fn is_space_char(c: u32) -> bool {
+    std.text.Char.check(c) is .Some(known) && std.text.is_whitespace(known)
+}
+
+/// Appends one ASCII character; any other byte is left out.
+priv fn push_byte(mut out: str, c: u8) {
+    if c <= 127 { std.text.push_ascii(mut out, c) }
+}

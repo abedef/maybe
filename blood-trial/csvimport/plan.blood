@@ -1,0 +1,261 @@
+namespace csvimport
+
+/// Everything an import writes: first `creates`, then `records`.
+@derive(Eq, Show)
+pub struct Plan {
+    /// Records to make first, one for each mapping that asks for one, used by a row or not.
+    pub creates: Vec<Creation>,
+    pub records: Records,
+}
+
+/// A category, tag or account to make, unless the family has one of that name by now.
+@derive(Eq, Show)
+pub struct Creation {
+    pub kind: Mapping.Kind,
+    pub name: str,
+}
+
+@derive(Eq, Show)
+pub enum Records {
+    Transactions(Vec<TransactionDraft>),
+    Trades(Vec<TradeDraft>),
+    Accounts(Vec<AccountDraft>),
+}
+
+/// A record that exists, or the `Creation` of that name.
+@derive(Eq, Show)
+pub enum Link {
+    Existing(Resource),
+    New(str),
+}
+
+/// A transaction ready to be written. A positive amount leaves the account.
+@derive(Eq, Show)
+pub struct TransactionDraft {
+    pub account: Link,
+    /// Days from 1970-01-01.
+    pub date: i64,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+    pub name: str,
+    pub notes: str,
+    pub category: Option<Link>,
+    /// In the row's order. Two of the row's tags can lead to one record, which then is here twice.
+    pub tags: Vec<Link>,
+}
+
+/// A trade ready to be written, once the caller has found the security for `ticker`.
+@derive(Eq, Show)
+pub struct TradeDraft {
+    pub account: Link,
+    /// Days from 1970-01-01.
+    pub date: i64,
+    pub ticker: str,
+    pub exchange_operating_mic: Option<str>,
+    /// The quantity as the file has it: `Config.signage` changes the sign of `amount` only.
+    pub qty: decimal.Decimal,
+    pub price: decimal.Decimal,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+    pub name: str,
+}
+
+/// An account ready to be made, with its opening balance as the file has it.
+@derive(Eq, Show)
+pub struct AccountDraft {
+    pub name: str,
+    pub kind: balance.AccountKind,
+    pub balance: decimal.Decimal,
+    pub currency: str,
+}
+
+/// More rows than one import may hold.
+@derive(Copy, Eq, Show)
+pub struct TooManyRows {
+    pub rows: u64,
+    pub max: u64,
+}
+
+/// There are no rows, or rows with problems, or mappings without a complete choice.
+@derive(Copy, Eq, Show)
+pub struct NotPublishable {
+    pub rows: u64,
+    pub invalid_rows: u64,
+    pub incomplete_mappings: u64,
+}
+
+/// A row that passes every check but that the app then fails to write, and with it the whole
+/// import. `row` counts from 0.
+@derive(Copy, Eq, Show)
+pub struct RowRefused {
+    pub row: u64,
+    pub reason: RowRefused.Reason,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RowRefused.Reason {
+    /// No account to put it in.
+    NoAccount
+    /// No account type was chosen.
+    NoAccountType
+    /// A number of 10^15 or more after rounding, or too long to compute with.
+    NumberTooLarge
+    /// A Mint row with a blank name. The other kinds accept one.
+    BlankName
+    /// A Mint row dated on the oldest day. The other kinds accept it.
+    DateTooOld
+}
+
+/// Turns checked rows and completed mappings into the records to write, in row order. Numbers
+/// are rounded to the four places the database keeps, half away from zero.
+pub fn plan(config: Config, rows: [Row], mappings: [Mapping]) -> Plan
+    needs { balance.Calendar, money.Currencies }
+    fails { TooManyRows, NotPublishable, RowRefused }
+{
+    let max = config.kind.max_rows()
+    if rows.len() > max { fail TooManyRows { rows: rows.len(), max } }
+    let invalid_rows: u64 = 0
+    for row in rows {
+        if !row.problems(config).is_empty() { invalid_rows += 1 }
+    }
+    let incomplete_mappings: u64 = 0
+    let creates: Vec<Creation> = []
+    for m in mappings {
+        if !m.is_complete(config) { incomplete_mappings += 1 }
+        if m.creates_record() { creates.push(Creation { kind: m.kind, name: m.key.clone() }) }
+    }
+    if rows.is_empty() || invalid_rows > 0 || incomplete_mappings > 0 {
+        fail NotPublishable { rows: rows.len(), invalid_rows, incomplete_mappings }
+    }
+
+    let links = Links.new(mappings)
+    let records: Records = match config.kind {
+        .Transactions | .Mint => .Transactions(draft_transactions(config, rows, links)?),
+        .Trades => .Trades(draft_trades(config, rows, links)?),
+        .Accounts => .Accounts(draft_accounts(rows, links)?),
+    }
+    Plan { creates, records }
+}
+
+/// The mappings' targets by key.
+priv struct Links {
+    categories: Map<str, Mapping.Target>,
+    tags: Map<str, Mapping.Target>,
+    accounts: Map<str, Mapping.Target>,
+    account_types: Map<str, Mapping.Target>,
+}
+
+priv fn Links.new(mappings: [Mapping]) -> Links {
+    let links = Links { categories: [], tags: [], accounts: [], account_types: [] }
+    for m in mappings {
+        match m.kind {
+            .Category => links.categories.insert(m.key.clone(), m.target.clone()),
+            .Tag => links.tags.insert(m.key.clone(), m.target.clone()),
+            .Account => links.accounts.insert(m.key.clone(), m.target.clone()),
+            .AccountType => links.account_types.insert(m.key.clone(), m.target.clone()),
+        }
+    }
+    links
+}
+
+priv fn link_for(targets: Map<str, Mapping.Target>, key: str) -> Option<Link> {
+    let .Some(target) = targets.get_view(key) else { return .None }
+    match target {
+        .Existing(resource) => .Some(.Existing(resource.clone())),
+        .Create => if is_blank(key) { .None } else { .Some(.New(key.clone())) },
+        .Nothing | .Type(_) => .None,
+    }
+}
+
+priv fn account_for(config: Config, row: Row, links: Links) -> Option<Link> {
+    // A Mint file always names its accounts.
+    if !(config.kind is .Mint) && config.account is .Some(account) { return .Some(.Existing(account.clone())) }
+    link_for(links.accounts, row.account)
+}
+
+priv fn draft_transactions(config: Config, rows: [Row], links: Links) -> Vec<TransactionDraft>
+    needs { balance.Calendar }
+    fails { RowRefused }
+{
+    let oldest = oldest_day(balance.Calendar.today())
+    let is_mint = config.kind is .Mint
+    let drafts: Vec<TransactionDraft> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let .Some(account) = account_for(config, row, links) else { fail RowRefused { row: i, reason: .NoAccount } }
+        let date = checked_date(config, row, i)?
+        if is_mint && is_blank(row.name) { fail RowRefused { row: i, reason: .BlankName } }
+        if is_mint && date <= oldest { fail RowRefused { row: i, reason: .DateTooOld } }
+        let tags: Vec<Link> = []
+        for tag in row.tags_list() {
+            if link_for(links.tags, tag) is .Some(link) { tags.push(link.clone()) }
+        }
+        drafts.push(TransactionDraft {
+            account,
+            date,
+            amount: stored(row.signed_amount(config) catch { _ => fail RowRefused { row: i, reason: .NumberTooLarge } }, i)?,
+            currency: row.currency.clone(),
+            name: row.name.clone(),
+            notes: row.notes.clone(),
+            category: link_for(links.categories, row.category),
+            tags,
+        })
+    }
+    drafts
+}
+
+priv fn draft_trades(config: Config, rows: [Row], links: Links) -> Vec<TradeDraft> fails { RowRefused } {
+    let drafts: Vec<TradeDraft> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let .Some(account) = account_for(config, row, links) else { fail RowRefused { row: i, reason: .NoAccount } }
+        let price = number_in(row.price, i)?
+        let quantity = signed_quantity(row, config) catch { _ => fail RowRefused { row: i, reason: .NumberTooLarge } }
+        // Rounded once, from the exact product.
+        let amount = price.mul_rounded(quantity, balance.SCALE, .HalfAwayFromZero) catch { _ => fail RowRefused { row: i, reason: .NumberTooLarge } }
+        drafts.push(TradeDraft {
+            account,
+            date: checked_date(config, row, i)?,
+            ticker: row.ticker.clone(),
+            exchange_operating_mic: if is_blank(row.exchange_operating_mic) { .None } else { .Some(row.exchange_operating_mic.clone()) },
+            qty: stored(number_in(row.qty, i)?, i)?,
+            price: stored(price, i)?,
+            amount: stored(amount, i)?,
+            currency: row.currency.clone(),
+            name: row.name.clone(),
+        })
+    }
+    drafts
+}
+
+priv fn draft_accounts(rows: [Row], links: Links) -> Vec<AccountDraft> fails { RowRefused } {
+    let drafts: Vec<AccountDraft> = Vec.with_capacity(rows.len())
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let .Some(.Type(kind)) = links.account_types.get_cloned(row.entity_type) else { fail RowRefused { row: i, reason: .NoAccountType } }
+        drafts.push(AccountDraft { name: row.name.clone(), kind, balance: stored(number_in(row.amount, i)?, i)?, currency: row.currency.clone() })
+    }
+    drafts
+}
+
+// `plan` has checked every row, so a transaction or trade that gets here has a date.
+priv fn checked_date(config: Config, row: Row, i: u64) -> i64 fails { RowRefused } {
+    let .Some(date) = row.day(config) else { fail RowRefused { row: i, reason: .DateTooOld } }
+    date
+}
+
+priv fn number_in(text: str, i: u64) -> decimal.Decimal fails { RowRefused } {
+    loose_decimal(text) catch { NumberTooLong { .. } => fail RowRefused { row: i, reason: .NumberTooLarge } }
+}
+
+/// `n` as a `numeric(19, 4)` column keeps it.
+priv fn stored(n: decimal.Decimal, i: u64) -> decimal.Decimal fails { RowRefused }
+    ensures { r => r.abs() < STORED_LIMIT }
+{
+    let rounded = n.round_dp_with(balance.SCALE, .HalfAwayFromZero) catch { std.Overflow { .. } => fail RowRefused { row: i, reason: .NumberTooLarge } }
+    if rounded.abs() >= STORED_LIMIT { fail RowRefused { row: i, reason: .NumberTooLarge } }
+    rounded
+}
+
+// The first number too large for `numeric(19, 4)`: 10^15.
+priv const STORED_LIMIT: decimal.Decimal = decimal.Decimal.from_u64(1_000_000_000_000_000)

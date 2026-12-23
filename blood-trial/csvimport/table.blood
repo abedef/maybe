@@ -1,0 +1,163 @@
+namespace csvimport
+
+/// A parsed CSV file: its header row and its data rows. A cell is `.None` when nothing stands
+/// between its separators and `.Some("")` when it is quoted or spaces only: the first falls back
+/// to a default name or currency, the second does not.
+pub struct Table {
+    priv labels: Vec<Option<str>>,
+    /// The data rows. A short row is filled up with `.None`; a long one keeps its extra cells.
+    pub rows: Vec<Vec<Option<str>>>,
+}
+
+/// Text that is not CSV: what is wrong, and the line it was found on, counted from 1.
+@derive(Copy, Eq, Show)
+pub struct Malformed {
+    pub line: u64,
+    pub kind: Malformed.Kind,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Malformed.Kind {
+    /// A quoted cell that never ends.
+    UnclosedQuote
+    /// A line ending, outside quotes, that differs from the first one in the file.
+    MixedLineEnds
+    /// A cell or a row beyond what the csv package can hold.
+    TooLarge
+}
+
+/// Parses a file the way the app does. Spaces around the whole text and around each data cell
+/// are removed, but not around header labels. Blank lines are rows. Quotes in the wrong place
+/// are kept as text. The first line ending in the text, wherever it is, is the only one allowed
+/// outside quotes.
+pub fn Table.parse(text: str, separator: Separator) -> Table fails { Malformed } {
+    let whole = strip(text)
+    let data: [u8] = whole
+    let options = csv.Options {
+        delimiter: match separator {
+            .Comma => ',',
+            .Semicolon => ';',
+        },
+        max_field_bytes: std.num.max(data.len(), 1),
+        max_fields_per_row: data.len() + 1,
+    }
+    let line_end = first_line_end(data)
+    let labels: Vec<Option<str>> = []
+    let rows: Vec<Vec<Option<str>>> = []
+    let spans: Vec<csv.FieldSpan> = []
+    let cursor = csv.Cursor.new(0, 1)
+    let start: u64 = 0
+    let line: u64 = 1
+    let is_header = true
+    while (cursor.next_row(data, options, mut spans) catch { e => fail malformed(e) }) is .Some(row) {
+        let end = if spans.is_empty() { start } else { cell_end(spans[spans.len() - 1]) }
+        let terminator = data[end..row.next]
+        if !terminator.is_empty() && !std.slice.eq(terminator, line_end) {
+            fail Malformed { line: std.num.max(row.line, line + 1) - 1, kind: .MixedLineEnds }
+        }
+        if is_header {
+            labels = [cell_text(whole, span, options) for span in spans]
+            is_header = false
+        } else {
+            let cells = [stripped(cell_text(whole, span, options)) for span in spans]
+            while cells.len() < labels.len() { cells.push(.None) }
+            rows.push(move cells)
+        }
+        start = row.next
+        line = row.line
+    }
+    Table { labels, rows }
+}
+
+priv fn malformed(e: csv.Error) -> Malformed {
+    match e {
+        .UnclosedQuote { line, .. } | .BareQuote { line, .. } | .TrailingAfterQuote { line, .. } => Malformed { line, kind: .UnclosedQuote },
+        .FieldTooLarge { line, .. } | .TooManyFields { line, .. } => Malformed { line, kind: .TooLarge },
+    }
+}
+
+/// `\n`, `\r\n` or `\r`, whichever comes first in `data`; `\n` when there is none.
+priv fn first_line_end(data: [u8]) -> [u8] {
+    for i in 0..data.len() {
+        if data[i] == '\n' { return data[i..i + 1] }
+        if data[i] == '\r' {
+            return if i + 1 < data.len() && data[i + 1] == '\n' { data[i..i + 2] } else { data[i..i + 1] }
+        }
+    }
+    data[0..0]
+}
+
+// A quoted span leaves out its closing quote.
+priv fn cell_end(span: csv.FieldSpan) -> u64 { if span.quoting is .Plain { span.end } else { span.end + 1 } }
+
+priv fn cell_text(text: str, span: csv.FieldSpan, options: csv.Options) -> Option<str> {
+    let raw: view str = text[span.start..span.end]
+    match span.quoting {
+        .Plain => if raw.is_empty() { .None } else if raw.starts_with("\"") { .Some(unescape_broken(raw)) } else { .Some(raw.to_owned()) },
+        .Quoted => .Some(raw.to_owned()),
+        .Escaped => .Some(single_quotes(raw.to_owned())),
+    }
+}
+
+/// A quoted cell with text after its closing quote keeps its quotes, but the doubled quotes
+/// inside them still become one: `"a""b"c` is `"a"b"c`. The csv package leaves them doubled.
+priv fn unescape_broken(raw: str) -> str {
+    let bytes: [u8] = raw
+    let close: u64 = 1
+    while close < bytes.len() {
+        if bytes[close] == '"' {
+            if close + 1 >= bytes.len() || bytes[close + 1] != '"' { break }
+            close += 1
+        }
+        close += 1
+    }
+    let out = "\""
+    // Without the clone the checker takes the result for a view of `raw` (view_escapes).
+    let inside = raw[1..close].clone()
+    out.push(single_quotes(inside))
+    out.push(raw[close..])
+    out
+}
+
+/// Each doubled quote made one.
+priv fn single_quotes(text: str) -> str { text.replace("\"\"", "\"") }
+
+priv fn stripped(move cell: Option<str>) -> Option<str> {
+    if cell is .Some(text) { .Some(strip(text)) } else { .None }
+}
+
+/// The labels to offer for mapping: the header row, plus a `.None` for each extra cell of the
+/// first data row.
+pub fn Table.headers(t: Table) -> Vec<Option<str>> {
+    let labels = t.labels.clone()
+    if t.rows.get_view(0) is .Some(first) {
+        while labels.len() < first.len() { labels.push(.None) }
+    }
+    labels
+}
+
+/// Whether the file has a header row and at least one data row. The app refuses an upload that
+/// does not, or that is malformed.
+pub fn Table.is_usable(t: Table) -> bool { !t.labels.is_empty() && !t.rows.is_empty() }
+
+/// The different cells of the column labelled `label`, in order of appearance: what a user picks
+/// the inflow value of `AmountRule.ByType` from.
+pub fn Table.distinct(t: Table, label: str) -> Vec<Option<str>> {
+    let seen: Set<Option<str>> = []
+    let column = column_of(t, .Some(label.clone()))
+    for row in t.rows { seen.insert(cell_at(row, column)) }
+    seen.items()
+}
+
+/// Where the cells for `label` are: the first column with that exact label. With no label it is
+/// the first column with a blank header and, failing that, the first cell past the headers. The
+/// Ruby app reads those cells for every field the user left unmapped.
+priv fn column_of(t: Table, label: Option<str>) -> Option<u64> {
+    if t.labels.find_index({ l => l == label }) is .Some(i) { return .Some(i) }
+    if label is .None { .Some(t.labels.len()) } else { .None }
+}
+
+priv fn cell_at(row: Vec<Option<str>>, column: Option<u64>) -> Option<str> {
+    let .Some(i) = column else { return .None }
+    row.get_cloned(i) ?? .None
+}

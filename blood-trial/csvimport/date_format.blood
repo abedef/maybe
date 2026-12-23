@@ -1,0 +1,186 @@
+namespace csvimport
+
+/// How a file writes dates: a `strptime` pattern made of `%Y`, `%m`, `%d` or `%e`, `%%` and
+/// plain characters, naming a year, a month and a day.
+@derive(Eq, Show)
+pub struct DateFormat {
+    priv pattern: str,
+    priv parts: Vec<Part>,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Part {
+    // `packed` when a digit or another number follows directly: the year is then four digits at
+    // most, and otherwise as many as there are.
+    Year { packed: bool },
+    Month,
+    Day,
+    // Any run of spaces, or none.
+    Spaces,
+    Literal(u8),
+}
+
+/// A pattern `DateFormat` cannot read with: `reason` says why.
+@derive(Eq, Show)
+pub struct UnsupportedDateFormat {
+    pub pattern: str,
+    pub reason: str,
+}
+
+/// The nine formats the app offers.
+pub const DateFormat.OFFERED: [str; 9] = [
+    "%m-%d-%Y", "%d.%m.%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d", "%m/%d/%Y", "%e/%m/%Y", "%Y.%m.%d",
+]
+
+/// `%m/%d/%Y`, what an import starts with and what every Mint file uses.
+pub fn DateFormat.us() -> DateFormat {
+    let slash: u8 = '/'
+    DateFormat {
+        pattern: "%m/%d/%Y",
+        parts: [.Month, .Literal(slash), .Day, .Literal(slash), .Year { packed: false }],
+    }
+}
+
+/// Reads a pattern. Fails for a directive other than `%Y %m %d %e %%`, and for a pattern that
+/// does not name all three of year, month and day.
+pub fn DateFormat.from_pattern(pattern: str) -> DateFormat fails { UnsupportedDateFormat } {
+    let bytes: [u8] = pattern
+    let parts: Vec<Part> = []
+    let years: u64 = 0
+    let months: u64 = 0
+    let days: u64 = 0
+    let at: u64 = 0
+    while at < bytes.len() {
+        let c = bytes[at]
+        at += 1
+        if is_ruby_space(c) {
+            parts.push(.Spaces)
+            continue
+        }
+        if c != '%' {
+            parts.push(.Literal(c))
+            continue
+        }
+        let directive: u8 = if at < bytes.len() { bytes[at] } else { '\0' }
+        at += 1
+        match directive {
+            'Y' => {
+                years += 1
+                parts.push(.Year { packed: starts_with_number(bytes, at) })
+            },
+            'm' => {
+                months += 1
+                parts.push(.Month)
+            },
+            'd' | 'e' => {
+                days += 1
+                parts.push(.Day)
+            },
+            '%' => parts.push(.Literal(directive)),
+            _ => fail UnsupportedDateFormat { pattern: pattern.clone(), reason: "only %Y, %m, %d, %e and %% are supported" },
+        }
+    }
+    if years == 0 || months == 0 || days == 0 {
+        fail UnsupportedDateFormat { pattern: pattern.clone(), reason: "it must name a year, a month and a day" }
+    }
+    DateFormat { pattern: pattern.clone(), parts }
+}
+
+priv fn starts_with_number(pattern: [u8], at: u64) -> bool {
+    if at >= pattern.len() { return false }
+    if pattern[at] == '%' { return at + 1 < pattern.len() && pattern[at + 1] != '%' }
+    std.text.is_ascii_digit(pattern[at])
+}
+
+/// The pattern as it was written.
+pub fn DateFormat.to_str(f: DateFormat) -> str { f.pattern.clone() }
+
+/// A day in the calendar Ruby's `Date` uses: Julian up to 4 October 1582, Gregorian from the
+/// 15th, and no days between. The year can be any number, so that a mistyped `20240` is a day
+/// out of range and not a mismatch.
+@derive(Copy, Eq, Ord, Show)
+priv struct CivilDay {
+    year: i64,
+    month: u8,
+    day: u8,
+}
+
+// Years beyond this all count as this one: they are out of range whatever they are.
+priv const YEAR_LIMIT: i64 = 1_000_000
+
+/// The date at the start of `text`, or `.None` when it does not match the format or names a day
+/// that does not exist. As in Ruby, months and days may have one digit, a day may have a space
+/// for its first digit, a year may have a sign and any number of digits, and whatever follows
+/// the date is ignored.
+priv fn read_civil(f: DateFormat, text: str) -> Option<CivilDay> {
+    let bytes: [u8] = text
+    let year: i64 = 0
+    let month: i64 = 0
+    let day: i64 = 0
+    let at: u64 = 0
+    for part in f.parts {
+        match part {
+            .Spaces => { at = spaces_end(bytes, at) },
+            .Literal(c) => {
+                if at >= bytes.len() || bytes[at] != c { return .None }
+                at += 1
+            },
+            .Month => {
+                let .Some(n) = read_digits(bytes, mut at, 2) else { return .None }
+                month = n
+            },
+            .Day => {
+                let padded = at < bytes.len() && bytes[at] == ' '
+                if padded { at += 1 }
+                let .Some(n) = read_digits(bytes, mut at, if padded { 1 } else { 2 }) else { return .None }
+                day = n
+            },
+            .Year { packed } => {
+                let is_negative = at < bytes.len() && bytes[at] == '-'
+                if at < bytes.len() && (bytes[at] == '-' || bytes[at] == '+') { at += 1 }
+                let .Some(n) = read_digits(bytes, mut at, if packed { 4 } else { bytes.len() }) else { return .None }
+                year = if is_negative { -n } else { n }
+            },
+        }
+    }
+    if day < 1 || day > days_in_month(year, month) || is_skipped(year, month, day) { return .None }
+    .Some(CivilDay { year, month: month.to_u8(), day: day.to_u8() })
+}
+
+/// The day's number, counted from 1970-01-01. `.None` for years an import never accepts and
+/// `std.time` may not hold.
+priv fn day_number(d: CivilDay) -> Option<i64> {
+    if d.year < 1583 || d.year > 9999 { return .None }
+    let .Some(month) = std.time.Month.check(d.month) else { return .None }
+    let .Some(day) = std.time.Day.check(d.day) else { return .None }
+    .Some(std.time.days_from_civil(std.time.date(d.year.to_i32(), month, day) catch { std.Malformed { .. } => return .None }))
+}
+
+/// The number in the next one to `most` digits, at most `YEAR_LIMIT`.
+priv fn read_digits(bytes: [u8], mut at: u64, most: u64) -> Option<i64> {
+    let n: i64 = 0
+    let count: u64 = 0
+    while count < most && at < bytes.len() && std.text.is_ascii_digit(bytes[at]) {
+        n = std.num.min(n * 10 + (bytes[at] - '0').to_i64(), YEAR_LIMIT)
+        at += 1
+        count += 1
+    }
+    if count == 0 { .None } else { .Some(n) }
+}
+
+// Zero for a month that does not exist.
+priv fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if is_leap(year) { 29 } else { 28 },
+        _ => 0,
+    }
+}
+
+priv fn is_leap(year: i64) -> bool {
+    year % 4 == 0 && (year <= 1582 || year % 100 != 0 || year % 400 == 0)
+}
+
+// The ten days dropped when the calendar changed.
+priv fn is_skipped(year: i64, month: i64, day: i64) -> bool { year == 1582 && month == 10 && day > 4 && day < 15 }

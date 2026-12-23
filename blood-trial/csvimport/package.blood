@@ -1,0 +1,10 @@
+Package {
+    name: "csvimport"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "balance", source: .Path { path: "../balance" } }
+        Dep { name: "money", source: .Path { path: "../money" } }
+        Dep { name: "csv", source: .Blood }
+        Dep { name: "decimal", source: .Blood }
+    ]
+}
