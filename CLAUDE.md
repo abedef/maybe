@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ### Testing
 - `bin/rails test` - Run all tests
 - `bin/rails test:db` - Run tests with database reset
-- `bin/rails test:system` - Run system tests only (use sparingly - they take longer)
+- `DISABLE_PARALLELIZATION=true bin/rails test:system` - Run system tests only, as CI does (use sparingly - they take longer)
 - `bin/rails test test/models/account_test.rb` - Run specific test file
 - `bin/rails test test/models/account_test.rb:42` - Run specific test at line
 
@@ -30,7 +30,37 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `bin/rails db:seed` - Load seed data
 
 ### Setup
-- `bin/setup` - Initial project setup (installs dependencies, prepares database)
+- `cp .env.local.example .env.local`, then `bin/setup` - Initial project setup (installs dependencies, prepares database). Requires PostgreSQL and Redis.
+- `rake demo_data:default` - Load demo data (log in with `user@maybe.local` / `password`). `db:seed` alone does not create a user.
+
+## Blood Port (`blood-trial/`)
+
+The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha language, in `blood-trial/` (a Blood workspace; one folder per package). The Rails app is the frozen reference: do not change Rails code to suit the port.
+
+**Before writing any Blood, load the `blood` skill** (`.claude/skills/blood/`, copied from the installed toolchain). No model was trained on Blood: do not guess syntax from Rust or Swift. Use `blood guide <topic>`, `blood map --sig 'pkg.*'` and `blood show --docs SYM`.
+
+### Commands (`bin/dx help` lists all)
+- `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
+- `bin/dx linux` - the same in a Linux container on a clean copy, as CI runs it
+- `bin/dx oracle [test files]` - run Rails tests on Ruby 3.4.4 in a container (default: the tests the fixtures came from). The Rails app does not run on the host Ruby
+- `bin/dx rails <cmd>` - any command in the Rails container, e.g. `bin/dx rails bin/rails runner '...'` to get a reference value
+- `bin/dx up | down [-v] | status | env | psql` - this checkout's Postgres and Redis
+- `bin/dx wt new <name> | ls | rm <name>` - git worktrees in `../maybe-worktrees/`
+- `bin/dx skill` - refresh the skill after upgrading Blood
+
+Inside `blood-trial/`, the inner loop is edit then `blood test`; `./ci.sh` is the finish gate and is exactly what CI runs.
+
+### Working in parallel
+Every checkout (the main one and each worktree, including ones Claude creates) gets its own Docker project, ports and database on first `bin/dx` use, stored in the git-ignored `.env.dev`. Never hard-code a port or database URL: read `DATABASE_URL` (`eval "$(bin/dx env)"`). Tests that touch Postgres must create their own uniquely named schema and clean up.
+
+### Rules for the port
+- The pinned toolchain version is `blood-trial/.blood-version`; the Docker image and CI install exactly that
+- `blood lint` exits 0 even with findings; `ci.sh` fails on any finding. Do not bypass it
+- Fixtures in `blood-trial/fixtures/` were transcribed from Ruby tests and are the contract. Never edit an expected value to make a test pass; if one looks wrong, confirm against Rails with `bin/dx rails` and say so
+- Implementation code must never read fixture ids or contain tables of expected answers
+- Money is `decimal.Decimal`, never a float. Blood's decimal silently rounds past about 28 significant digits
+- Write Blood the Blood way: outside dependencies (clock, database, rate lookup) are services in `needs` supplied by `provide` layers, failures are typed in `fails`, and laws are checked with `verify` property tests
+- Each package README lists its differences from the Ruby behaviour; keep it current
 
 ## Pre-Pull Request CI Workflow
 
@@ -46,6 +76,10 @@ ALWAYS run these commands before opening a pull request:
 
 3. **Security** (Required):
    - `bin/brakeman --no-pager` - Security analysis
+
+4. **JavaScript** (when JS changed; CI runs both):
+   - `npm run lint`
+   - `bin/importmap audit`
 
 Only proceed with pull request creation if ALL checks pass.
 
@@ -65,46 +99,60 @@ Only proceed with pull request creation if ALL checks pass.
 
 ## High-Level Architecture
 
+`.cursor/rules/` has longer versions of these guidelines, but `project-design.mdc` is partly outdated (e.g. it references `sync_data`, `balance_calculator.rb` and `provider/concepts/`, which no longer exist). Trust the code over it.
+
 ### Application Modes
 The Maybe app runs in two distinct modes:
 - **Managed**: The Maybe team operates and manages servers for users (Rails.application.config.app_mode = "managed")
 - **Self Hosted**: Users host the Maybe app on their own infrastructure, typically through Docker Compose (Rails.application.config.app_mode = "self_hosted")
 
+The mode is set by the `SELF_HOSTED=true` env var. Third-party providers are optional in self-hosted mode, so code must handle a missing provider (`nil`).
+
 ### Core Domain Model
-The application is built around financial data management with these key relationships:
-- **User** → has many **Accounts** → has many **Transactions**
-- **Account** types: checking, savings, credit cards, investments, crypto, loans, properties
-- **Transaction** → belongs to **Category**, can have **Tags** and **Rules**
-- **Investment accounts** → have **Holdings** → track **Securities** via **Trades**
+`Family` is the tenant. It owns accounts, categories, tags, merchants, rules, budgets, imports and the Stripe subscription; users only belong to a family (as `admin` or `member`). Always scope queries through `Current.family`.
 
-### API Architecture
-The application provides both internal and external APIs:
-- Internal API: Controllers serve JSON via Turbo for SPA-like interactions
-- External API: `/api/v1/` namespace with Doorkeeper OAuth and API key authentication
-- API responses use Jbuilder templates for JSON rendering
-- Rate limiting via Rack Attack with configurable limits per API key
+Two Rails delegated types form the core of the schema:
+- **`Account`** → `accountable`: `Depository`, `Investment`, `Crypto`, `Property`, `Vehicle`, `OtherAsset` (assets); `CreditCard`, `Loan`, `OtherLiability` (liabilities). `classification` is a DB-generated column. The per-type controllers share `AccountableResource`.
+- **`Entry`** → `entryable`: `Transaction`, `Trade`, `Valuation`. Shared fields (`date`, `amount`, `currency`, `name`) live on `Entry`; type-specific ones (category, merchant, tags, qty, price) live on the entryable. The per-type controllers share `EntryableResource`.
 
-### Sync & Import System
-Two primary data ingestion methods:
-1. **Plaid Integration**: Real-time bank account syncing
-   - `PlaidItem` manages connections
-   - `Sync` tracks sync operations
-   - Background jobs handle data updates
-2. **CSV Import**: Manual data import with mapping
-   - `Import` manages import sessions
-   - Supports transaction and balance imports
-   - Custom field mapping with transformation rules
+**Sign convention:** a negative `Entry#amount` is an inflow to the account (income, or paying down a credit card); a positive amount is an outflow (an expense). For a `Valuation`, `amount` is the absolute account value on that date.
 
-### Background Processing
-Sidekiq handles asynchronous tasks:
-- Account syncing (`SyncAccountsJob`)
-- Import processing (`ImportDataJob`)
-- AI chat responses (`CreateChatResponseJob`)
-- Scheduled maintenance via sidekiq-cron
+**Transfers** pair an inflow and an outflow `Transaction`, and are auto-matched after syncs. `Transaction#kind` decides budget treatment: `funds_movement`, `cc_payment` and `one_time` are excluded from budget analytics, while `loan_payment` counts as an expense.
+
+**User edits win:** models including `Enrichable` track `locked_attributes`. Automated sources (Plaid, rules, AI) must write through `enrich_attribute(s)`, which skips locked fields; user-facing edits should call `lock_saved_attributes!`.
+
+### Balances and Syncs
+Daily `Balance` and `Holding` records are derived data, recalculated from entries by `Balance::Materializer` and `Holding::Materializer`. Don't edit them directly: change entries, then call `entry.sync_account_later` or `account.sync_later`.
+
+- **Manual accounts** calculate *forward* from the `opening_anchor` valuation, and `reconciliation` valuations reset the balance on their date
+- **Linked (Plaid) accounts** calculate in *reverse* from the `current_anchor` valuation and ignore reconciliations
+
+`Family`, `PlaidItem` and `Account` are `Syncable`. `sync_later` creates a `Sync` record (or widens the window of an incomplete one) and enqueues `SyncJob`, which calls that model's `Syncer#perform_sync`. Syncs nest: a family sync applies rules and spawns children for its Plaid items and manual accounts; a Plaid item sync imports raw data, processes it into domain models, then spawns account syncs. A parent only finalizes, and runs `perform_post_sync`, once all its children have. The daily auto-sync on page load (`AutoSync` concern) is currently commented out.
+
+### Data Providers
+External services live in `app/models/provider/` and are resolved at runtime by `Provider::Registry` from env vars or `Setting`:
+- Swappable "concepts" (`exchange_rates`, `securities`, `llm`) have interfaces in `provider/*_concept.rb`
+- Domain models access providers through their own `Provided` concern (e.g. `ExchangeRate::Provided`), not the registry directly
+- Provider methods wrap work in `with_provider_response`, which turns raised errors into a `Provider::Response`; callers check `response.success?`
+
+### CSV Imports
+`Import` is an STI base class for `TransactionImport`, `TradeImport`, `AccountImport` and `MintImport`. An upload is parsed into `Import::Row` records, values are matched to domain records via `Import::Mapping` subclasses, then `ImportJob` publishes it. Imports can be reverted.
+
+### AI Chat
+`AssistantResponseJob` → `Assistant` → LLM provider. The assistant reads family data only through the functions in `app/models/assistant/function/`; register new ones in `Assistant::Configurable`.
+
+### External API
+`/api/v1/` controllers inherit from `Api::V1::BaseController`, which accepts Doorkeeper OAuth tokens or an `X-Api-Key` header (plain API keys, not JWTs).
+- Scopes are `read` and `read_write`; enforce with `authorize_scope!(:read)` or `authorize_scope!(:write)`
+- Responses use Jbuilder templates
+- Rate limits: `Rack::Attack` (`config/initializers/rack_attack.rb`) and, per API key, `ApiRateLimiter`
+
+### Background Jobs
+Sidekiq queues are listed in `config/sidekiq.yml` and cron jobs (market data import, stale sync cleanup, security health checks) in `config/schedule.yml`.
 
 ### Frontend Architecture
-- **Hotwire Stack**: Turbo + Stimulus for reactive UI without heavy JavaScript
-- **ViewComponents**: Reusable UI components in `app/components/`
+- **Hotwire Stack**: Turbo + Stimulus. JavaScript is served by importmap with no bundler; add packages with `bin/importmap pin`
+- **ViewComponents**: `app/components/DS/` holds design system primitives (`DS::Button`, `DS::Dialog`, `DS::Menu`...), `app/components/UI/` holds app-specific components
 - **Stimulus Controllers**: Handle interactivity, organized alongside components
 - **Charts**: D3.js for financial visualizations (time series, donut, sankey)
 - **Styling**: Tailwind CSS v4.x with custom design system
@@ -114,35 +162,10 @@ Sidekiq handles asynchronous tasks:
   - Use `icon` helper for icons, never `lucide_icon` directly
 
 ### Multi-Currency Support
-- All monetary values stored in base currency (user's primary currency)
-- Exchange rates fetched from Synth API
+- Accounts and entries are stored in their own currency; conversion to `family.currency` happens at query time by joining `exchange_rates` (see `BalanceSheet`, `IncomeStatement`)
+- Exchange rates come from the `exchange_rates` provider concept (Synth)
 - `Money` objects handle currency conversion and formatting
 - Historical exchange rates for accurate reporting
-
-### Security & Authentication
-- Session-based auth for web users
-- API authentication via:
-  - OAuth2 (Doorkeeper) for third-party apps
-  - API keys with JWT tokens for direct API access
-- Scoped permissions system for API access
-- Strong parameters and CSRF protection throughout
-
-### Testing Philosophy
-- Comprehensive test coverage using Rails' built-in Minitest
-- Fixtures for test data (avoid FactoryBot)
-- Keep fixtures minimal (2-3 per model for base cases)
-- VCR for external API testing
-- System tests for critical user flows (use sparingly)
-- Test helpers in `test/support/` for common scenarios
-- Only test critical code paths that significantly increase confidence
-- Write tests as you go, when required
-
-### Performance Considerations
-- Database queries optimized with proper indexes
-- N+1 queries prevented via includes/joins
-- Background jobs for heavy operations
-- Caching strategies for expensive calculations
-- Turbo Frames for partial page updates
 
 ### Development Workflow
 - Feature branches merged to `main`
@@ -239,7 +262,10 @@ Sidekiq handles asynchronous tasks:
 - **ALWAYS use Minitest + fixtures** (NEVER RSpec or factories)
 - Keep fixtures minimal (2-3 per model for base cases)
 - Create edge cases on-the-fly within test context
-- Use Rails helpers for large fixture creation needs
+- Use the helpers in `test/support/` for larger setups (e.g. `LedgerTestingHelper#create_account_with_ledger` for balance calculations)
+- Shared behavior is tested by including modules from `test/interfaces/` (e.g. `SyncableInterfaceTest`, provider interfaces)
+- External API calls are recorded with VCR in `test/vcr_cassettes/`; recording new ones needs live keys (see `.env.test.example`)
+- Use `with_self_hosting` to test self-hosted behavior
 
 ### Test Quality Guidelines
 - **Write minimal, effective tests** - system tests sparingly
@@ -254,9 +280,9 @@ Sidekiq handles asynchronous tasks:
 ```ruby
 # GOOD - Testing critical domain business logic
 test "syncs balances" do
-  Holding::Syncer.any_instance.expects(:sync_holdings).returns([]).once
+  Holding::Materializer.any_instance.expects(:materialize_holdings).returns([]).once
   assert_difference "@account.balances.count", 2 do
-    Balance::Syncer.new(@account, strategy: :forward).sync_balances
+    Balance::Materializer.new(@account, strategy: :forward).materialize_balances
   end
 end
 

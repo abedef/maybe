@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Developer tasks for the Blood port. Every git worktree gets its own Docker project,
+# ports and database, so several checkouts can run at the same time.
+#
+#   bin/dx help
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ENV_FILE="$ROOT/.env.dev"
+BLOOD_DIR="$ROOT/blood-trial"
+LEDGER_TESTS=(test/lib/money_test.rb test/lib/money/currency_test.rb test/models/balance/forward_calculator_test.rb)
+
+die() { echo "dx: $*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+usage: bin/dx <command>
+
+Services (Postgres and Redis for this checkout)
+  up               start them and wait until healthy
+  down [-v]        stop them; -v also deletes this checkout's database
+  status           show containers, ports and connection URLs
+  env              print `export` lines (eval "$(bin/dx env)")
+  psql [args]      open psql on the Blood development database
+
+Blood
+  test [args]      blood check, lint and test on this machine (args go to `blood test`)
+  linux            the same checks in a Linux container on a clean copy, as CI runs them
+  skill            copy the agent skill shipped with the installed Blood toolchain into
+                   .claude/skills/blood (rerun after upgrading Blood)
+
+Rails reference app (Ruby 3.4.4 in a container)
+  rails <cmd...>   run a command, e.g. bin/dx rails bin/rails console
+  oracle [files]   run Rails tests; default is the tests the fixtures were taken from
+
+Everything
+  check            test + linux + oracle
+
+Worktrees (kept in ../<repo>-worktrees/)
+  wt new <name> [base]   create a branch and worktree
+  wt ls                  list worktrees with their ports
+  wt rm <name> [--force] stop its services, delete its database and remove the worktree
+                         (refuses if it has uncommitted changes unless --force)
+EOF
+}
+
+# --- per-checkout settings ---------------------------------------------------
+
+slots_in_use() {
+  git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r wt; do
+    [ "$wt" != "$ROOT" ] && [ -f "$wt/.env.dev" ] && sed -n 's/^DX_SLOT=//p' "$wt/.env.dev"
+  done
+  return 0
+}
+
+port_free() { ! nc -z 127.0.0.1 "$1" >/dev/null 2>&1; }
+
+init_env() {
+  [ -f "$ENV_FILE" ] && return 0
+  local base hash slot used tries=0
+  base="$(basename "$ROOT" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n' '-')"
+  hash="$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)"
+  slot=$((hash % 500))
+  used=" $(slots_in_use | tr '\n' ' ')"
+  while [[ "$used" == *" $slot "* ]] || ! port_free $((15432 + slot)) || ! port_free $((16379 + slot)); do
+    slot=$(((slot + 1) % 500))
+    tries=$((tries + 1))
+    [ "$tries" -lt 500 ] || die "no free port slot"
+  done
+  cat >"$ENV_FILE" <<EOF
+# Written by bin/dx for this checkout. Delete it to pick new ports.
+COMPOSE_PROJECT_NAME=dx-${base}-$(printf '%04x' $((hash % 65536)))
+DX_SLOT=${slot}
+DX_DB_PORT=$((15432 + slot))
+DX_REDIS_PORT=$((16379 + slot))
+EOF
+}
+
+load_env() {
+  init_env
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+  export DX_BLOOD_VERSION
+  DX_BLOOD_VERSION="$(tr -d '[:space:]' <"$BLOOD_DIR/.blood-version")"
+  export DATABASE_URL="postgres://postgres:postgres@127.0.0.1:${DX_DB_PORT}/blood_dev"
+  export REDIS_URL="redis://127.0.0.1:${DX_REDIS_PORT}/0"
+}
+
+dc() { docker compose --project-directory "$ROOT" -f "$ROOT/compose.dev.yml" "$@"; }
+
+need_docker() { docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop and retry."; }
+
+# --- commands ----------------------------------------------------------------
+
+services_up() {
+  need_docker
+  dc up -d --wait --quiet-pull db redis >/dev/null 2>&1 || dc up -d --wait db redis
+  dc exec -T db psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'blood_dev'" | grep -q 1 \
+    || dc exec -T db psql -U postgres -qc "CREATE DATABASE blood_dev"
+}
+
+cmd_up() {
+  services_up
+  cmd_status
+}
+
+cmd_status() {
+  echo "project   $COMPOSE_PROJECT_NAME"
+  echo "postgres  $DATABASE_URL"
+  echo "redis     $REDIS_URL"
+  if docker info >/dev/null 2>&1; then dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'; fi
+}
+
+cmd_env() {
+  echo "export DATABASE_URL='$DATABASE_URL'"
+  echo "export REDIS_URL='$REDIS_URL'"
+}
+
+cmd_test() {
+  local have
+  have="$(blood --version 2>/dev/null | awk '{print $2}')" || die "blood is not installed"
+  [ "$have" = "$DX_BLOOD_VERSION" ] \
+    || echo "dx: warning: blood $have is installed, the project pins $DX_BLOOD_VERSION (blood-trial/.blood-version)" >&2
+  services_up
+  "$BLOOD_DIR/ci.sh" "$@"
+}
+
+cmd_linux() {
+  services_up
+  dc run --rm --build blood sh -ec '
+    cp -a /src/. /work/
+    find /work -name .blood -type d -prune -exec rm -rf {} +
+    /work/ci.sh
+  '
+}
+
+cmd_skill() {
+  local bin src dest="$ROOT/.claude/skills/blood"
+  bin="$(command -v blood)" || die "blood is not installed"
+  bin="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$bin")"
+  for src in "$(dirname "$bin")/../libexec/share/skill" "$(dirname "$bin")/../share/skill" "$HOME/.blood/share/skill"; do
+    [ -f "$src/SKILL.md" ] && break
+    src=""
+  done
+  [ -n "$src" ] || die "no skill found next to $bin"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  # The .sig files are large generated indexes; `blood map --sig` gives the same answers.
+  (cd "$src" && tar cf - --exclude='*.sig' .) | (cd "$dest" && tar xf -)
+  echo "installed Blood skill $(cat "$dest/.version" 2>/dev/null) into ${dest#"$ROOT"/}"
+}
+
+cmd_rails() {
+  need_docker
+  [ $# -gt 0 ] || die "usage: bin/dx rails <command...>"
+  dc run --rm rails "$@"
+}
+
+cmd_oracle() {
+  need_docker
+  local files=("$@")
+  [ ${#files[@]} -gt 0 ] || files=("${LEDGER_TESTS[@]}")
+  dc run --rm -e RAILS_ENV=test -e PLAID_CLIENT_ID=foo -e PLAID_SECRET=bar rails sh -ec '
+    bundle check >/dev/null 2>&1 || bundle install --quiet
+    bin/rails db:create >/dev/null
+    bin/rails db:schema:load >/dev/null
+    exec bin/rails test "$@"
+  ' sh "${files[@]}"
+}
+
+wt_dir() { echo "$(dirname "$ROOT")/$(basename "$ROOT")-worktrees"; }
+
+cmd_wt() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    new)
+      local name="${1:-}" base="${2:-HEAD}" dir
+      [ -n "$name" ] || die "usage: bin/dx wt new <name> [base]"
+      dir="$(wt_dir)/$name"
+      git -C "$ROOT" worktree add -b "$name" "$dir" "$base"
+      echo "created $dir"
+      echo "next: cd $dir && bin/dx up"
+      ;;
+    ls)
+      git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r wt; do
+        if [ -f "$wt/.env.dev" ]; then
+          echo "$wt  db:$(sed -n 's/^DX_DB_PORT=//p' "$wt/.env.dev")  redis:$(sed -n 's/^DX_REDIS_PORT=//p' "$wt/.env.dev")"
+        else
+          echo "$wt  (services not set up)"
+        fi
+      done
+      ;;
+    rm)
+      local name="${1:-}" force="${2:-}" dir
+      [ -n "$name" ] || die "usage: bin/dx wt rm <name> [--force]"
+      dir="$(wt_dir)/$name"
+      [ -d "$dir" ] || die "no worktree at $dir"
+      if [ "$force" != "--force" ] && [ -n "$(git -C "$dir" status --porcelain)" ]; then
+        die "$dir has uncommitted changes; commit them or rerun with --force to discard them"
+      fi
+      if [ -f "$dir/.env.dev" ] && [ -x "$dir/bin/dx" ] && docker info >/dev/null 2>&1; then
+        "$dir/bin/dx" down -v
+      fi
+      rm -f "$dir/.env.dev"
+      git -C "$ROOT" worktree remove ${force:+--force} "$dir"
+      echo "removed $dir (branch $name kept)"
+      ;;
+    *) die "usage: bin/dx wt new <name> [base] | ls | rm <name> [--force]" ;;
+  esac
+}
+
+main() {
+  local cmd="${1:-help}"; shift || true
+  case "$cmd" in
+    help|-h|--help) usage; return ;;
+    wt) cmd_wt "$@"; return ;;
+  esac
+  load_env
+  case "$cmd" in
+    up) cmd_up ;;
+    down) need_docker; dc down "$@" ;;
+    status) cmd_status ;;
+    env) cmd_env ;;
+    psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
+    test) cmd_test "$@" ;;
+    linux) cmd_linux ;;
+    skill) cmd_skill ;;
+    rails) cmd_rails "$@" ;;
+    oracle) cmd_oracle "$@" ;;
+    check) cmd_test; cmd_linux; cmd_oracle ;;
+    *) usage >&2; exit 2 ;;
+  esac
+}
+
+main "$@"

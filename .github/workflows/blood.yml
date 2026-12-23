@@ -1,0 +1,68 @@
+name: Blood
+
+on:
+  pull_request:
+    paths:
+      - "blood-trial/**"
+      - ".github/workflows/blood.yml"
+  push:
+    branches: [main]
+    paths:
+      - "blood-trial/**"
+      - ".github/workflows/blood.yml"
+
+concurrency:
+  group: blood-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/blood_dev
+      BLOOD_NO_VERDICT_CACHE: "1"
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: blood_dev
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready" --health-interval=10s --health-timeout=5s --health-retries=3
+
+    defaults:
+      run:
+        working-directory: blood-trial
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Read pinned Blood version
+        id: blood
+        run: echo "version=$(tr -d '[:space:]' < .blood-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ steps.blood.outputs.version }}
+
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: ${{ steps.blood.outputs.version }}
+        run: |
+          if [ ! -x "$HOME/.blood/bin/blood" ]; then
+            curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+            sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          fi
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check, lint and test
+        run: ./ci.sh

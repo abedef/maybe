@@ -1,0 +1,80 @@
+# Development services for working on the Blood port next to the Rails original.
+#
+# Do not call `docker compose` on this file directly: use `bin/dx`, which gives every git
+# worktree its own project name, ports and database volume (stored in .env.dev) so several
+# checkouts can run side by side.
+
+x-rails-env: &rails_env
+  DB_HOST: db
+  DB_PORT: 5432
+  POSTGRES_USER: postgres
+  POSTGRES_PASSWORD: postgres
+  REDIS_URL: redis://redis:6379/1
+  BUNDLE_PATH: /bundle
+  SELF_HOSTED: "false"
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:${DX_DB_PORT:?run bin/dx}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7
+    ports:
+      - "127.0.0.1:${DX_REDIS_PORT:?run bin/dx}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The Rails app on the Ruby version it pins (3.4.4): the reference the port is checked against.
+  rails:
+    profiles: ["tools"]
+    build:
+      context: docker
+      dockerfile: rails-reference.Dockerfile
+    working_dir: /workspace
+    environment:
+      <<: *rails_env
+    volumes:
+      - .:/workspace
+      - bundle:/bundle
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Blood on Linux at the pinned version, for CI parity.
+  blood:
+    profiles: ["tools"]
+    build:
+      context: blood-trial
+      args:
+        BLOOD_VERSION: ${DX_BLOOD_VERSION:?run bin/dx}
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@db:5432/blood_dev
+      BLOOD_NO_VERDICT_CACHE: "1"
+    volumes:
+      - ./blood-trial:/src:ro
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  # Gems are the same for every worktree, so all projects share one volume.
+  bundle:
+    name: maybe-dx-bundle

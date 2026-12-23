@@ -2,6 +2,9 @@ name: Pull Request
 
 on:
   pull_request:
+    paths-ignore:
+      - "blood-trial/**"
+      - ".github/workflows/blood.yml"
 
 jobs:
   ci:
