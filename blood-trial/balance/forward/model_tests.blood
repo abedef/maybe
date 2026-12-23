@@ -2,12 +2,6 @@ namespace balance
 
 // A model check with the `verify` package: on every sequence of daily actions up to `days` long,
 // `forward` ends each day where a passbook kept by hand ends it.
-//
-// NOT LOADED: package.blood lists this file under `unloaded`, because the `verify` package is
-// not a dependency. With verify 0.1.0 added, a bare `blood lint` reports 12 advice findings in
-// verify's own source, and ../ci.sh requires none. The README says how to switch it on. All
-// three tests passed on blood 0.0.19 with `blood pkg add verify --test` in place. Nothing
-// compiles this file while it is unloaded, so run it that way again before relying on it.
 
 /// A passbook: how many days have passed and the balance in ten-thousandths.
 @derive(Copy, Eq, std.Hash)

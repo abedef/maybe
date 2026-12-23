@@ -1,0 +1,124 @@
+namespace balance
+
+// What the fixtures cannot express: ledgers Rails refuses to store, how often the calendar is
+// asked, failures and the allocation budget.
+
+test "the first anchor of each kind listed is used, even when two share a date" {
+    // Rails allows one valuation per date, so these ledgers have no reference values.
+    let entries = [
+        entry(.CurrentAnchor, 5, "100", "USD")?,
+        entry(.CurrentAnchor, 5, "200", "USD")?,
+        entry(.OpeningAnchor, 3, "10", "USD")?,
+        entry(.OpeningAnchor, 3, "20", "USD")?,
+    ]
+    let rows = reverse_at(usd(.Depository), dec("0")?, entries, [], [], 100)?
+    assert rows.len() == 3
+    assert rows[0].balance == dec("100")?
+    assert rows[2].balance == dec("10")?
+}
+
+test "both anchors on one day: the opening anchor decides" {
+    let entries = [entry(.CurrentAnchor, 5, "100", "USD")?, entry(.OpeningAnchor, 5, "20", "USD")?]
+    let rows = reverse_at(usd(.Depository), dec("0")?, entries, [], [], 100)?
+    assert rows.len() == 1
+    assert rows[0].balance == dec("20")?
+}
+
+test "a negative holding lowers the non-cash side" {
+    // The Holding model refuses a negative amount, so Rails gives no reference value.
+    let entries = [entry(.CurrentAnchor, 5, "100", "USD")?]
+    let rows = reverse_at(usd(.Crypto), dec("0")?, entries, [holding(5, "-30", "USD")?], [], 100)?
+    assert rows.len() == 1
+    assert rows[0].cash_balance == dec("130")?
+    assert rows[0].net_market_flows == dec("-30")?
+}
+
+test "reverse asks the calendar once without a current anchor, and never with one" {
+    provide { std.sys.Clock.Test, Calendar.Utc, ExchangeRates.Empty } {
+        // Each reading of this clock moves it on by one nanosecond, so it counts the readings.
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+
+        let anchored = reverse(usd(.Depository), dec("0")?, [entry(.CurrentAnchor, 7, "5", "USD")?], [])?
+        assert anchored.len() == 1
+        assert std.sys.Clock.Test.reading() == 0
+
+        let empty = reverse(usd(.Depository), dec("8")?, [], [])?
+        assert empty.len() == 1 && empty[0].date == 0 && empty[0].balance == dec("8")?
+        assert std.sys.Clock.Test.reading() == 1
+    }
+}
+
+/// No rate for anything, and each lookup reads the clock once, so `Clock.Test` counts them.
+pub layer ExchangeRates.Counted: ExchangeRates needs { std.sys.Clock } {
+    fn find(_from: str, _to: str, _date: i64) -> Option<Rate> {
+        let _ = std.sys.Clock.now()
+        .None
+    }
+}
+
+test "both calculators look up a rate for every foreign entry and holding, in or out of the range" {
+    // The Ruby sync cache converts them all, so an app whose layer fetches and saves missing
+    // rates saves the same ones. Anchors are entries too.
+    let entries = [
+        entry(.Transaction, 1, "1", "EUR")?,
+        entry(.OpeningAnchor, 3, "10", "EUR")?,
+        entry(.Transaction, 4, "1", "EUR")?,
+        entry(.Transaction, 4, "1", "usd")?,
+        entry(.CurrentAnchor, 5, "20", "USD")?,
+        entry(.Transaction, 9, "1", "EUR")?,
+    ]
+    let holdings = [holding(1, "1", "EUR")?, holding(4, "1", "EUR")?, holding(4, "1", "USD")?, holding(9, "1", "GBP")?]
+    provide { std.sys.Clock.Test, Calendar.Fixed(100), ExchangeRates.Counted } {
+        std.sys.Clock.Test.set_step(std.time.nanos(1))
+        assert reverse(usd(.Investment), dec("0")?, entries, holdings)?.len() == 3
+        assert std.sys.Clock.Test.reading() == 7
+        assert forward(usd(.Investment), entries, holdings)?.len() == 7
+        assert std.sys.Clock.Test.reading() == 14
+    }
+}
+
+test "undoing a sum too large for a Decimal fails Overflow" {
+    let entries = [
+        entry(.CurrentAnchor, 10, "0", "USD")?,
+        Entry { kind: .Transaction, date: 10, amount: decimal.Decimal.MAX, currency: "USD" },
+        Entry { kind: .Transaction, date: 9, amount: decimal.Decimal.MAX, currency: "USD" },
+    ]
+    let zero = decimal.Decimal.ZERO
+    let overflowed = try {
+        let _ = reverse_at(usd(.Depository), zero, entries, [], [], 0)?
+        false
+    } catch {
+        std.Overflow { .. } => true,
+    }
+    assert overflowed
+    // One of them alone is a balance like any other.
+    let rows = reverse_at(usd(.Depository), zero, entries[0..2], [], [], 0)?
+    assert rows.len() == 2
+    assert rows[1].balance == decimal.Decimal.MAX
+}
+
+test "the rule reverse promises: each row is dated the day before the one before" {
+    assert is_daily_newest_first([])
+    assert is_daily_newest_first([row_on(1), row_on(0), row_on(-1)])
+    assert !is_daily_newest_first([row_on(0), row_on(1)])
+    assert !is_daily_newest_first([row_on(5), row_on(5)])
+    assert !is_daily_newest_first([row_on(5), row_on(4), row_on(2)])
+}
+
+/// As for `forward`: one buffer of days and one of rows, whatever the size of the ledger.
+@budget(max_heap_allocs: 2)
+priv fn reverse_within_budget(account: Account, entries: [Entry], holdings: [Holding]) -> u64 fails { std.Overflow } {
+    reverse_at(account, decimal.Decimal.ZERO, entries, holdings, [], 0)?.len()
+}
+
+test "reverse allocates twice for three thousand entries" {
+    let entries: Vec<Entry> = [entry(.OpeningAnchor, 0, "1000", "USD")?, entry(.CurrentAnchor, 1000, "9000", "USD")?]
+    let holdings: Vec<Holding> = []
+    for date: i64 in 1..=1000 {
+        entries.push(entry(.Transaction, date, "-2.5", "USD")?)
+        entries.push(entry(.Transaction, date, "1.25", "EUR")?)
+        entries.push(entry(.Trade, date, "10", "USD")?)
+        holdings.push(holding(date, "10", "USD")?)
+    }
+    assert reverse_within_budget(usd(.Investment), entries, holdings)? == 1001
+}

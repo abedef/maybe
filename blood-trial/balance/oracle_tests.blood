@@ -1,0 +1,140 @@
+namespace balance
+
+// Runs every case of ../fixtures/balance_forward_oracle.json and
+// ../fixtures/balance_reverse_oracle.json: ledgers made up by ../tools/oracle/balance_oracle.rb,
+// with the rows Rails calculated and Postgres stored. Every amount of every row is compared, and
+// the rows must come in the order Rails returned them.
+
+priv const ORACLE_CASES: u64 = 337
+
+/// Ledgers whose Rails result this port cannot give, in both files, and why. `check_refusal`
+/// checks that each is still refused for this reason.
+priv fn refused_ledgers() -> Vec<Skip> {
+    [
+        Skip { id: "zero-rate", reason: "Rate.new refuses a rate of zero; Rails multiplies by it" },
+        Skip { id: "negative-rate", reason: "Rate.new refuses a negative rate; Rails multiplies by it" },
+        Skip { id: "unknown-currency", reason: "Rails raises UnknownCurrencyError; this package has no currency table" },
+    ]
+}
+
+/// Checks why a listed ledger has no comparable result. A bad rate must be refused by `Rate.new`
+/// with the rate itself; for an unknown currency it is Rails that raised.
+priv fn check_refusal(id: str, c: std.json.Value, today: i64) needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow } {
+    if c.get_view("expected_error").is_some() {
+        let raised = c.get("expected_error")?
+        std.test.assert_eq_str("$id error", text(raised, "class")?, "Money::Currency::UnknownCurrencyError")
+        return
+    }
+    let rates = c.get("exchange_rates")?
+    let given = amount(rates.at(0)?, "rate")?
+    let refused = try {
+        let _ = read_quotes(c, today)?
+        decimal.Decimal.ONE
+    } catch {
+        NonPositiveRate { value } => value,
+        _ => ?,
+    }
+    std.test.assert_eq("$id refused rate", refused, given)
+}
+
+@derive(Copy)
+priv struct OracleTally {
+    cases: u64 = 0,
+    skipped: u64 = 0,
+    /// Cases for which Rails returned no rows. They compare nothing but that.
+    empty: u64 = 0,
+    rows: u64 = 0,
+    amounts: u64 = 0,
+}
+
+/// Compares all fifteen amounts. No invariant is assumed: Rails breaks `balance == end_balance`
+/// on some of these ledgers, and the port must break it in the same places.
+priv fn check_oracle_row(label: str, row: Row, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow } {
+    let compared: u64 = 0
+    compared += expect_amount(label, want, "balance", row.balance)?
+    compared += expect_amount(label, want, "cash_balance", row.cash_balance)?
+    compared += expect_amount(label, want, "start_balance", row.start_balance()?)?
+    compared += expect_amount(label, want, "start_cash_balance", row.start_cash_balance)?
+    compared += expect_amount(label, want, "start_non_cash_balance", row.start_non_cash_balance)?
+    compared += expect_amount(label, want, "end_cash_balance", row.end_cash_balance()?)?
+    compared += expect_amount(label, want, "end_non_cash_balance", row.end_non_cash_balance()?)?
+    compared += expect_amount(label, want, "end_balance", row.end_balance()?)?
+    compared += expect_amount(label, want, "cash_inflows", row.cash_inflows)?
+    compared += expect_amount(label, want, "cash_outflows", row.cash_outflows)?
+    compared += expect_amount(label, want, "non_cash_inflows", row.non_cash_inflows)?
+    compared += expect_amount(label, want, "non_cash_outflows", row.non_cash_outflows)?
+    compared += expect_amount(label, want, "net_market_flows", row.net_market_flows)?
+    compared += expect_amount(label, want, "cash_adjustments", row.cash_adjustments)?
+    compared += expect_amount(label, want, "non_cash_adjustments", row.non_cash_adjustments)?
+    std.test.assert_eq("$label amounts compared", compared, 15u64)
+    std.test.assert_eq("$label fields listed", want.len(), 16u64)
+    compared
+}
+
+/// The rows of a case, by whichever calculator the file is for.
+priv fn oracle_rows(label: str, c: std.json.Value, today: i64, backwards: bool) -> Vec<Row> needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
+    let a = c.get("account")?
+    if backwards { return reverse_case(label, c, a, today)? }
+    forward_at(read_account(a)?, read_entries(c, today)?, read_holdings(c, today)?, read_quotes(c, today)?, today)?
+}
+
+priv fn run_oracle(file: str, prefix: str, today: i64, backwards: bool) -> OracleTally needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(file))?)?
+    let cases = root.get("cases")?
+    let refused = refused_ledgers()
+    let tally = OracleTally {}
+    for ci in 0..cases.len() {
+        let c = cases.at(ci)?
+        let id = text(c, "id")?
+        if refused.any({ s => id == "$prefix-${s.id}" }) {
+            check_refusal(id, c, today)?
+            tally.skipped += 1
+            continue
+        }
+        // Rails raised on this ledger, so it belongs in the list above.
+        std.test.assert_msg(c.get_view("expected_error").is_none(), "$id expects an error")
+        let expected = c.get("expected")?
+        let rows = oracle_rows(id, c, today, backwards)?
+        std.test.assert_eq("$id row count", rows.len(), expected.len())
+        if rows.is_empty() { tally.empty += 1 }
+        let account = c.get("account")?
+        let factor_field = account.get("expected_flows_factor")?
+        for i in 0..rows.len() {
+            let want = expected.at(i)?
+            let label = "$id offset ${rows[i].date - today}"
+            std.test.assert_eq("$label is row $i", rows[i].date, day(want, today)?)
+            // The oracle script checks that every Rails row has the account's currency.
+            std.test.assert_eq_str("$label currency", rows[i].currency, text(account, "currency")?)
+            let factor: i64 = rows[i].flows_factor
+            std.test.assert_eq("$label flows_factor", factor, factor_field.as_i64() ?? 0)
+            tally.amounts += check_oracle_row(label, rows[i], want)?
+            tally.rows += 1
+        }
+        tally.cases += 1
+    }
+    assert tally.skipped == refused.len()
+    assert tally.cases + tally.skipped == cases.len()
+    tally
+}
+
+test "oracle: forward gives the rows Rails gives on 334 ledgers" {
+    provide { std.sys.SystemFs } {
+        let tally = run_oracle("balance_forward_oracle.json", "fwd-oracle", 20_619, false)?
+        assert tally.cases + tally.skipped == ORACLE_CASES
+        assert tally.skipped == 3
+        assert tally.empty == 1
+        assert tally.rows == 1463
+        assert tally.amounts == 1463 * 15
+    }
+}
+
+test "oracle: reverse gives the rows Rails gives on 334 ledgers" {
+    provide { std.sys.SystemFs } {
+        let tally = run_oracle("balance_reverse_oracle.json", "rev-oracle", 20_619, true)?
+        assert tally.cases + tally.skipped == ORACLE_CASES
+        assert tally.skipped == 3
+        assert tally.empty == 36
+        assert tally.rows == 1216
+        assert tally.amounts == 1216 * 15
+    }
+}

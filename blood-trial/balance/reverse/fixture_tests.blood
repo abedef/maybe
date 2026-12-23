@@ -1,0 +1,80 @@
+namespace balance
+
+// Runs every case of ../fixtures/balance_reverse.json, transcribed from the Ruby tests, and
+// asserts what the Ruby helper asserts. The readers and `check_row` are those of the forward
+// fixture test in ../fixture_tests.blood.
+
+@derive(Copy)
+priv struct ReverseTally {
+    cases: u64,
+    runs: u64,
+    rows: u64,
+    amounts: u64,
+}
+
+/// Calculates a case both ways, with services and from data alone, and returns the rows.
+priv fn reverse_case(label: str, c: std.json.Value, a: std.json.Value, today: i64) -> Vec<Row> needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
+    let account = read_account(a)?
+    let cached = amount(a, "balance")?
+    let entries = read_entries(c, today)?
+    let holdings = read_holdings(c, today)?
+    let quotes = read_quotes(c, today)?
+    let rows = provide { Calendar.Fixed(today), ExchangeRates.Memory(quotes) } {
+        reverse(account, cached, entries, holdings)?
+    }
+    std.test.assert_msg(reverse_at(account, cached, entries, holdings, quotes, today)? == rows, "$label reverse_at gives the same rows")
+    rows
+}
+
+priv fn check_reverse_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, mut tally: ReverseTally) needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
+    let rows = reverse_case(label, c, a, today)?
+    let factor_field = a.get("expected_flows_factor")?
+    let .Some(flows_factor) = factor_field.as_i64() else { fail NotFound {} }
+    // The fixture lists rows newest first, as Rails returned them, and lists every date.
+    let expected = c.get("expected")?
+    std.test.assert_eq("$label row count", rows.len(), expected.len())
+    for i in 0..rows.len() {
+        let want = expected.at(i)?
+        std.test.assert_eq("$label row $i date", rows[i].date, day(want, today)?)
+        tally.amounts += check_row("$label offset ${rows[i].date - today}", rows[i], want, flows_factor)?
+        tally.rows += 1
+    }
+    tally.runs += 1
+}
+
+priv fn run_reverse_fixture(today: i64) -> ReverseTally needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, UnknownAccountKind, UnknownEntryKind, NonPositiveRate } {
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path("balance_reverse.json"))?)?
+    let version = root.get("schema_version")?
+    std.test.assert_eq("fixture schema_version", version.as_i64() ?? -1, 1)
+    let cases = root.get("cases")?
+    let tally = ReverseTally { cases: 0, runs: 0, rows: 0, amounts: 0 }
+    for ci in 0..cases.len() {
+        let c = cases.at(ci)?
+        let id = text(c, "id")?
+        std.test.assert_eq_str("$id assert_dates", text(c, "assert_dates")?, "exact_set")
+        if c.get_view("account").is_some() {
+            check_reverse_run(id, c, c.get("account")?, today, mut tally)?
+        } else {
+            let variants = c.get("account_variants")?
+            assert variants.len() > 0
+            for vi in 0..variants.len() {
+                let a = variants.at(vi)?
+                check_reverse_run("$id/${text(a, "variant_id")?}", c, a, today, mut tally)?
+            }
+        }
+        tally.cases += 1
+    }
+    tally
+}
+
+test "reverse fixture: all 10 cases and 13 runs pass, on any day number for today" {
+    provide { std.sys.SystemFs } {
+        for today in [0i64, 20810, -3] {
+            let tally = run_reverse_fixture(today)?
+            assert tally.cases == 10
+            assert tally.runs == 13
+            assert tally.rows == 44
+            assert tally.amounts == 601
+        }
+    }
+}

@@ -1,16 +1,18 @@
 # balance
 
-> **After the merge into the workspace** (supersedes anything below that says otherwise):
-> `../ci.sh` now lints our own packages by name (`blood lint money money.laws balance store`),
-> so dependencies that fail Blood's lint (`verify`, `tls`) no longer block the gate. `ci.sh`
-> passes with 161 tests across the workspace. `verify` is a test dependency again and `forward/model_tests.blood` is loaded and runs in `ci.sh`.
+The balance calculators of the Ruby app in Blood. Both give one balance row per day, in
+`decimal.Decimal`:
 
-The forward balance calculator (`Balance::ForwardCalculator#calculate` in the Ruby app) in Blood:
-one balance row per day, walking forward from an account's opening date to its last entry or
-holding. Amounts are `decimal.Decimal`. Dates are day numbers (`i64`) in any numbering the caller
-likes, as long as consecutive days differ by 1.
+- `forward` (`Balance::ForwardCalculator`) walks from an account's opening date to its last entry or
+  holding. It is for accounts kept by hand.
+- `reverse` (`Balance::ReverseCalculator`) walks back from the current balance to the opening date. It is
+  for accounts linked to a bank.
 
-Specification: `../spec/balance_forward.md`. Test cases: `../fixtures/balance_forward.json`.
+Dates are day numbers (`i64`) in any numbering the caller likes, as long as consecutive days differ by 1.
+
+Specifications: `../spec/balance_forward.md`, `../spec/balance_reverse.md`. Test cases:
+`../fixtures/balance_{forward,reverse}.json` from the Ruby tests and
+`../fixtures/balance_{forward,reverse}_oracle.json` from running Rails.
 
 Everything from outside the program is a service: today's date is `Calendar`, exchange rates are
 `ExchangeRates`. `forward` names both in `needs`; a `provide` block supplies a layer for each.
@@ -25,9 +27,11 @@ Everything from outside the program is a service: today's date is `Calendar`, ex
 | `rates.blood` | `Rate`, `Quote`, the `ExchangeRates` service and its layers |
 | `calendar.blood` | the `Calendar` service and its layers |
 | `row.blood` | `Row` and the Postgres generated columns |
+| `daily.blood` | what the two calculators share: anchors and dates, sorting a ledger into days, conversion, flows, the row of a day (all `priv`) |
 | `forward/forward.blood` | `forward`, `forward_at` |
-| `forward/bench.blood` | benchmarks for `blood bench` |
-| `*_tests.blood`, `forward/*_tests.blood` | tests (see below) |
+| `reverse/reverse.blood` | `reverse`, `reverse_at` |
+| `forward/bench.blood`, `reverse/bench.blood` | benchmarks for `blood bench` |
+| `*_tests.blood`, `forward/*_tests.blood`, `reverse/*_tests.blood` | tests (see below) |
 
 ## Public API
 
@@ -41,6 +45,9 @@ provide { balance.Calendar.Utc, balance.ExchangeRates.Memory(quotes) } {
 
 // From data alone.
 let rows = balance.forward_at(account, entries, holdings, quotes, today)?
+
+// Backwards, for a linked account: also takes the cached `accounts.balance`.
+let rows = balance.reverse_at(account, cached_balance, entries, holdings, quotes, today)?
 ```
 
 - `balance.forward(account: Account, entries: [Entry], holdings: [Holding]) -> Vec<Row> needs { Calendar, ExchangeRates } fails { std.Overflow } ensures { rows => is_daily(rows) }`
@@ -48,6 +55,12 @@ let rows = balance.forward_at(account, entries, holdings, quotes, today)?
   row is dated the day after the one before it.
 - `balance.forward_at(account, entries, holdings, quotes: [Quote], today: i64) -> Vec<Row> fails { std.Overflow }`
   is `forward` under `Calendar.Fixed(today)` and `ExchangeRates.Memory(quotes)`.
+- `balance.reverse(account: Account, cached_balance: Decimal, entries: [Entry], holdings: [Holding]) -> Vec<Row> needs { Calendar, ExchangeRates } fails { std.Overflow } ensures { rows => is_daily_newest_first(rows) }`
+  returns one `Row` per day, **newest first**, as Rails does. It starts from the first current
+  anchor in `entries`; `cached_balance` is used, and `Calendar` asked, only when there is none. Its
+  rows never carry adjustments.
+- `balance.reverse_at(account, cached_balance, entries, holdings, quotes: [Quote], today: i64) -> Vec<Row> fails { std.Overflow }`
+  is `reverse` from data alone.
 - `service Calendar { fn today() -> i64 }`. Layers: `Calendar.Fixed(day)` (every day is `day`) and
   `Calendar.Utc` (the UTC date of `std.sys.Clock`, in days from 1970-01-01, as
   `std.time.days_from_civil` counts). `forward` asks at most once, and only when the ledger has
@@ -92,11 +105,12 @@ is `Quote`, and `Rate` is the validated number inside it; `BalanceType` and `bal
 
 ```sh
 cd blood-trial
-./ci.sh                         # check, lint with zero findings, every test: passed=88 failed=0
-blood test balance              # this package only: passed=47 failed=0
+./ci.sh                         # check, lint with zero findings, every test: passed=182 failed=0
+blood test balance              # this package only: passed=71 failed=0
 blood test balance/forward/laws_tests.blood --seeds 0:400   # the laws on 400 seeds each
 blood test --replay 'bt1_...' --engine vm                   # rerun a failing ledger from its token
-blood bench                     # bench_forward_year, bench_forward_decade
+blood test balance/reverse/laws_tests.blood --seeds 0:200
+blood bench                     # bench_{forward,reverse}_{year,decade}
 ```
 
 ## Tests
@@ -111,6 +125,29 @@ blood bench                     # bench_forward_year, bench_forward_decade
   exact set of dates. It pins how much it compared: 48 expected rows and 664 expected amounts per
   pass. It fails if an expected row has a field it does not know, if a row lists only one of a
   pair of flows, or if the fixture header's `schema_version` or `row_invariants` change.
+- `oracle_tests.blood` runs both `*_oracle.json` files: 337 ledgers each, of which 334 are compared
+  (1463 forward rows, 1216 reverse rows, all 15 amounts of each, in Rails' row order). 36 of the
+  reverse ledgers and one forward ledger have no rows in Rails, and the test pins those counts too.
+  Three are on an explicit skip list: a rate of zero and a negative rate (difference 6), where the
+  test checks that `Rate.new` refuses the rate, and an unknown currency (difference 7), where it
+  checks that Rails raised.
+- `reverse/fixture_tests.blood` runs the 10 transcribed cases (13 runs, 44 rows, 601 amounts) at
+  three values of today, through `reverse` and `reverse_at`.
+- `reverse/reverse_tests.blood` covers what Rails refuses to store (two valuations on one date, a
+  negative holding), how often the calendar and the rates are asked, overflow, the contract's rule
+  and the allocation budget.
+- `reverse/laws_tests.blood` holds eight laws on 24 generated ledgers per seed: agreement with
+  `reverse/reference_tests.blood`; one row per day, newest first; both ends are the anchors' own
+  amounts; each day closes where the next one opened, except the opening anchor's; no
+  adjustments, and flows that explain the balance; reconciliation amounts never matter; nor do
+  entries outside the walk or an unused cached balance; and `reverse` retraces `forward` row for
+  row from where `forward` ends. The reference comparison runs again on 300 ledgers with
+  `ExchangeRates.Memory`.
+- Mutation check by a second agent: 139 small changes to the implementation, one at a time. The
+  suite catches all but three: removing either `ensures` clause, which changes nothing while the
+  dates are right (stepping the date by 2 does trap), and the `InvalidScale` arm that never runs.
+  Two got through at first and now have tests: a conversion that overflowed could return the
+  amount unconverted, and entries outside the range could go without a rate lookup.
 - `forward/forward_tests.blood` covers what the fixture leaves out: per-item rounding of
   converted and unconverted amounts, missing, duplicate and same-currency rates, the date range,
   same-date valuations and opening anchors, Crypto and a sale, a trade on a cash account, a sum
@@ -143,8 +180,8 @@ blood bench                     # bench_forward_year, bench_forward_decade
   name, storing an amount with 4 places, the rules of the two refined types
   (`FlowsFactor.check`, `Scale.check`), and `is_daily`, the rule in the contract of `forward`,
   on rows that break it.
-- `forward/model_tests.blood` is a model check written with the `verify` package. It is **not
-  loaded** (see "Features considered and not used"), so nothing compiles or runs it.
+- `forward/model_tests.blood` is a model check written with the `verify` package.
+  `reverse` has none.
 
 ## Differences from the Ruby behaviour
 
@@ -156,8 +193,10 @@ blood bench                     # bench_forward_year, bench_forward_decade
 3. **Rounding of inputs.** Every entry and holding amount is rounded to 4 places, half away from
    zero, whether or not it was converted, and so is the opening anchor's amount. In Ruby these
    values come from `decimal(19,4)` columns, so this changes nothing for stored data; it only
-   matters for a caller that passes more than 4 places. The rounding of converted amounts on
-   assignment is what the spec describes; it is Rails behaviour that no Ruby run has confirmed.
+   matters for a caller that passes more than 4 places. A converted amount is rounded
+   again after conversion. A Rails run confirmed both roundings and their mode. It also showed
+   that this port used to round a converted amount only once, which differed for amounts given
+   with more than 4 places; that is fixed.
 4. **Number range.** `decimal.Decimal` has a 96-bit mantissa and at most 28 decimal places;
    Ruby's `BigDecimal` and the `numeric` rate column are unbounded. A rate with more than 28
    places cannot be given exactly. Arithmetic that does not fit fails `std.Overflow`; Ruby would
@@ -177,7 +216,9 @@ blood bench                     # bench_forward_year, bench_forward_decade
    table. Ruby raises `UnknownCurrencyError` for a code missing from `config/currencies.yml`.
    This package does not depend on the sibling `money` package.
 8. **Ties.** When several valuations share a date, the first in `entries` is used, and the first
-   opening anchor in `entries` is the anchor. Ruby leaves both to the database's row order.
+   opening anchor in `entries` is the anchor (for `reverse`, the first current anchor too). Ruby
+   takes the anchor whose valuation has the smallest id, a random UUID. A caller that wants the
+   same choice must list entries by valuation id.
 9. **Dates** are day numbers. `Calendar.today()` replaces `Date.current`, and is asked at most
    once per calculation (the Ruby code reads `Date.current` in two places). `Calendar.Utc` gives the UTC date;
    Ruby uses the application time zone, so an app needs its own layer for that. An earliest
@@ -185,7 +226,8 @@ blood bench                     # bench_forward_year, bench_forward_decade
 10. **Zeroes.** Ruby returns the Integer `0` for some fields and `BigDecimal` for others; here
     every amount is a `Decimal`, and its scale (the digits `to_str` prints) is not normalised to
     4 places. Compare amounts with `==`, which is numeric.
-11. **Result order.** Rows are in ascending date order, as in Ruby. When the opening date is
+11. **Result order.** `forward` rows are in ascending date order and `reverse` rows in descending
+    order, as in Ruby. When the opening date is
     after the end date (no entries, and the last holding is before today) both return no rows.
 
 ### The row invariants
@@ -198,8 +240,34 @@ counted as a non-cash inflow although a cash account has no non-cash balance). I
 accounts with no cash side (loans, property, vehicles, other assets and liabilities), where the
 non-cash adjustment absorbs every difference; the law asserts it there.
 
-One Ruby quirk is kept on purpose and has a test: the opening balance is the anchor's amount
-before conversion, while the anchor day's valuation is the converted amount.
+One Ruby quirk is kept on purpose, and Rails confirms it: the opening balance is the anchor's
+amount before conversion, while the anchor day's valuation is the converted amount.
+
+In `reverse` neither identity holds on the opening anchor's day when that day has flows: the row
+opens and closes at the anchor and lists the flows anyway. On other days
+`cash_balance == end_cash_balance` always holds, and `balance == end_balance` holds unless an
+account other than an investment has a trade.
+
+### Findings about the Ruby code
+
+Reproduced as they are, except where the text says otherwise.
+
+- On the opening anchor's day `Balance::ReverseCalculator` lists flows without an adjustment, so
+  Postgres stores an `end_balance` that differs from `balance` (oracle case `opening-day-flows`:
+  474 and 500).
+- The two calculators disagree about a foreign-currency anchor: `reverse` never converts it.
+- On a loan with a trade, `forward` records an adjustment and `reverse` records nothing.
+- `reverse_calculator_test.rb` writes `market_flows: -500` for a holding with no trade history.
+  The helper only reads `net_market_flows`, so this is never checked, and Rails calculates
+  **+500**.
+- Not ported, seen while reading: `CurrentBalanceManager#set_current_balance` on a linked account
+  with no current anchor fails with "Date has already been taken" when a reconciliation is dated
+  today. The cached balance is not updated either.
+
+### Using `reverse` with the `store` package
+
+`store.Balance.upsert_all` takes rows in either order. `store.materialize` does not fit: it also
+copies the newest balance onto the account, which Rails does only for the forward strategy.
 
 ## Blood features used and why
 
@@ -249,22 +317,19 @@ before conversion, while the anchor day's valuation is the converted amount.
   records; `forward_*` files folded into `forward/`. `blood lint` with the opt-in `lexicon` rule
   flagged `balance.BalanceType` as stutter, hence `Composition`.
 
+- **Two walks over one set of parts.** `forward` and `reverse` share `daily.blood`: a `Survey` of
+  the ledger's dates and anchors, the days, a `Position` (cash and non-cash) and `day_row`. Each
+  walk adds one function that says how a day closes, or how it opened. On this machine (-O3,
+  median) ten years take 0.31 ms forward and 0.25 ms in reverse; each calculation still allocates
+  twice.
+
 ## Features considered and not used
 
-- **The `verify` package (property tests and model checks).** `blood pkg add verify --test`
-  works, and so do tests written with it: `forward/model_tests.blood` explores a five-day
-  passbook model (87 states, 216 edges), proves that `forward` conforms to it on every path,
-  catches a planted sign error, and runs a `verify.property` that compares `forward_at` with the
-  reference under `ExchangeRates.Memory` and shrinks a failure natively. But
-  with verify 0.1.0 in the workspace, a bare `blood lint` reports 12 advice findings in verify's
-  own source (`unmarked_copy`, `swappable_str_params`, `reverse_pop_drain`, `manual_for_else`),
-  and `ci.sh` requires zero. The only switch found is a `blood-lint.json` at the workspace root
-  with `{"allow": [...]}`, which turns those rules off for this code too; one in the package
-  folder is not read. A lint run that names the package (`blood lint balance`) reports zero. That is a decision about the
-  workspace, so the dependency was removed, the model check is listed under `unloaded` in
-  `package.blood`, and the laws run as seeded tape tests. To switch the model check on: run
-  `blood pkg add verify --test` here and `blood pkg lock` in the workspace, delete the
-  `unloaded` line, and either add the root `blood-lint.json` or lint by package in `ci.sh`.
+- **More model checks with `verify`.** `forward/model_tests.blood` explores a five-day passbook
+  model, proves that `forward` conforms to it on every path and catches a planted sign error.
+  `reverse` has no such model: the law that it retraces `forward` covers the same ground.
+- **One generic walk with a direction parameter.** The two differ in where they start, what they
+  carry and what a valuation does, so one function would have branched on direction at every step.
 - **A layer holding a list, in tape tests.** Tape tests run on the VM engine, which refuses a
   layer whose state is a `Vec` or a slice: `host effects require native execution`. So the laws
   cannot provide `ExchangeRates.Memory(quotes)` and use `ExchangeRates.Made(salt)`, a test layer
@@ -294,3 +359,17 @@ before conversion, while the anchor day's valuation is the converted amount.
   the bridge from `std.time`.
 - **A `Map` keyed by date.** Days in a calculation are consecutive, so a `Vec` indexed by
   `date - start` does the same job with no hashing.
+
+## Blood problems met with `reverse`
+
+Blood 0.0.19. Nothing blocked the work.
+
+- **Tape tests and the native modes.** `blood test balance --guard`, `--asan` and `--release`
+  refuse the 20 tape tests (`tape, search and trace require VM execution`), although the other 51
+  pass. Hence the 300-ledger tests, which run natively.
+- **`for today: i64 in [0, 20810, -3]`** is refused with `untyped_literal`: the loop binder's type
+  does not reach the list. Write `[0i64, 20810, -3]`.
+- **A `priv` companion is private to its file**, so parts shared between files are free functions
+  (`split`, `market_flows`), while `Span.len` can stay a method because only `daily.blood` calls it.
+- **`blood lint --dead` and `blood map --smells`** list the public API and the benchmarks as unused,
+  because no program calls this package yet.

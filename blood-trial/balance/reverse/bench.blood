@@ -1,0 +1,22 @@
+namespace balance
+
+priv fn bench_reverse(mut b: std.perf.Bencher, days: i64) -> u64 {
+    let account = Account { kind: .Investment, currency: "USD" }
+    let (entries, holdings) = bench_ledger(days)
+    entries.push(Entry { kind: .CurrentAnchor, date: days, amount: decimal.Decimal.from_i64(50_000), currency: "USD" })
+    let rows: u64 = 0
+    while b.step() {
+        rows += (reverse_at(account, decimal.Decimal.ZERO, entries, holdings, [], 0) ?? []).len()
+    }
+    rows
+}
+
+/// The ledger of `bench_forward_year` with a current anchor on its last day.
+pub fn bench_reverse_year(mut b: std.perf.Bencher) -> u64 {
+    bench_reverse(mut b, 365)
+}
+
+/// Ten years.
+pub fn bench_reverse_decade(mut b: std.perf.Bencher) -> u64 {
+    bench_reverse(mut b, 3650)
+}
