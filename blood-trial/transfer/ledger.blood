@@ -1,0 +1,82 @@
+namespace transfer
+
+/// The two transactions of a transfer, by id.
+@derive(Eq, Hash, Show)
+pub struct Pair { pub inflow: str, pub outflow: str }
+
+/// Whether a person has agreed that a transfer is one.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Status { Pending, Confirmed }
+
+/// A recorded transfer (a row of `transfers` in the Ruby app).
+@derive(Eq, Show)
+pub struct Link { pub pair: Pair, pub status: Status = .Pending }
+
+/// Everything matching reads. The order of `transactions` breaks ties between equally close
+/// pairs. Transaction ids are unique, and so are account ids.
+@derive(Show)
+pub struct Ledger {
+    pub accounts: Vec<Account> = [],
+    pub transactions: Vec<Transaction> = [],
+    pub links: Vec<Link> = [],
+    /// Pairs a person has said are not transfers.
+    pub rejected: Vec<Pair> = [],
+}
+
+/// No transfer is recorded for the pair.
+@derive(Eq, Show)
+pub struct NotLinked { pub pair: Pair }
+
+priv fn Ledger.set_kind(mut l: Ledger, id: str, kind: Kind) {
+    for t in mut l.transactions {
+        if t.id == id { t.kind = kind }
+    }
+}
+
+priv fn Ledger.link_at(l: Ledger, pair: Pair) -> u64 fails { NotLinked } {
+    for i in 0..l.links.len() {
+        if l.links[i].pair == pair { return i }
+    }
+    fail NotLinked { pair: pair.clone() }
+}
+
+/// Records matches as pending transfers and gives their transactions the matches' kinds.
+pub fn Ledger.record(mut l: Ledger, matches: [Match]) {
+    let kinds: Map<str, Kind> = Map.new()
+    for m in matches {
+        l.links.push(Link { pair: m.pair.clone() })
+        kinds.insert(m.pair.inflow.clone(), m.inflow_kind)
+        kinds.insert(m.pair.outflow.clone(), m.outflow_kind)
+    }
+    for t in mut l.transactions {
+        if kinds.lookup(t.id) is .Some(kind) { t.kind = kind }
+    }
+}
+
+/// Marks a recorded transfer as agreed (`Transfer#confirm!`).
+pub fn Ledger.confirm(mut l: Ledger, pair: Pair) fails { NotLinked } {
+    let at = l.link_at(pair)?
+    l.links[at].status = .Confirmed
+}
+
+/// Removes a transfer and makes both its transactions standard again (`Transfer#destroy!`).
+pub fn Ledger.unlink(mut l: Ledger, pair: Pair) fails { NotLinked } {
+    let at = l.link_at(pair)?
+    let _ = l.links.remove(at) catch { NotFound {} => fail NotLinked { pair: pair.clone() } }
+    l.set_kind(pair.inflow, .Standard)
+    l.set_kind(pair.outflow, .Standard)
+}
+
+/// `unlink`, and remembers that the pair is not a transfer (`Transfer#reject!`).
+pub fn Ledger.reject(mut l: Ledger, pair: Pair) fails { NotLinked } {
+    l.unlink(pair)?
+    if !l.rejected.contains(pair) { l.rejected.push(pair.clone()) }
+}
+
+/// Deletes a transaction with every transfer and rejection it is part of. As in the Ruby app,
+/// the transaction at the other end of a deleted transfer keeps its kind.
+pub fn Ledger.delete_transaction(mut l: Ledger, id: str) {
+    l.transactions.retain { t => t.id != id }
+    l.links.retain { k => k.pair.inflow != id && k.pair.outflow != id }
+    l.rejected.retain { p => p.inflow != id && p.outflow != id }
+}

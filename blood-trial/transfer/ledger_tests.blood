@@ -1,0 +1,72 @@
+namespace transfer
+
+test "recorded matches are pending transfers with their kinds set" {
+    let l = Ledger { accounts: [account("a", .Loan), account("b", .Depository)] }
+    l.transactions.push(usd("o", "a", 0, "5")?)
+    l.transactions.push(usd("i", "b", 0, "-5")?)
+    l.transactions.push(usd("other", "b", 0, "-6")?)
+    let matches = provide { ExchangeRates.Empty } { l.auto_match("home") }
+    l.record(matches)
+    assert l.links == [Link { pair: pair("i", "o"), status: .Pending }]
+    assert l.transactions[0].kind is .LoanPayment
+    assert l.transactions[1].kind is .FundsMovement
+    assert l.transactions[2].kind is .Standard
+}
+
+test "a change to a transfer that does not exist fails and changes nothing" {
+    let l = Ledger { links: [Link { pair: pair("i", "o") }] }
+    let backwards = pair("o", "i")
+    let named = try {
+        l.confirm(backwards)?
+        false
+    } catch {
+        NotLinked { pair: missing } => missing == backwards,
+    }
+    assert named
+    assert (try l.unlink(backwards)).is_err()
+    assert (try l.reject(backwards)).is_err()
+    assert l.rejected.is_empty()
+    assert l.links == [Link { pair: pair("i", "o"), status: .Pending }]
+}
+
+test "names the Ruby app does not have are refused by name" {
+    let kind = try {
+        let _ = Kind.from_name("payment")?
+        ""
+    } catch {
+        UnknownKind { name } => name.clone(),
+    }
+    assert kind == "payment"
+    let status = try {
+        let _ = AccountStatus.from_name("Active")?
+        ""
+    } catch {
+        UnknownAccountStatus { name } => name.clone(),
+    }
+    assert status == "Active"
+}
+
+test "a refused request lists the rules it breaks" {
+    let itself = Request { source: "a", destination: "a", date: 0, amount: dec("5")? }
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table), ExchangeRates.Empty } {
+            let broken = try {
+                let _ = draft(two_accounts(), "home", itself)?
+                []
+            } catch {
+                Refused { problems } => problems.clone(),
+                _ => ?,
+            }
+            assert broken == [Problem.SameAccount]
+            let missing = try {
+                let _ = draft(two_accounts(), "home", Request { destination: "z", ..itself.clone() })?
+                ""
+            } catch {
+                AccountNotFound { id } => id.clone(),
+                _ => ?,
+            }
+            assert missing == "z"
+        }
+    }
+}

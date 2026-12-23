@@ -1,0 +1,105 @@
+namespace transfer
+
+/// Rates that are never asked for: a lookup stops the test.
+pub layer ExchangeRates.Unasked: ExchangeRates {
+    fn find(_from: str, _to: str, _date: i64) -> Option<decimal.Decimal> {
+        assert false
+        .None
+    }
+}
+
+test "one currency never asks for a rate, and neither does a pair the dates or accounts rule out" {
+    let l = Ledger { accounts: two_accounts() }
+    l.transactions.push(usd("o", "a", 0, "5")?)
+    l.transactions.push(usd("i", "b", 0, "-5")?)
+    l.transactions.push(Transaction { currency: "EUR", ..usd("late", "b", 5, "-5")? })
+    l.transactions.push(Transaction { currency: "EUR", ..usd("same", "a", 0, "-5")? })
+    provide { ExchangeRates.Unasked } {
+        assert l.auto_match("home") == [Match { pair: pair("i", "o"), inflow_kind: .FundsMovement, outflow_kind: .FundsMovement }]
+    }
+}
+
+test "candidates of a transaction: its own role only, and none for an id nobody has" {
+    let l = Ledger { accounts: two_accounts(), rejected: [pair("i", "o")] }
+    l.transactions.push(usd("o", "a", 0, "5")?)
+    l.transactions.push(usd("p", "a", 1, "5")?)
+    l.transactions.push(usd("i", "b", 0, "-5")?)
+    provide { ExchangeRates.Empty } {
+        assert l.candidates_of("i") == [
+            Candidate { pair: pair("i", "o"), days_apart: 0, rejected: true },
+            Candidate { pair: pair("i", "p"), days_apart: 1, rejected: false },
+        ]
+        assert l.candidates_of("p").len() == 1
+        assert l.candidates_of("nobody").is_empty()
+        assert l.auto_match("nobody's family").is_empty()
+    }
+}
+
+test "the outflow's kind comes from the account the money left in auto_match, and the one it reached in draft" {
+    // The Ruby app disagrees with itself here. This pins both halves until someone decides.
+    let l = Ledger { accounts: two_accounts() }
+    l.transactions.push(usd("o", "a", 0, "5")?)
+    l.transactions.push(usd("i", "b", 0, "-5")?)
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table), ExchangeRates.Empty } {
+            let made = draft(l.accounts, "home", Request { source: "a", destination: "b", date: 0, amount: dec("5")? })?
+            assert made.outflow.kind is .CcPayment
+            assert l.auto_match("home")[0].outflow_kind is .FundsMovement
+        }
+    }
+}
+
+test "days apart stop at the window" {
+    assert DaysApart.check(4).is_some()
+    assert DaysApart.check(5).is_none()
+    assert days_between(-3, 4) == 7 && days_between(4, -3) == 7 && days_between(2, 2) == 0
+}
+
+test "rates in memory: the first quote for a pair and date, letter case kept" {
+    let quotes = [
+        Quote { from: "EUR", to: "USD", date: 10, rate: dec("1.2")? },
+        Quote { from: "EUR", to: "USD", date: 10, rate: dec("9")? },
+        Quote { from: "eur", to: "USD", date: 10, rate: dec("-3")? },
+    ]
+    provide { ExchangeRates.Memory(quotes) } {
+        assert ExchangeRates.find("EUR", "USD", 10) == Option.Some(dec("1.2")?)
+        assert ExchangeRates.find("eur", "USD", 10) == Option.Some(dec("-3")?)
+        assert ExchangeRates.find("USD", "EUR", 10) is .None
+        assert ExchangeRates.find("EUR", "USD", 11) is .None
+    }
+    provide { ExchangeRates.Empty } { assert ExchangeRates.find("EUR", "USD", 10) is .None }
+}
+
+test "the tolerance holds at the widest numbers a decimal can carry" {
+    let widest = decimal.Decimal.MAX
+    let finest = dec("7.9228162514264337593543950335")?
+    assert is_within_tolerance(widest, widest, decimal.Decimal.ONE)
+    assert !is_within_tolerance(widest, widest, widest)
+    assert !is_within_tolerance(decimal.Decimal.ONE, widest, widest)
+    assert is_within_tolerance(finest, finest, dec("1.0000000000000000000000000000")?)
+    assert is_within_tolerance(dec("62.7710173538667907")?, finest, finest)
+    assert !is_within_tolerance(finest, finest, finest)
+    assert is_within_tolerance(widest, finest, dec("10000000000000000000000000000")?)
+    assert !is_within_tolerance(decimal.Decimal.ONE, decimal.Decimal.ONE, decimal.Decimal.ZERO)
+    assert !is_within_tolerance(decimal.Decimal.ZERO, decimal.Decimal.ONE, decimal.Decimal.ONE)
+}
+
+test "a ratio exactly half a unit below 0.95 rounds up into range" {
+    // No amount a decimal(19,4) column holds gets this close, so no fixture can. Checked in psql:
+    // SELECT 1.89999999999999999999::numeric / 2 >= 0.95 is true, with ...98 it is false.
+    assert is_within_tolerance(dec("1.89999999999999999999")?, decimal.Decimal.TWO, decimal.Decimal.ONE)
+    assert !is_within_tolerance(dec("1.89999999999999999998")?, decimal.Decimal.TWO, decimal.Decimal.ONE)
+}
+
+test "a leading digit is a power of 10000 and a digit below 10000" {
+    // 12345.6789 is 1 * 10000 and a bit; 0.00056 is 5.6 * 10000^-1, so 5; 0.00001 is 1000 * 10000^-2.
+    let whole = leading(uint.U512.from_u64(123_456_789), 4)
+    assert whole.place == 1 && whole.digit == 1
+    let part = leading(uint.U512.from_u64(56), 5)
+    assert part.place == -1 && part.digit == 5
+    let small = leading(uint.U512.from_u64(1), 5)
+    assert small.place == -2 && small.digit == 1000
+    let top = leading(uint.U512.from_u64(9999), 0)
+    assert top.place == 0 && top.digit == 9999
+}

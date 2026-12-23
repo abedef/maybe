@@ -1,0 +1,47 @@
+namespace transfer
+
+/// Where an account is in its life (`accounts.status` in the Ruby app).
+@derive(Copy, Eq, Show, std.Draw)
+pub enum AccountStatus { Active, Draft, Disabled, PendingDeletion }
+
+/// An account status name the Ruby app doesn't have.
+@derive(Eq, Show)
+pub struct UnknownAccountStatus { pub name: str }
+
+/// Reads `"active"`, `"draft"`, `"disabled"` or `"pending_deletion"`.
+pub fn AccountStatus.from_name(name: str) -> AccountStatus fails { UnknownAccountStatus } {
+    match name {
+        "active" => .Active,
+        "draft" => .Draft,
+        "disabled" => .Disabled,
+        "pending_deletion" => .PendingDeletion,
+        _ => fail UnknownAccountStatus { name: name.clone() },
+    }
+}
+
+/// Whether transactions of an account with this status are matched automatically.
+pub fn AccountStatus.is_visible(s: AccountStatus) -> bool { s is .Active | .Draft }
+
+/// One account of some family.
+@derive(Show)
+pub struct Account {
+    pub id: str,
+    pub family: str,
+    pub name: str,
+    pub kind: balance.AccountKind,
+    pub status: AccountStatus,
+    pub currency: str,
+}
+
+/// Whether money sent to the account pays something off.
+pub fn Account.is_liability(a: Account) -> bool { a.kind.classification() is .Liability }
+
+/// Whether a transfer to the account can carry a budget category: only a loan payment can
+/// (`Transfer#categorizable?`).
+pub fn Account.is_categorizable(a: Account) -> bool { a.kind is .Loan }
+
+/// What a transfer to the account is called (`Transfer#name`).
+pub fn Account.transfer_title(to: Account) -> str { "${noun(to)} to ${to.name}" }
+
+/// "Payment" for a transfer to a liability, "Transfer" for any other.
+priv fn noun(to: Account) -> str { if to.is_liability() { "Payment" } else { "Transfer" } }

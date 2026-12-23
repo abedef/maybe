@@ -1,0 +1,167 @@
+namespace transfer
+
+/// The most days the two sides of a transfer may be apart.
+pub const WINDOW_DAYS: u64 = 4
+
+/// A number of days within the window.
+pub type DaysApart = u64 where self <= WINDOW_DAYS
+
+/// An inflow and an outflow that could be one transfer.
+@derive(Eq, Show)
+pub struct Candidate {
+    pub pair: Pair,
+    pub days_apart: DaysApart,
+    /// A person has said this pair is not a transfer. `auto_match` skips it; the Ruby app still
+    /// offers it when someone picks a match by hand.
+    pub rejected: bool,
+}
+
+/// A pair chosen as a transfer, and the kinds its two transactions get.
+@derive(Eq, Show)
+pub struct Match { pub pair: Pair, pub inflow_kind: Kind, pub outflow_kind: Kind }
+
+/// A candidate by position in `Ledger.transactions`.
+@derive(Copy)
+priv struct Edge { inflow: u64, outflow: u64, days_apart: DaysApart, rejected: bool }
+
+/// Closest first; among equally close pairs, by the inflow's place in the ledger and then the
+/// outflow's.
+priv fn Edge.order(a: Edge, b: Edge) -> Ordering {
+    let days: u64 = a.days_apart
+    let other_days: u64 = b.days_apart
+    let by_days = days.cmp(other_days)
+    if !(by_days is .Equal) { return by_days }
+    let by_inflow = a.inflow.cmp(b.inflow)
+    if !(by_inflow is .Equal) { return by_inflow }
+    a.outflow.cmp(b.outflow)
+}
+
+priv fn Edge.pair(e: Edge, l: Ledger) -> Pair {
+    Pair { inflow: l.transactions[e.inflow].id.clone(), outflow: l.transactions[e.outflow].id.clone() }
+}
+
+/// Whether two amounts can be one transfer: exact opposites in one currency, or within 5% at
+/// the rate of the outflow's day.
+priv fn amounts_agree(inflow: Transaction, outflow: Transaction) -> bool needs { ExchangeRates } {
+    if inflow.currency == outflow.currency { return inflow.amount == outflow.amount.neg() }
+    let .Some(rate) = ExchangeRates.find(outflow.currency, inflow.currency, outflow.date) else { return false }
+    is_within_tolerance(inflow.amount, outflow.amount, rate)
+}
+
+/// The first place in `by_date` whose transaction is dated `date` or later.
+priv fn first_from(l: Ledger, by_date: [u64], date: i64) -> u64 {
+    let low: u64 = 0
+    let high = by_date.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if l.transactions[by_date[middle]].date < date { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The transactions that may still be matched, by position in the ledger.
+priv struct Unmatched {
+    /// In ledger order.
+    inflows: Vec<u64>,
+    /// By date, and in ledger order within a day.
+    outflows: Vec<u64>,
+}
+
+/// The family's transactions in visible accounts, less those a recorded transfer already uses.
+/// A transfer rules out its inflow as an inflow and its outflow as an outflow, no more.
+priv fn unmatched(l: Ledger, family: str) -> Unmatched {
+    let visible: Set<str> = Set.new()
+    for a in l.accounts {
+        if a.family == family && a.status.is_visible() { let _ = visible.insert(a.id.clone()) }
+    }
+    let matched_inflows: Set<str> = Set.new()
+    let matched_outflows: Set<str> = Set.new()
+    for k in l.links {
+        let _ = matched_inflows.insert(k.pair.inflow.clone())
+        let _ = matched_outflows.insert(k.pair.outflow.clone())
+    }
+
+    let inflows: Vec<u64> = []
+    let outflows: Vec<u64> = []
+    for i in 0..l.transactions.len() {
+        let t = l.transactions[i]
+        if !visible.contains(t.account) { continue }
+        if t.amount.is_negative() {
+            if !matched_inflows.contains(t.id) { inflows.push(i) }
+        } else if t.amount.is_positive() {
+            if !matched_outflows.contains(t.id) { outflows.push(i) }
+        }
+    }
+    outflows.sort_by { a, b => l.transactions[a].date.cmp(l.transactions[b].date) }
+    Unmatched { inflows, outflows }
+}
+
+/// Every candidate of the family, in order.
+priv fn edges(l: Ledger, family: str) -> Vec<Edge> needs { ExchangeRates } {
+    let rejected: Set<Pair> = Set.new()
+    for p in l.rejected { let _ = rejected.insert(p.clone()) }
+
+    let open = unmatched(l, family)
+    let window = WINDOW_DAYS.to_i64()
+    let found: Vec<Edge> = []
+    for i in open.inflows {
+        let inflow = l.transactions[i]
+        for at in first_from(l, open.outflows, inflow.date - window)..open.outflows.len() {
+            let o = open.outflows[at]
+            let outflow = l.transactions[o]
+            // Past the window: later outflows are farther still.
+            let .Some(days_apart) = DaysApart.check(days_between(inflow.date, outflow.date)) else { break }
+            if inflow.account == outflow.account || !amounts_agree(inflow, outflow) { continue }
+            let edge = Edge { inflow: i, outflow: o, days_apart, rejected: false }
+            found.push(Edge { rejected: rejected.contains(edge.pair(l)), ..edge })
+        }
+    }
+    found.sort_by { a, b => a.order(b) }
+    found
+}
+
+/// Every pair of the family's transactions that could be a transfer and is not one yet
+/// (`Family#transfer_match_candidates`): an inflow and an outflow in two different visible
+/// accounts, at most `WINDOW_DAYS` apart, whose amounts are exact opposites in one currency or
+/// within 5% of each other after conversion. Closest first; equally close pairs are ordered by
+/// the inflow's place in `l.transactions`, then the outflow's (the Ruby query leaves that open).
+/// Rejected pairs are included and marked.
+pub fn Ledger.candidates(l: Ledger, family: str) -> Vec<Candidate> needs { ExchangeRates } {
+    [Candidate { pair: e.pair(l), days_apart: e.days_apart, rejected: e.rejected } for e in edges(l, family)]
+}
+
+/// The candidates that involve one transaction: as the inflow when its amount is negative, as
+/// the outflow otherwise (`Transaction#transfer_match_candidates`). None for an unknown id.
+pub fn Ledger.candidates_of(l: Ledger, transaction: str) -> Vec<Candidate> needs { ExchangeRates } {
+    let .Some(side) = l.side(transaction) else { return [] }
+    let all = l.candidates(side.family)
+    let is_inflow = side.amount.is_negative()
+    all.retain { c => (if is_inflow { c.pair.inflow } else { c.pair.outflow }) == transaction }
+    all
+}
+
+/// Chooses the family's new transfers (`Family#auto_match_transfers!`): walks the candidates
+/// that were not rejected, closest first, and takes each whose two transactions are both still
+/// free. This is greedy: it does not look for the choice that makes the most transfers.
+///
+/// The outflow's kind comes from the account the money LEFT, as in the Ruby app. So paying a
+/// credit card from a checking account gives `.FundsMovement`, where `draft` gives
+/// `.CcPayment` for the same transfer. See the README.
+pub fn Ledger.auto_match(l: Ledger, family: str) -> Vec<Match>
+    needs { ExchangeRates }
+    ensures { matches => matches.len() <= l.transactions.len() / 2 }
+{
+    let kinds: Map<str, Kind> = Map.new()
+    for a in l.accounts { kinds.insert(a.id.clone(), Kind.for_account(a.kind)) }
+
+    let used = Vec.filled(l.transactions.len(), false)
+    let matches: Vec<Match> = []
+    for e in edges(l, family) {
+        if e.rejected || used[e.inflow] || used[e.outflow] { continue }
+        used[e.inflow] = true
+        used[e.outflow] = true
+        let outflow_kind = kinds.lookup(l.transactions[e.outflow].account) ?? Kind.FundsMovement
+        matches.push(Match { pair: e.pair(l), inflow_kind: .FundsMovement, outflow_kind })
+    }
+    matches
+}

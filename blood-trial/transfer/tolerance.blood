@@ -1,0 +1,75 @@
+namespace transfer
+
+// The matching query keeps a converted pair when
+//
+//     ABS(inflow / NULLIF(outflow * rate, 0)) BETWEEN 0.95 AND 1.05
+//
+// PostgreSQL multiplies `numeric` exactly but rounds a quotient, so a ratio a hair past a bound
+// can still match. This file does the same sum exactly. The numbers can need about 480 bits,
+// which `decimal.Decimal` (96) would round without a word, hence `uint.U512`.
+
+priv fn magnitude(x: decimal.Decimal) -> uint.U512 {
+    uint.U128.from_halves(x.mantissa_hi().to_u64(), x.mantissa_lo()).to_u512()
+}
+
+/// `10^n`. The callers stay at or below 10^58; 10^154 still fits.
+priv fn pow10(n: u64) -> uint.U512 { uint.U512.from_u64(10).wrapping_pow(n) }
+
+/// The leading base-10000 digit of a number and that digit's place: the number is between
+/// `digit * 10000^place` and `(digit + 1) * 10000^place`. PostgreSQL stores `numeric` this way.
+@derive(Copy)
+priv struct Leading { place: i64, digit: u64 }
+
+/// The leading digit of `mantissa / 10^scale`. `mantissa` is not zero.
+priv fn leading(mantissa: uint.U512, scale: u64) -> Leading {
+    let digits: u64 = 1
+    while mantissa.ge(pow10(digits)) { digits += 1 }
+    // `exponent` counts from the decimal point: 0 for 1 to 9, -1 for 0.1 to 0.9.
+    let exponent = digits.to_i64() - 1 - scale.to_i64()
+    let place = if exponent >= 0 { exponent / 4 } else { (exponent - 3) / 4 }
+    let width = (exponent - 4 * place + 1).to_u64()
+    let digit = if digits >= width {
+        mantissa.div(pow10(digits - width)) ?? uint.U512.ZERO
+    } else {
+        mantissa.wrapping_mul(pow10(width - digits))
+    }
+    Leading { place, digit: digit.to_u64_wrapping() }
+}
+
+/// How many decimal places PostgreSQL gives `a / b` (`select_div_scale` in numeric.c): enough
+/// for 16 significant digits by its estimate, and no fewer than either operand has.
+priv fn quotient_scale(a: Leading, a_scale: u64, b: Leading, b_scale: u64) -> u64 {
+    let place = a.place - b.place - (if a.digit <= b.digit { 1 } else { 0 })
+    let wanted = std.num.max(16 - 4 * place, 0).to_u64()
+    std.num.max(wanted, std.num.max(a_scale, b_scale))
+}
+
+/// Whether `inflow` is within 5% of `outflow` converted at `rate`, ignoring every sign. The
+/// ratio is rounded as PostgreSQL rounds it, half away from zero, before it is compared. False
+/// when the converted outflow is zero.
+pub fn is_within_tolerance(inflow: decimal.Decimal, outflow: decimal.Decimal, rate: decimal.Decimal) -> bool {
+    let received = magnitude(inflow)
+    let converted = magnitude(outflow).wrapping_mul(magnitude(rate))
+    if converted.is_zero() { return false }
+    let received_scale = inflow.scale().to_u64()
+    let converted_scale = outflow.scale().to_u64() + rate.scale().to_u64()
+
+    // The ratio is a / b, both whole.
+    let a = if converted_scale > received_scale { received.wrapping_mul(pow10(converted_scale - received_scale)) } else { received }
+    let b = if received_scale > converted_scale { converted.wrapping_mul(pow10(received_scale - converted_scale)) } else { converted }
+
+    // Rounding moves the ratio by far less than 0.01, so most pairs are settled here.
+    let percent = a.wrapping_mul(uint.U512.from_u64(100))
+    if percent.lt(b.wrapping_mul(uint.U512.from_u64(94))) || percent.gt(b.wrapping_mul(uint.U512.from_u64(106))) { return false }
+
+    // round(a / b * 10^places) is between low and high when
+    // 2 * a * 10^places + b is at least 2 * b * low and less than 2 * b * (high + 1).
+    let places = quotient_scale(leading(received, received_scale), received_scale, leading(converted, converted_scale), converted_scale)
+    let unit = pow10(places - 2)
+    let low = unit.wrapping_mul(uint.U512.from_u64(95))
+    let past_high = unit.wrapping_mul(uint.U512.from_u64(105)).wrapping_add(uint.U512.ONE)
+    let twice_b = b.wrapping_add(b)
+    let scaled = a.wrapping_mul(pow10(places))
+    let rounded = scaled.wrapping_add(scaled).wrapping_add(b)
+    rounded.ge(twice_b.wrapping_mul(low)) && rounded.lt(twice_b.wrapping_mul(past_high))
+}

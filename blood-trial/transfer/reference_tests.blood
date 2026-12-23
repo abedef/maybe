@@ -1,0 +1,63 @@
+namespace transfer
+
+// The matching query and loop written the way the Ruby app states them: join every transaction
+// with every other, keep what the WHERE clause keeps, sort. No sets, no binary search.
+// laws_tests.blood compares it with the real code.
+
+priv fn ref_has(pairs: [Pair], inflow: str, outflow: str) -> bool {
+    pairs.any { p => p.inflow == inflow && p.outflow == outflow }
+}
+
+priv fn ref_visible(l: Ledger, id: str) -> bool {
+    l.accounts.any { a => a.id == id && a.family == "home" && (a.status is .Active | .Draft) }
+}
+
+/// 0.95 <= |inflow / (outflow * rate)| <= 1.05 by cross-multiplying. The generator's amounts
+/// are short enough for every product to be exact, and for no ratio to be near enough to a
+/// bound for PostgreSQL's rounding to matter.
+priv fn ref_close(inflow: decimal.Decimal, outflow: decimal.Decimal, rate: decimal.Decimal) -> bool fails { std.Overflow, decimal.InvalidScale } {
+    let converted = outflow.checked_mul(rate)?.abs()
+    if converted.is_zero() { return false }
+    let low = converted.checked_mul(decimal.Decimal.from_i64_scale(95, 2)?)?
+    let high = converted.checked_mul(decimal.Decimal.from_i64_scale(105, 2)?)?
+    inflow.abs() >= low && inflow.abs() <= high
+}
+
+priv fn ref_candidates(c: Case) -> Vec<Candidate> fails { std.Overflow, decimal.InvalidScale } {
+    let found: Vec<Candidate> = []
+    // Day by day, then in ledger order: the sort order, built by construction.
+    for days in 0u64..=4 {
+        for i in c.ledger.transactions {
+            for o in c.ledger.transactions {
+                if !i.amount.is_negative() || !o.amount.is_positive() || i.account == o.account { continue }
+                if i.date - o.date != days.to_i64() && o.date - i.date != days.to_i64() { continue }
+                if !ref_visible(c.ledger, i.account) || !ref_visible(c.ledger, o.account) { continue }
+                if (c.ledger.links.any { k => k.pair.inflow == i.id || k.pair.outflow == o.id }) { continue }
+                let agree = if i.currency == o.currency {
+                    i.amount.checked_add(o.amount)?.is_zero()
+                } else {
+                    let close = false
+                    for q in c.quotes {
+                        if q.from == o.currency && q.to == i.currency && q.date == o.date { close = ref_close(i.amount, o.amount, q.rate)? }
+                    }
+                    close
+                }
+                if !agree { continue }
+                found.push(Candidate { pair: pair(i.id, o.id), days_apart: DaysApart(days), rejected: ref_has(c.ledger.rejected, i.id, o.id) })
+            }
+        }
+    }
+    found
+}
+
+priv fn ref_matches(candidates: [Candidate]) -> Vec<Pair> {
+    let used: Vec<str> = []
+    let chosen: Vec<Pair> = []
+    for c in candidates {
+        if c.rejected || used.contains(c.pair.inflow) || used.contains(c.pair.outflow) { continue }
+        used.push(c.pair.inflow.clone())
+        used.push(c.pair.outflow.clone())
+        chosen.push(c.pair.clone())
+    }
+    chosen
+}

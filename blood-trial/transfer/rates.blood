@@ -1,0 +1,46 @@
+namespace transfer
+
+/// Exchange rates as the database holds them (the `exchange_rates` table in the Ruby app).
+///
+/// Neither `balance.ExchangeRates` nor `money.Rates` will do for matching: they refuse negative
+/// rates and ignore letter case, and the matching query does neither.
+pub service ExchangeRates {
+    /// How many units of `to` one unit of `from` bought on exactly `date`, or `.None`. Codes
+    /// are compared exactly. Any number is possible, zero and negative ones included.
+    fn find(from: str, to: str, date: i64) -> Option<decimal.Decimal>;
+}
+
+/// One row of the rate table.
+@derive(Show)
+pub struct Quote {
+    pub from: str,
+    pub to: str,
+    pub date: i64,
+    pub rate: decimal.Decimal,
+}
+
+@derive(Eq, Hash)
+priv struct QuoteKey { from: str, to: str, date: i64 }
+
+priv fn index_quotes(quotes: [Quote]) -> Map<QuoteKey, decimal.Decimal> {
+    let index: Map<QuoteKey, decimal.Decimal> = Map.new()
+    for q in quotes {
+        let key = QuoteKey { from: q.from.clone(), to: q.to.clone(), date: q.date }
+        if !index.contains(key) { index.insert(move key, q.rate) }
+    }
+    index
+}
+
+/// Rates from a list. When a pair and date are listed twice, the first is used.
+pub layer ExchangeRates.Memory(quotes: [Quote]): ExchangeRates {
+    let index: Map<QuoteKey, decimal.Decimal> = index_quotes(quotes)
+
+    fn find(from: str, to: str, date: i64) -> Option<decimal.Decimal> {
+        index.lookup(QuoteKey { from: from.clone(), to: to.clone(), date })
+    }
+}
+
+/// No rate is known for any pair.
+pub layer ExchangeRates.Empty: ExchangeRates {
+    fn find(_from: str, _to: str, _date: i64) -> Option<decimal.Decimal> { .None }
+}
