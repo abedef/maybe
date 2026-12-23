@@ -1,0 +1,64 @@
+namespace money
+
+/// Locale used when the caller has none: the Ruby application's ambient default.
+pub const DEFAULT_LOCALE: str = "en"
+
+/// How `Money.format_with` renders an amount. `format` is a template in which `%u` is the
+/// unit and `%n` the number; `delimiter` goes between groups of three integer digits and
+/// `separator` before the `precision` fraction digits.
+pub struct FormatOptions {
+    pub unit: str,
+    pub precision: u8,
+    pub delimiter: str,
+    pub separator: str,
+    pub format: str,
+}
+
+/// The options `format` uses for `m` in `locale`: the currency's own, then the locale
+/// overrides (EUR in `nl`/`pt` reads `€ 1.000,12`; EUR in `en`/`en_IE` reads `€1,000.12`).
+/// Locales match by exact name. To override further, build on the result:
+/// `money.FormatOptions { precision: 0, ..m.format_options("en") }`.
+pub fn Money.format_options(m: Money, locale: str) -> FormatOptions {
+    let c = m.currency
+    let base = FormatOptions {
+        unit: c.unit(),
+        precision: c.default_precision,
+        delimiter: c.delimiter.clone(),
+        separator: c.separator.clone(),
+        format: c.default_format.clone(),
+    }
+    if c.iso_code != "EUR" { return base }
+    if locale == "nl" || locale == "pt" {
+        FormatOptions { delimiter: ".", separator: ",", format: "%u %n", ..base }
+    } else if locale == "en" || locale == "en_IE" {
+        FormatOptions { delimiter: ",", separator: ".", ..base }
+    } else {
+        base
+    }
+}
+
+/// `m` as display text for `locale`, e.g. `$1,000.90`. Rounds half up (away from zero) to the
+/// currency's precision. A negative amount gets `-` before the whole text (`-$1,000.00`)
+/// unless it rounds to zero.
+pub fn Money.format(m: Money, locale: str) -> str fails { decimal.InvalidScale, std.Overflow } {
+    m.format_with(m.format_options(locale))?
+}
+
+/// `m` as display text with explicit options (see `format_options`).
+pub fn Money.format_with(m: Money, options: FormatOptions) -> str fails { decimal.InvalidScale, std.Overflow } {
+    let rounded = m.amount.abs().rescale(options.precision, .HalfAwayFromZero)?
+    let digits = rounded.to_str()
+    let split = digits.find(".") ?? digits.len()
+    let whole: view str = digits[0..split]
+    let number = ""
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { number.push(options.delimiter) }
+        number.push(whole[i..i + 1])
+    }
+    if split < digits.len() {
+        number.push(options.separator)
+        number.push(digits[split + 1..digits.len()])
+    }
+    let text = options.format.replace("%n", number).replace("%u", options.unit)
+    if m.amount.is_negative() && !rounded.is_zero() { "-$text" } else { text }
+}

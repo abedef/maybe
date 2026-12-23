@@ -1,0 +1,97 @@
+namespace balance
+
+/// The account types the calculator knows. The Ruby app stores these as `accountable_type`.
+@derive(Copy, std.Eq, std.Show)
+pub enum AccountKind {
+    Depository,
+    CreditCard,
+    Property,
+    Vehicle,
+    OtherAsset,
+    Loan,
+    OtherLiability,
+    Investment,
+    Crypto,
+}
+
+/// Which side of the balance sheet an account is on.
+@derive(Copy, std.Eq, std.Show)
+pub enum Classification { Asset, Liability }
+
+/// How an account's balance splits into cash and non-cash.
+@derive(Copy, std.Eq, std.Show)
+pub enum BalanceType { Cash, NonCash, Investment }
+
+/// The error for an account type name the calculator doesn't know.
+@derive(Copy, std.Eq, std.Show)
+pub struct UnknownAccountType {}
+
+/// Reads an account type from the name the Ruby app stores (`"Depository"`, `"CreditCard"`, ...).
+pub fn AccountKind.from_name(name: str) -> AccountKind fails { UnknownAccountType } {
+    if name == "Depository" { return .Depository }
+    if name == "CreditCard" { return .CreditCard }
+    if name == "Property" { return .Property }
+    if name == "Vehicle" { return .Vehicle }
+    if name == "OtherAsset" { return .OtherAsset }
+    if name == "Loan" { return .Loan }
+    if name == "OtherLiability" { return .OtherLiability }
+    if name == "Investment" { return .Investment }
+    if name == "Crypto" { return .Crypto }
+    fail UnknownAccountType {}
+}
+
+/// Liability for loans, credit cards and other liabilities; asset for everything else.
+pub fn AccountKind.classification(k: AccountKind) -> Classification {
+    match k {
+        .Loan => .Liability,
+        .CreditCard => .Liability,
+        .OtherLiability => .Liability,
+        .Depository => .Asset,
+        .Property => .Asset,
+        .Vehicle => .Asset,
+        .OtherAsset => .Asset,
+        .Investment => .Asset,
+        .Crypto => .Asset,
+    }
+}
+
+pub fn AccountKind.balance_type(k: AccountKind) -> BalanceType {
+    match k {
+        .Depository => .Cash,
+        .CreditCard => .Cash,
+        .Property => .NonCash,
+        .Vehicle => .NonCash,
+        .OtherAsset => .NonCash,
+        .Loan => .NonCash,
+        .OtherLiability => .NonCash,
+        .Investment => .Investment,
+        .Crypto => .Investment,
+    }
+}
+
+/// `1` for an asset, `-1` for a liability: the sign that turns inflows minus outflows into a
+/// change of balance.
+pub fn Classification.flows_factor(c: Classification) -> i64 {
+    match c {
+        .Asset => 1,
+        .Liability => -1,
+    }
+}
+
+/// The account whose balances are calculated. Classification and balance type follow from `kind`.
+pub struct Account {
+    pub kind: AccountKind,
+    pub currency: str,
+}
+
+pub fn Account.classification(a: Account) -> Classification {
+    a.kind.classification()
+}
+
+pub fn Account.balance_type(a: Account) -> BalanceType {
+    a.kind.balance_type()
+}
+
+pub fn Account.flows_factor(a: Account) -> i64 {
+    a.kind.classification().flows_factor()
+}

@@ -1,0 +1,1424 @@
+{
+  "fixture": "money",
+  "version": 1,
+  "conventions": {
+    "amounts": "Decimal numbers as JSON strings. Compare numerically: scale is not significant (\"1200\" equals \"1200.0\").",
+    "money": "{\"money\": {\"amount\", \"currency\"}}; currency is the upper-case ISO code. Input currency strings may be any case.",
+    "scalar": "{\"scalar\": \"<decimal>\"} is a plain number operand (Ruby Integer/Float literal in the test).",
+    "expected_error": "Ruby exception class name. A port must fail with its equivalent error kind.",
+    "origin": "\"test\": taken from a Ruby test assertion. \"implementation\": no Ruby test exists; every expected value is derived from reading the source and is listed in \"derived\".",
+    "derived": "Keys whose values were reasoned from the implementation rather than copied from an assertion.",
+    "exchange": "store_rate is what the rate store returns for (from, to, date); null means no rate found. date null means today.",
+    "format.locale": "Locale passed to format; \"en\" is the ambient default in the Ruby tests."
+  },
+  "case_count": 64,
+  "groups": [
+    {
+      "operation": "construct",
+      "cases": [
+        {
+          "id": "money-construct-01",
+          "name": "can create with default currency",
+          "source": "test/lib/money_test.rb:5",
+          "origin": "test",
+          "input": {
+            "amount": "1000",
+            "currency": null
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected.currency"
+          ],
+          "note": "Test asserts amount only; USD is Money.default_currency."
+        },
+        {
+          "id": "money-construct-02",
+          "name": "can create with custom currency",
+          "source": "test/lib/money_test.rb:11",
+          "origin": "test",
+          "input": {
+            "amount": "1000",
+            "currency": "EUR",
+            "currency_arg_kind": "symbol"
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "EUR"
+          },
+          "derived": [
+            "expected.amount",
+            "expected.currency"
+          ],
+          "note": "Test asserts only that all four spellings give the same iso_code (lines 16-18); the literal EUR comes from currencies.yml."
+        },
+        {
+          "id": "money-construct-03",
+          "name": "can create with custom currency",
+          "source": "test/lib/money_test.rb:12",
+          "origin": "test",
+          "input": {
+            "amount": "1000",
+            "currency": "eur",
+            "currency_arg_kind": "symbol"
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "EUR"
+          },
+          "derived": [
+            "expected.amount",
+            "expected.currency"
+          ],
+          "note": "Test asserts only that all four spellings give the same iso_code (lines 16-18); the literal EUR comes from currencies.yml."
+        },
+        {
+          "id": "money-construct-04",
+          "name": "can create with custom currency",
+          "source": "test/lib/money_test.rb:13",
+          "origin": "test",
+          "input": {
+            "amount": "1000",
+            "currency": "eur",
+            "currency_arg_kind": "string"
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "EUR"
+          },
+          "derived": [
+            "expected.amount",
+            "expected.currency"
+          ],
+          "note": "Test asserts only that all four spellings give the same iso_code (lines 16-18); the literal EUR comes from currencies.yml."
+        },
+        {
+          "id": "money-construct-05",
+          "name": "can create with custom currency",
+          "source": "test/lib/money_test.rb:14",
+          "origin": "test",
+          "input": {
+            "amount": "1000",
+            "currency": "EUR",
+            "currency_arg_kind": "string"
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "EUR"
+          },
+          "derived": [
+            "expected.amount",
+            "expected.currency"
+          ],
+          "note": "Test asserts only that all four spellings give the same iso_code (lines 16-18); the literal EUR comes from currencies.yml."
+        },
+        {
+          "id": "money-construct-06",
+          "name": "unknown currency code is rejected",
+          "source": "lib/money/currency.rb:55",
+          "origin": "implementation",
+          "input": {
+            "amount": "1000",
+            "currency": "zzz"
+          },
+          "expected_error": "Money::Currency::UnknownCurrencyError",
+          "derived": [
+            "expected_error"
+          ],
+          "note": "UnknownCurrencyError is a subclass of ArgumentError."
+        }
+      ]
+    },
+    {
+      "operation": "equal",
+      "cases": [
+        {
+          "id": "money-equal-01",
+          "name": "equality tests amount and currency",
+          "source": "test/lib/money_test.rb:22",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-equal-02",
+          "name": "equality tests amount and currency",
+          "source": "test/lib/money_test.rb:23",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1001",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": false,
+          "derived": []
+        },
+        {
+          "id": "money-equal-03",
+          "name": "equality tests amount and currency",
+          "source": "test/lib/money_test.rb:24",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "EUR"
+              }
+            }
+          },
+          "expected": false,
+          "derived": []
+        },
+        {
+          "id": "money-equal-04",
+          "name": "can compare with zero Numeric",
+          "source": "test/lib/money_test.rb:28",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "0",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "0"
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-equal-05",
+          "name": "can compare with zero Numeric",
+          "source": "test/lib/money_test.rb:29",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "1"
+            }
+          },
+          "expected_error": "TypeError",
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "compare",
+      "cases": [
+        {
+          "id": "money-compare-01",
+          "name": "can use comparison operators",
+          "source": "test/lib/money_test.rb:37",
+          "origin": "test",
+          "input": {
+            "op": "gt",
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "999",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-compare-02",
+          "name": "can use comparison operators",
+          "source": "test/lib/money_test.rb:38",
+          "origin": "test",
+          "input": {
+            "op": "gte",
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-compare-03",
+          "name": "can use comparison operators",
+          "source": "test/lib/money_test.rb:39",
+          "origin": "test",
+          "input": {
+            "op": "lt",
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1001",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-compare-04",
+          "name": "can use comparison operators",
+          "source": "test/lib/money_test.rb:40",
+          "origin": "test",
+          "input": {
+            "op": "lte",
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-compare-05",
+          "name": "equal amounts in different currencies order by iso code string",
+          "source": "lib/money.rb:69",
+          "origin": "implementation",
+          "input": {
+            "op": "gt",
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "EUR"
+              }
+            }
+          },
+          "expected": true,
+          "derived": [
+            "expected"
+          ],
+          "note": "No error on currency mismatch; \"USD\" > \"EUR\" as strings."
+        },
+        {
+          "id": "money-compare-06",
+          "name": "unequal amounts in different currencies compare by amount only",
+          "source": "lib/money.rb:72",
+          "origin": "implementation",
+          "input": {
+            "op": "lt",
+            "left": {
+              "money": {
+                "amount": "999",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "EUR"
+              }
+            }
+          },
+          "expected": true,
+          "derived": [
+            "expected"
+          ],
+          "note": "No conversion and no error; looks like a bug but is current behaviour."
+        }
+      ]
+    },
+    {
+      "operation": "negate",
+      "cases": [
+        {
+          "id": "money-negate-01",
+          "name": "can negate",
+          "source": "test/lib/money_test.rb:33",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "-1000",
+            "currency": "USD"
+          },
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "add",
+      "cases": [
+        {
+          "id": "money-add-01",
+          "name": "can add and subtract",
+          "source": "test/lib/money_test.rb:44",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "2000",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-add-02",
+          "name": "can add and subtract",
+          "source": "test/lib/money_test.rb:45",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "1000"
+            }
+          },
+          "expected": {
+            "amount": "2000",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-add-03",
+          "name": "operator order does not matter",
+          "source": "test/lib/money_test.rb:62",
+          "origin": "test",
+          "input": {
+            "left": {
+              "scalar": "1000"
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "2000",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "Test asserts equality with Money(1000) + 1000, which line 45 pins to 2000 USD."
+        },
+        {
+          "id": "money-add-04",
+          "name": "adding different currencies keeps the left currency",
+          "source": "lib/money/arithmetic.rb:6",
+          "origin": "implementation",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "500",
+                "currency": "EUR"
+              }
+            }
+          },
+          "expected": {
+            "amount": "1500",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "No currency check and no conversion; looks like a bug but is current behaviour."
+        }
+      ]
+    },
+    {
+      "operation": "subtract",
+      "cases": [
+        {
+          "id": "money-subtract-01",
+          "name": "can add and subtract",
+          "source": "test/lib/money_test.rb:46",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "0",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-subtract-02",
+          "name": "can add and subtract",
+          "source": "test/lib/money_test.rb:47",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "1000"
+            }
+          },
+          "expected": {
+            "amount": "0",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-subtract-03",
+          "name": "operator order does not matter",
+          "source": "test/lib/money_test.rb:63",
+          "origin": "test",
+          "input": {
+            "left": {
+              "scalar": "1000"
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "0",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "Test asserts equality with Money(1000) - 1000 (0 USD, line 47). Both operand orders give 0 here, so the test does not reveal the sign quirk in the next case."
+        },
+        {
+          "id": "money-subtract-04",
+          "name": "scalar minus money computes money minus scalar",
+          "source": "lib/money/arithmetic.rb:17",
+          "origin": "implementation",
+          "input": {
+            "left": {
+              "scalar": "1000"
+            },
+            "right": {
+              "money": {
+                "amount": "300",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "-700",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "QUIRK/likely bug: coerce swaps operands, so 1000 - Money(300) evaluates 300 - 1000. Mathematically expected 700."
+        }
+      ]
+    },
+    {
+      "operation": "multiply",
+      "cases": [
+        {
+          "id": "money-multiply-01",
+          "name": "can multiply",
+          "source": "test/lib/money_test.rb:51",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "2"
+            }
+          },
+          "expected": {
+            "amount": "2000",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-multiply-02",
+          "name": "can multiply",
+          "source": "test/lib/money_test.rb:52",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "2",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected_error": "TypeError",
+          "derived": []
+        },
+        {
+          "id": "money-multiply-03",
+          "name": "operator order does not matter",
+          "source": "test/lib/money_test.rb:64",
+          "origin": "test",
+          "input": {
+            "left": {
+              "scalar": "2"
+            },
+            "right": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "2000",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "Test asserts equality with Money(1000) * 2, which line 51 pins to 2000 USD."
+        }
+      ]
+    },
+    {
+      "operation": "divide",
+      "cases": [
+        {
+          "id": "money-divide-01",
+          "name": "can divide",
+          "source": "test/lib/money_test.rb:56",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "scalar": "2"
+            }
+          },
+          "expected": {
+            "amount": "500",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-divide-02",
+          "name": "can divide",
+          "source": "test/lib/money_test.rb:57",
+          "origin": "test",
+          "input": {
+            "left": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "right": {
+              "money": {
+                "amount": "500",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "scalar": "2"
+          },
+          "derived": [],
+          "note": "Money / Money returns a bare decimal ratio, not Money."
+        },
+        {
+          "id": "money-divide-03",
+          "name": "can divide",
+          "source": "test/lib/money_test.rb:58",
+          "origin": "test",
+          "input": {
+            "left": {
+              "scalar": "1000"
+            },
+            "right": {
+              "money": {
+                "amount": "2",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected_error": "TypeError",
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "abs",
+      "cases": [
+        {
+          "id": "money-abs-01",
+          "name": "can get absolute value",
+          "source": "test/lib/money_test.rb:68",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "USD"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-abs-02",
+          "name": "can get absolute value",
+          "source": "test/lib/money_test.rb:69",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "-1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "USD"
+          },
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "is_zero",
+      "cases": [
+        {
+          "id": "money-is_zero-01",
+          "name": "can test if zero",
+          "source": "test/lib/money_test.rb:73",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "0",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-is_zero-02",
+          "name": "can test if zero",
+          "source": "test/lib/money_test.rb:74",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": false,
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "is_negative",
+      "cases": [
+        {
+          "id": "money-is_negative-01",
+          "name": "can test if negative",
+          "source": "test/lib/money_test.rb:78",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "-1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-is_negative-02",
+          "name": "can test if negative",
+          "source": "test/lib/money_test.rb:79",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": false,
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "is_positive",
+      "cases": [
+        {
+          "id": "money-is_positive-01",
+          "name": "can test if positive",
+          "source": "test/lib/money_test.rb:83",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-is_positive-02",
+          "name": "can test if positive",
+          "source": "test/lib/money_test.rb:84",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "-1000",
+                "currency": "USD"
+              }
+            }
+          },
+          "expected": false,
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "format",
+      "cases": [
+        {
+          "id": "money-format-01",
+          "name": "can format",
+          "source": "test/lib/money_test.rb:88",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.899",
+                "currency": "USD"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "$1,000.90",
+          "derived": [
+            "input.locale"
+          ],
+          "note": "Test relies on the ambient I18n.locale, which is :en in the test environment."
+        },
+        {
+          "id": "money-format-02",
+          "name": "can format",
+          "source": "test/lib/money_test.rb:89",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.12",
+                "currency": "EUR"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "€1,000.12",
+          "derived": [
+            "input.locale"
+          ],
+          "note": "Test relies on the ambient I18n.locale, which is :en in the test environment. EUR+en overrides the currency's own separators."
+        },
+        {
+          "id": "money-format-03",
+          "name": "can format",
+          "source": "test/lib/money_test.rb:90",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.12",
+                "currency": "EUR"
+              }
+            },
+            "locale": "nl"
+          },
+          "expected": "€ 1.000,12",
+          "derived": []
+        },
+        {
+          "id": "money-format-04",
+          "name": "EUR with pt locale uses the nl-style override",
+          "source": "lib/money/formatting.rb:35",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.12",
+                "currency": "EUR"
+              }
+            },
+            "locale": "pt"
+          },
+          "expected": "€ 1.000,12",
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-format-05",
+          "name": "EUR with any other locale uses the currency's own separators",
+          "source": "lib/money/formatting.rb:40",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.12",
+                "currency": "EUR"
+              }
+            },
+            "locale": "de"
+          },
+          "expected": "€1.000,12",
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-format-06",
+          "name": "non-USD dollar currencies prefix the first two letters of the iso code",
+          "source": "lib/money/formatting.rb:26",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "CAD"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "CA$1,000.00",
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-format-07",
+          "name": "zero-precision currency rounds to whole units",
+          "source": "lib/money/formatting.rb:17",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.5",
+                "currency": "JPY"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "¥1,001",
+          "derived": [
+            "expected"
+          ],
+          "note": "Half-up: ActiveSupport RoundingHelper rounds with round_mode :default (BigDecimal ROUND_HALF_UP); config/locales/defaults/en.yml also sets round_mode: default. Checked by running lib/money against ActiveSupport 7.2.3.1 found on disk (Gemfile.lock pins 7.2.2.1; rounding_helper.rb is identical in 7.1.1 and 7.2.3.1)."
+        },
+        {
+          "id": "money-format-08",
+          "name": "rounding at display is half up",
+          "source": "lib/money/formatting.rb:17",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000.125",
+                "currency": "USD"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "$1,000.13",
+          "derived": [
+            "expected"
+          ],
+          "note": "Half-up: ActiveSupport RoundingHelper rounds with round_mode :default (BigDecimal ROUND_HALF_UP); config/locales/defaults/en.yml also sets round_mode: default. Checked by running lib/money against ActiveSupport 7.2.3.1 found on disk (Gemfile.lock pins 7.2.2.1; rounding_helper.rb is identical in 7.1.1 and 7.2.3.1)."
+        },
+        {
+          "id": "money-format-09",
+          "name": "delimiter is inserted every three integer digits",
+          "source": "lib/money/formatting.rb:18",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1234567.891",
+                "currency": "USD"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "$1,234,567.89",
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-format-10",
+          "name": "negative amounts put the minus sign before the unit",
+          "source": "lib/money/formatting.rb:8",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "-1000",
+                "currency": "USD"
+              }
+            },
+            "locale": "en"
+          },
+          "expected": "-$1,000.00",
+          "derived": [
+            "expected"
+          ],
+          "note": "ActiveSupport sets negative_format to \"-\" + format when a format is passed (number_to_currency_converter.rb: defaults[:negative_format] = \"-#{opts[:format]}\" if opts[:format]). Checked by running lib/money against ActiveSupport 7.2.3.1 found on disk (Gemfile.lock pins 7.2.2.1; the converter is identical in 7.1.1 and 7.2.3.1)."
+        },
+        {
+          "id": "money-format-11",
+          "name": "negative amounts with a spaced format",
+          "source": "lib/money/formatting.rb:36",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "-1000.12",
+                "currency": "EUR"
+              }
+            },
+            "locale": "nl"
+          },
+          "expected": "-€ 1.000,12",
+          "derived": [
+            "expected"
+          ],
+          "note": "Same negative_format rule as the previous case."
+        }
+      ]
+    },
+    {
+      "operation": "exchange",
+      "cases": [
+        {
+          "id": "money-exchange-01",
+          "name": "converts currency when rate available",
+          "source": "test/lib/money_test.rb:96",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "eur",
+            "date": null,
+            "store_rate": "1.2",
+            "fallback_rate": null
+          },
+          "expected": {
+            "amount": "1200",
+            "currency": "EUR"
+          },
+          "derived": [],
+          "note": "Test stubs ExchangeRate.find_or_fetch_rate to return rate 1.2; expressed here as store_rate. Expected is Money(1000 * 1.2, EUR)."
+        },
+        {
+          "id": "money-exchange-02",
+          "name": "raises when no conversion rate available and no fallback rate provided",
+          "source": "test/lib/money_test.rb:103",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "jpy",
+            "date": null,
+            "store_rate": null,
+            "fallback_rate": null
+          },
+          "expected_error": "Money::ConversionError",
+          "derived": []
+        },
+        {
+          "id": "money-exchange-03",
+          "name": "converts currency with a fallback rate",
+          "source": "test/lib/money_test.rb:110",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "jpy",
+            "date": null,
+            "store_rate": null,
+            "fallback_rate": "0"
+          },
+          "expected": {
+            "amount": "0",
+            "currency": "JPY"
+          },
+          "expected_equals_scalar": "0",
+          "derived": [
+            "expected"
+          ],
+          "note": "Test asserts the result == 0 (expected_equals_scalar). The Money form (0 JPY) is derived. A fallback of 0 is used, not treated as missing."
+        },
+        {
+          "id": "money-exchange-04",
+          "name": "converts currency with a fallback rate",
+          "source": "test/lib/money_test.rb:111",
+          "origin": "test",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "jpy",
+            "date": null,
+            "store_rate": null,
+            "fallback_rate": "1"
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "JPY"
+          },
+          "derived": []
+        },
+        {
+          "id": "money-exchange-05",
+          "name": "same currency returns the value without consulting the store",
+          "source": "lib/money.rb:46",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "usd",
+            "date": null,
+            "store_rate": null,
+            "fallback_rate": null
+          },
+          "expected": {
+            "amount": "1000",
+            "currency": "USD"
+          },
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-exchange-06",
+          "name": "store rate takes precedence over fallback rate",
+          "source": "lib/money.rb:49",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "1000",
+                "currency": "USD"
+              }
+            },
+            "to": "EUR",
+            "date": "2025-01-15",
+            "store_rate": "1.2",
+            "fallback_rate": "2"
+          },
+          "expected": {
+            "amount": "1200",
+            "currency": "EUR"
+          },
+          "derived": [
+            "expected"
+          ]
+        },
+        {
+          "id": "money-exchange-07",
+          "name": "converted amount is not rounded to the target precision",
+          "source": "lib/money.rb:53",
+          "origin": "implementation",
+          "input": {
+            "value": {
+              "money": {
+                "amount": "10",
+                "currency": "USD"
+              }
+            },
+            "to": "JPY",
+            "date": "2025-01-15",
+            "store_rate": "151.237",
+            "fallback_rate": null
+          },
+          "expected": {
+            "amount": "1512.37",
+            "currency": "JPY"
+          },
+          "derived": [
+            "expected"
+          ],
+          "note": "JPY has precision 0 but the stored amount keeps its fraction; rounding happens only in format."
+        }
+      ]
+    },
+    {
+      "operation": "currency_count",
+      "cases": [
+        {
+          "id": "money-currency_count-01",
+          "name": "has many currencies",
+          "source": "test/lib/money/currency_test.rb:9",
+          "origin": "test",
+          "input": {
+            "table": "config/currencies.yml"
+          },
+          "expected_greater_than": 100,
+          "actual_count": 179,
+          "derived": [
+            "actual_count"
+          ],
+          "note": "Needs the full currency table, not the subset in currencies.json."
+        }
+      ]
+    },
+    {
+      "operation": "currency_equal",
+      "cases": [
+        {
+          "id": "money-currency_equal-01",
+          "name": "can test equality of currencies",
+          "source": "test/lib/money/currency_test.rb:13",
+          "origin": "test",
+          "input": {
+            "left": "usd",
+            "right": "usd"
+          },
+          "expected": true,
+          "derived": []
+        },
+        {
+          "id": "money-currency_equal-02",
+          "name": "can test equality of currencies",
+          "source": "test/lib/money/currency_test.rb:14",
+          "origin": "test",
+          "input": {
+            "left": "usd",
+            "right": "eur"
+          },
+          "expected": false,
+          "derived": []
+        }
+      ]
+    },
+    {
+      "operation": "currency_lookup",
+      "cases": [
+        {
+          "id": "money-currency_lookup-01",
+          "name": "can get metadata about a currency",
+          "source": "test/lib/money/currency_test.rb:18",
+          "origin": "test",
+          "input": {
+            "code": "usd"
+          },
+          "expected": {
+            "iso_code": "USD",
+            "name": "United States Dollar",
+            "symbol": "$",
+            "priority": 1,
+            "minor_unit": "Cent",
+            "minor_unit_conversion": 100,
+            "smallest_denomination": 1,
+            "separator": ".",
+            "delimiter": ",",
+            "default_format": "%u%n",
+            "default_precision": 2
+          },
+          "derived": [],
+          "note": "Lines 18-28, one assertion per field."
+        },
+        {
+          "id": "money-currency_lookup-02",
+          "name": "unknown code raises",
+          "source": "lib/money/currency.rb:55",
+          "origin": "implementation",
+          "input": {
+            "code": "zzz"
+          },
+          "expected_error": "Money::Currency::UnknownCurrencyError",
+          "derived": [
+            "expected_error"
+          ]
+        }
+      ]
+    },
+    {
+      "operation": "currency_step",
+      "cases": [
+        {
+          "id": "money-currency_step-01",
+          "name": "step returns the smallest value of the currency",
+          "source": "test/lib/money/currency_test.rb:32",
+          "origin": "test",
+          "input": {
+            "code": "usd"
+          },
+          "expected": "0.01",
+          "derived": [],
+          "note": "Ruby returns a Float (1.0 / 10**default_precision)."
+        }
+      ]
+    }
+  ]
+}

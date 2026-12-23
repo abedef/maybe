@@ -1,0 +1,8 @@
+namespace balance
+
+// Fixture files live in the workspace's fixtures/ folder. Tests run with the working directory
+// set to wherever `blood test` was started: the workspace root or a package folder.
+fn fixture_path(name: str) -> str needs { std.sys.Fs } {
+    let from_root = "fixtures/${name}"
+    if (std.sys.Fs.exists(from_root) ?? false) { from_root } else { "../fixtures/${name}" }
+}

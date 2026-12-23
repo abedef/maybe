@@ -1,0 +1,54 @@
+namespace balance
+
+/// One day's balance: what the Ruby calculator builds as an unsaved `Balance` record.
+pub struct Row {
+    /// Day number, in the same numbering as the input dates.
+    pub date: i64,
+    /// The account currency. Every amount in the row is in it.
+    pub currency: str,
+    /// End-of-day total (cash plus non-cash).
+    pub balance: decimal.Decimal,
+    /// End-of-day cash.
+    pub cash_balance: decimal.Decimal,
+    pub start_cash_balance: decimal.Decimal,
+    pub start_non_cash_balance: decimal.Decimal,
+    pub cash_inflows: decimal.Decimal,
+    pub cash_outflows: decimal.Decimal,
+    pub non_cash_inflows: decimal.Decimal,
+    pub non_cash_outflows: decimal.Decimal,
+    pub net_market_flows: decimal.Decimal,
+    pub cash_adjustments: decimal.Decimal,
+    pub non_cash_adjustments: decimal.Decimal,
+    /// `1` for an asset account, `-1` for a liability.
+    pub flows_factor: i64,
+}
+
+/// `(inflows - outflows) * flows_factor`.
+priv fn net_flows(inflows: decimal.Decimal, outflows: decimal.Decimal, flows_factor: i64) -> decimal.Decimal fails { std.Overflow } {
+    inflows.checked_sub(outflows)?.checked_mul(decimal.Decimal.from_i64(flows_factor))?
+}
+
+/// The `start_balance` generated column: `start_cash_balance + start_non_cash_balance`.
+pub fn Row.start_balance(r: Row) -> decimal.Decimal fails { std.Overflow } {
+    r.start_cash_balance.checked_add(r.start_non_cash_balance)?
+}
+
+/// The `end_cash_balance` generated column:
+/// `start_cash_balance + (cash_inflows - cash_outflows) * flows_factor + cash_adjustments`.
+pub fn Row.end_cash_balance(r: Row) -> decimal.Decimal fails { std.Overflow } {
+    let flows = net_flows(r.cash_inflows, r.cash_outflows, r.flows_factor)?
+    r.start_cash_balance.checked_add(flows)?.checked_add(r.cash_adjustments)?
+}
+
+/// The `end_non_cash_balance` generated column:
+/// `start_non_cash_balance + (non_cash_inflows - non_cash_outflows) * flows_factor
+/// + net_market_flows + non_cash_adjustments`.
+pub fn Row.end_non_cash_balance(r: Row) -> decimal.Decimal fails { std.Overflow } {
+    let flows = net_flows(r.non_cash_inflows, r.non_cash_outflows, r.flows_factor)?
+    r.start_non_cash_balance.checked_add(flows)?.checked_add(r.net_market_flows)?.checked_add(r.non_cash_adjustments)?
+}
+
+/// The `end_balance` generated column: `end_cash_balance + end_non_cash_balance`.
+pub fn Row.end_balance(r: Row) -> decimal.Decimal fails { std.Overflow } {
+    r.end_cash_balance()?.checked_add(r.end_non_cash_balance()?)?
+}

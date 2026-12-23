@@ -1,0 +1,292 @@
+namespace balance
+
+// Runs every case of ../fixtures/balance_forward.json and asserts what the Ruby helper
+// `assert_calculated_ledger_balances` (test/support/ledger_testing_helper.rb) asserts.
+
+priv const FIXTURE: str = "balance_forward.json"
+priv const EXPECTED_CASES: u64 = 14
+priv const EXPECTED_RUNS: u64 = 19
+// Expected rows checked and expected amounts compared in one pass over the fixture (a case with
+// account variants counts once per variant). A field that is misspelt in, or missing from, an
+// expected row is not compared, so the totals are pinned here.
+priv const EXPECTED_ROWS: u64 = 48
+priv const EXPECTED_AMOUNTS: u64 = 664
+
+/// A fixture case this port cannot run, and why.
+priv struct Skip {
+    id: str,
+    reason: str,
+}
+
+/// Every case is supported, so nothing is skipped. A case may only be left out by listing it here.
+priv fn skipped_cases() -> Vec<Skip> {
+    []
+}
+
+@derive(Copy)
+priv struct Tally {
+    cases: u64,
+    runs: u64,
+    skipped: u64,
+    /// Expected rows checked against a calculated row.
+    rows: u64,
+    /// Expected amounts compared with a calculated or recomputed amount.
+    amounts: u64,
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { NotFound } {
+    let field = v.get(key)?
+    let .Some(s) = field.as_str() else { fail NotFound {} }
+    s
+}
+
+priv fn item_text(list: std.json.Value, i: u64) -> str fails { NotFound } {
+    let item = list.at(i)?
+    let .Some(s) = item.as_str() else { fail NotFound {} }
+    s
+}
+
+priv fn amount(v: std.json.Value, key: str) -> decimal.Decimal fails { NotFound, Malformed, std.Overflow } {
+    decimal.Decimal.parse(text(v, key)?)?
+}
+
+priv fn day(v: std.json.Value, today: i64) -> i64 fails { NotFound } {
+    let field = v.get("date_offset")?
+    let .Some(offset) = field.as_i64() else { fail NotFound {} }
+    today + offset
+}
+
+priv fn read_account(a: std.json.Value) -> Account fails { NotFound, UnknownAccountType } {
+    Account { kind: AccountKind.from_name(text(a, "type")?)?, currency: text(a, "currency")? }
+}
+
+priv fn read_entries(c: std.json.Value, today: i64) -> Vec<Entry> needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownEntryType } {
+    let list = c.get("entries")?
+    let entries: Vec<Entry> = []
+    for i in 0..list.len() {
+        let e = list.at(i)?
+        let kind = EntryKind.from_name(text(e, "type")?)?
+        // A valuation records the balance; the Ruby helper stores it as the entry amount.
+        let value = if kind.is_valuation() { amount(e, "balance")? } else { amount(e, "amount")? }
+        if kind is .Trade {
+            // The Ruby helper computes a trade's amount as qty * price.
+            assert amount(e, "qty")?.checked_mul(amount(e, "price")?)? == value
+        }
+        entries.push(Entry { kind, date: day(e, today)?, amount: value, currency: text(e, "currency")? })
+    }
+    entries
+}
+
+priv fn read_holdings(c: std.json.Value, today: i64) -> Vec<Holding> fails { NotFound, Malformed, std.Overflow } {
+    let list = c.get("holdings")?
+    let holdings: Vec<Holding> = []
+    for i in 0..list.len() {
+        let h = list.at(i)?
+        holdings.push(Holding { date: day(h, today)?, amount: amount(h, "amount")?, currency: text(h, "currency")? })
+    }
+    holdings
+}
+
+priv fn read_rates(c: std.json.Value, today: i64) -> Vec<Rate> fails { NotFound, Malformed, std.Overflow } {
+    let list = c.get("exchange_rates")?
+    let rates: Vec<Rate> = []
+    for i in 0..list.len() {
+        let r = list.at(i)?
+        rates.push(Rate { from: text(r, "from")?, to: text(r, "to")?, date: day(r, today)?, rate: amount(r, "rate")? })
+    }
+    rates
+}
+
+/// Asserts `got` against the expected row's field when the Ruby test asserts that field.
+/// Returns how many amounts it compared: 1, or 0 when the row doesn't list the field.
+priv fn expect_amount(label: str, expected: std.json.Value, key: str, got: decimal.Decimal) -> u64 needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow } {
+    if expected.get_view(key).is_none() { return 0 }
+    let want = amount(expected, key)?
+    std.test.assert_eq("$label $key: got ${got.to_str()}, want ${want.to_str()}", got, want)
+    1
+}
+
+/// Checks one calculated row against its expected row. Returns how many expected amounts it
+/// compared.
+priv fn check_row(label: str, row: Row, expected: std.json.Value, flows_factor: i64) -> u64 needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow } {
+    std.test.assert_eq("$label flows_factor", row.flows_factor, flows_factor)
+    let compared: u64 = 0
+
+    compared += expect_amount(label, expected, "balance", row.balance)?
+    compared += expect_amount(label, expected, "cash_balance", row.cash_balance)?
+    compared += expect_amount(label, expected, "start_cash_balance", row.start_cash_balance)?
+    compared += expect_amount(label, expected, "start_non_cash_balance", row.start_non_cash_balance)?
+
+    // Generated columns: recomputed from the calculated row, as the Ruby helper does.
+    compared += expect_amount(label, expected, "start_balance", row.start_balance()?)?
+    compared += expect_amount(label, expected, "end_cash_balance", row.end_cash_balance()?)?
+    compared += expect_amount(label, expected, "end_non_cash_balance", row.end_non_cash_balance()?)?
+    compared += expect_amount(label, expected, "end_balance", row.end_balance()?)?
+
+    compared += expect_amount(label, expected, "cash_inflows", row.cash_inflows)?
+    compared += expect_amount(label, expected, "cash_outflows", row.cash_outflows)?
+    compared += expect_amount(label, expected, "non_cash_inflows", row.non_cash_inflows)?
+    compared += expect_amount(label, expected, "non_cash_outflows", row.non_cash_outflows)?
+    compared += expect_amount(label, expected, "net_market_flows", row.net_market_flows)?
+    compared += expect_amount(label, expected, "cash_adjustments", row.cash_adjustments)?
+    compared += expect_amount(label, expected, "non_cash_adjustments", row.non_cash_adjustments)?
+
+    // The two row invariants, written out from the stored fields with the expected factor.
+    let factor = decimal.Decimal.from_i64(flows_factor)
+    let end_cash = row.start_cash_balance
+        .checked_add(row.cash_inflows.checked_sub(row.cash_outflows)?.checked_mul(factor)?)?
+        .checked_add(row.cash_adjustments)?
+    let end_total = end_cash
+        .checked_add(row.start_non_cash_balance)?
+        .checked_add(row.non_cash_inflows.checked_sub(row.non_cash_outflows)?.checked_mul(factor)?)?
+        .checked_add(row.net_market_flows)?
+        .checked_add(row.non_cash_adjustments)?
+    std.test.assert_eq("$label invariant cash_balance == end_cash_balance", row.cash_balance, end_cash)
+    std.test.assert_eq("$label invariant balance == end_balance", row.balance, end_total)
+
+    // Every field of the expected row was compared. A misspelt or repeated field would otherwise
+    // go unchecked. `date_offset` is the one field that is not an amount.
+    std.test.assert_eq("$label has an expected field the test does not know", compared + 1, expected.len())
+    // The Ruby helper refuses a row that asserts only one of a pair of flows.
+    let cash_in = expected.get_view("cash_inflows").is_some()
+    let cash_out = expected.get_view("cash_outflows").is_some()
+    std.test.assert_eq("$label cash inflows and outflows are asserted together", cash_in, cash_out)
+    let non_cash_in = expected.get_view("non_cash_inflows").is_some()
+    let non_cash_out = expected.get_view("non_cash_outflows").is_some()
+    std.test.assert_eq("$label non-cash inflows and outflows are asserted together", non_cash_in, non_cash_out)
+    compared
+}
+
+/// One run: a case with one account, at one value of today. Adds the rows and amounts it checked
+/// to `tally`.
+priv fn check_run(label: str, c: std.json.Value, a: std.json.Value, today: i64, mut tally: Tally) needs { std.test.Asserts } fails { NotFound, Malformed, std.Overflow, UnknownAccountType, UnknownEntryType } {
+    let account = read_account(a)?
+    let want_asset = text(a, "classification")? == "asset"
+    std.test.assert_eq("$label classification", account.classification() is .Asset, want_asset)
+    let want_type: BalanceType = match text(a, "balance_type")? {
+        "cash" => .Cash,
+        "non_cash" => .NonCash,
+        "investment" => .Investment,
+        _ => fail NotFound {},
+    }
+    std.test.assert_eq("$label balance_type", account.balance_type(), want_type)
+    let factor_field = a.get("expected_flows_factor")?
+    let .Some(flows_factor) = factor_field.as_i64() else { fail NotFound {} }
+    std.test.assert_eq("$label account flows_factor", account.flows_factor(), flows_factor)
+
+    std.test.assert_eq_str("$label assert_dates", text(c, "assert_dates")?, "exact_set")
+    let security_prices = c.get("security_prices")?
+    std.test.assert_eq("$label security_prices are empty", security_prices.len(), 0u64)
+
+    let entries = read_entries(c, today)?
+    let holdings = read_holdings(c, today)?
+    let rates = read_rates(c, today)?
+    let rows = calculate(account, entries, holdings, rates, today)?
+
+    // Exact set of dates: every expected date has exactly one row and there are no other rows.
+    let expected = c.get("expected")?
+    std.test.assert_eq("$label row count", rows.len(), expected.len())
+    for i in 0..expected.len() {
+        let want = expected.at(i)?
+        let date = day(want, today)?
+        let found: u64 = 0
+        for row in rows {
+            if row.date != date { continue }
+            found += 1
+            std.test.assert_eq_str("$label currency", row.currency, account.currency)
+            tally.amounts += check_row("$label offset ${date - today}", row, want, flows_factor)?
+            tally.rows += 1
+        }
+        std.test.assert_eq("$label rows for offset ${date - today}", found, 1u64)
+    }
+    for row in rows {
+        let wanted = false
+        for i in 0..expected.len() {
+            if day(expected.at(i)?, today)? == row.date { wanted = true }
+        }
+        std.test.assert_msg(wanted, "$label unexpected row at offset ${row.date - today}")
+    }
+}
+
+priv fn run_fixture(today: i64) -> Tally needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, UnknownAccountType, UnknownEntryType } {
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE))?)?
+    // The header states the format and the two row invariants that check_row asserts. If the
+    // fixture changes either, this test has to change with it.
+    let version = root.get("schema_version")?
+    std.test.assert_eq("fixture schema_version", version.as_i64() ?? -1, 1)
+    let invariants = root.get("row_invariants")?
+    std.test.assert_eq("fixture row_invariants count", invariants.len(), 2u64)
+    std.test.assert_eq_str(
+        "fixture row invariant 1",
+        item_text(invariants, 0)?,
+        "cash_balance == start_cash_balance + (cash_inflows - cash_outflows) * flows_factor + cash_adjustments",
+    )
+    std.test.assert_eq_str(
+        "fixture row invariant 2",
+        item_text(invariants, 1)?,
+        "balance == cash_balance + start_non_cash_balance + (non_cash_inflows - non_cash_outflows) * flows_factor + net_market_flows + non_cash_adjustments",
+    )
+
+    let cases = root.get("cases")?
+    let skips = skipped_cases()
+    let tally = Tally { cases: 0, runs: 0, skipped: 0, rows: 0, amounts: 0 }
+    for ci in 0..cases.len() {
+        let c = cases.at(ci)?
+        let id = text(c, "id")?
+        let skip = false
+        for s in skips {
+            if s.id == id {
+                assert !s.reason.is_empty()
+                skip = true
+            }
+        }
+        if skip {
+            tally.skipped += 1
+            continue
+        }
+        if c.get_view("account").is_some() {
+            check_run(id, c, c.get("account")?, today, mut tally)?
+            tally.runs += 1
+        } else {
+            let variants = c.get("account_variants")?
+            assert variants.len() > 0
+            for vi in 0..variants.len() {
+                let a = variants.at(vi)?
+                check_run("$id/${text(a, "variant_id")?}", c, a, today, mut tally)?
+                tally.runs += 1
+            }
+        }
+        tally.cases += 1
+    }
+    // A skip entry that matches no case would hide a typo.
+    assert tally.skipped == skips.len()
+    assert tally.cases + tally.skipped == cases.len()
+    tally
+}
+
+test "fixture: all 14 cases and 19 runs pass, none skipped" {
+    provide { std.sys.Host } {
+        let tally = run_fixture(0)?
+        assert tally.cases == EXPECTED_CASES
+        assert tally.runs == EXPECTED_RUNS
+        assert tally.skipped == 0
+        assert tally.cases + tally.skipped == EXPECTED_CASES
+        assert tally.rows == EXPECTED_ROWS
+        assert tally.amounts == EXPECTED_AMOUNTS
+    }
+}
+
+test "fixture: results do not depend on which day number today is" {
+    provide { std.sys.Host } {
+        let late = run_fixture(20810)?
+        assert late.cases == EXPECTED_CASES
+        assert late.runs == EXPECTED_RUNS
+        assert late.rows == EXPECTED_ROWS
+        assert late.amounts == EXPECTED_AMOUNTS
+        let negative = run_fixture(-3)?
+        assert negative.cases == EXPECTED_CASES
+        assert negative.runs == EXPECTED_RUNS
+        assert negative.rows == EXPECTED_ROWS
+        assert negative.amounts == EXPECTED_AMOUNTS
+    }
+}

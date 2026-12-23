@@ -1,0 +1,72 @@
+{
+  "source": "config/currencies.yml",
+  "note": "Subset: fields read by Money (iso_code, symbol, separator, delimiter, default_format, default_precision) plus the fields asserted in test/lib/money/currency_test.rb (name, priority, minor_unit, minor_unit_conversion, smallest_denomination). iso_numeric and html_code omitted. Lookup key is the lower-cased ISO code.",
+  "full_table_count": 179,
+  "currencies": {
+    "USD": {
+      "iso_code": "USD",
+      "name": "United States Dollar",
+      "symbol": "$",
+      "priority": 1,
+      "minor_unit": "Cent",
+      "minor_unit_conversion": 100,
+      "smallest_denomination": 1,
+      "separator": ".",
+      "delimiter": ",",
+      "default_format": "%u%n",
+      "default_precision": 2
+    },
+    "EUR": {
+      "iso_code": "EUR",
+      "name": "Euro",
+      "symbol": "€",
+      "priority": 2,
+      "minor_unit": "Cent",
+      "minor_unit_conversion": 100,
+      "smallest_denomination": 1,
+      "separator": ",",
+      "delimiter": ".",
+      "default_format": "%u%n",
+      "default_precision": 2
+    },
+    "GBP": {
+      "iso_code": "GBP",
+      "name": "British Pound",
+      "symbol": "£",
+      "priority": 3,
+      "minor_unit": "Penny",
+      "minor_unit_conversion": 100,
+      "smallest_denomination": 1,
+      "separator": ".",
+      "delimiter": ",",
+      "default_format": "%u%n",
+      "default_precision": 2
+    },
+    "JPY": {
+      "iso_code": "JPY",
+      "name": "Japanese Yen",
+      "symbol": "¥",
+      "priority": 6,
+      "minor_unit": null,
+      "minor_unit_conversion": 1,
+      "smallest_denomination": 1,
+      "separator": ".",
+      "delimiter": ",",
+      "default_format": "%u%n",
+      "default_precision": 0
+    },
+    "CAD": {
+      "iso_code": "CAD",
+      "name": "Canadian Dollar",
+      "symbol": "$",
+      "priority": 5,
+      "minor_unit": "Cent",
+      "minor_unit_conversion": 100,
+      "smallest_denomination": 5,
+      "separator": ".",
+      "delimiter": ",",
+      "default_format": "%u%n",
+      "default_precision": 2
+    }
+  }
+}

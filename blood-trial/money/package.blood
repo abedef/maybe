@@ -1,0 +1,5 @@
+Package {
+    name: "money"
+    version: "0.1.0"
+    deps: [Dep { name: "decimal", source: .Blood }]
+}
