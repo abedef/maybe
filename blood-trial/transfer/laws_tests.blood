@@ -1,0 +1,214 @@
+namespace transfer
+
+// Laws of matching, checked with `verify.property`: it draws ledgers, shrinks one that breaks a
+// law and prints a replay token. It runs natively, so the rates come from the real
+// `ExchangeRates.Memory` (a `std.Tape` test runs on the VM, which refuses that layer).
+
+priv const TRIALS: u64 = 400
+
+/// Whether no transaction appears twice.
+priv fn uses_each_once(matches: [Match]) -> bool {
+    let seen: Set<str> = Set.new()
+    for m in matches {
+        if !seen.insert(m.pair.inflow.clone()) || !seen.insert(m.pair.outflow.clone()) { return false }
+    }
+    true
+}
+
+test "law: candidates and matches agree with the query written out as nested loops" {
+    verify.property(.{ name: "reference", seed: 1, trials: 1500 }) { mut t =>
+        let c = draw_case(mut t, 7)
+        let reference = ref_candidates(c) ?? []
+        let chosen = [m.pair.clone() for m in matches_in(c)]
+        candidates_in(c) == reference && chosen == ref_matches(reference)
+    }
+}
+
+test "the generated ledgers exercise the laws" {
+    // Counts over the ledgers of the law above, so that a generator that stopped producing
+    // candidates, ties, rejections or conversions would be noticed.
+    let matched: u64 = 0
+    let rejected: u64 = 0
+    let converted: u64 = 0
+    let left_over: u64 = 0
+    for seed in 0u64..400 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t, 7)
+        let candidates = candidates_in(c)
+        let matches = matches_in(c)
+        matched += matches.len()
+        left_over += candidates.len() - matches.len()
+        for k in candidates {
+            if k.rejected { rejected += 1 }
+            let (Some(i), Some(o)) = (c.ledger.side(k.pair.inflow), c.ledger.side(k.pair.outflow)) else { continue }
+            if i.currency != o.currency { converted += 1 }
+        }
+    }
+    assert matched > 400
+    assert left_over > 400
+    assert rejected > 50
+    assert converted > 400
+}
+
+test "law: no transaction is used twice, and no rejected pair is chosen" {
+    verify.property(.{ name: "once", seed: 2, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 4)
+        let matches = matches_in(c)
+        let allowed = candidates_in(c)
+        allowed.retain { k => !k.rejected }
+        uses_each_once(matches) && (matches.all { m => (allowed.any { k => k.pair == m.pair }) })
+    }
+}
+
+test "law: a candidate is passed over only for one at least as close" {
+    verify.property(.{ name: "greedy", seed: 3, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 9)
+        let candidates = candidates_in(c)
+        let matches = matches_in(c)
+        // Days apart of each chosen pair, by either of its transactions.
+        let taken: Map<str, u64> = Map.new()
+        for k in candidates {
+            if (matches.any { m => m.pair == k.pair }) {
+                let days: u64 = k.days_apart
+                taken.insert(k.pair.inflow.clone(), days)
+                taken.insert(k.pair.outflow.clone(), days)
+            }
+        }
+        candidates.all { k =>
+            let days: u64 = k.days_apart
+            k.rejected || (taken.lookup(k.pair.inflow) ?? 99) <= days || (taken.lookup(k.pair.outflow) ?? 99) <= days
+        }
+    }
+}
+
+test "law: every candidate is a valid transfer" {
+    verify.property(.{ name: "valid", seed: 4, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 7)
+        candidates_in(c).all { k =>
+            let inflow = c.ledger.side(k.pair.inflow)
+            let outflow = c.ledger.side(k.pair.outflow)
+            if inflow is .Some(i) && outflow is .Some(o) {
+                problems(
+                    .Posted { transaction: k.pair.inflow.clone(), side: i.clone() },
+                    .Posted { transaction: k.pair.outflow.clone(), side: o.clone() },
+                    c.ledger.links,
+                ).is_empty()
+            } else {
+                false
+            }
+        }
+    }
+}
+
+test "law: once the matches are recorded there is nothing left to match" {
+    verify.property(.{ name: "settled", seed: 5, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 7)
+        c.ledger.record(matches_in(c))
+        matches_in(c).is_empty()
+    }
+}
+
+test "law: a rejected match does not come back" {
+    verify.property(.{ name: "rejected", seed: 6, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 7)
+        let matches = matches_in(c)
+        if matches.is_empty() {
+            t.reject()
+            true
+        } else {
+            c.ledger.record(matches)
+            let refused = matches[t.pick(matches.len())].pair.clone()
+            let done = (try c.ledger.reject(refused)).is_ok()
+            done && !(matches_in(c).any { m => m.pair == refused }) && (candidates_in(c).any { k => k.pair == refused && k.rejected })
+        }
+    }
+}
+
+test "law: the order of the ledger changes no candidate, only the order of ties" {
+    verify.property(.{ name: "order", seed: 7, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 7)
+        let before = candidates_in(c)
+        let n = c.ledger.transactions.len()
+        for i in 1..std.num.max(n, 1) { c.ledger.transactions.swap(n - i, t.pick(n - i + 1)) }
+        let after = candidates_in(c)
+        let in_order = true
+        for i in 1..after.len() {
+            let earlier: u64 = after[i - 1].days_apart
+            let later: u64 = after[i].days_apart
+            in_order = in_order && earlier <= later
+        }
+        in_order && before.len() == after.len() && (before.all { k => after.contains(k) })
+    }
+}
+
+test "law: moving every date by the same number of days changes nothing" {
+    verify.property(.{ name: "shift", seed: 8, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t, 9)
+        let moved = c.clone()
+        let by = t.int_span(-5000, 5000)
+        for x in mut moved.ledger.transactions { x.date += by }
+        for q in mut moved.quotes { q.date += by }
+        candidates_in(moved) == candidates_in(c) && matches_in(moved) == matches_in(c)
+    }
+}
+
+test "law: the tolerance ignores signs and agrees with cross-multiplying on short numbers" {
+    verify.property(.{ name: "tolerance", seed: 9, trials: 4000 }) { mut t =>
+        let rate = decimal.Decimal.from_i64_scale(t.int_span(1, 30_000), 4) ?? decimal.Decimal.ONE
+        let outflow = decimal.Decimal.from_i64_scale(t.int_span(1, 2_000_000), 4) ?? decimal.Decimal.ONE
+        // Around 0.94 to 1.06 of the converted amount, to 4 places.
+        let share = decimal.Decimal.from_i64_scale(t.int_span(9_400, 10_600), 4) ?? decimal.Decimal.ONE
+        let inflow = (outflow.checked_mul(rate) ?? outflow).mul_rounded(share, 4, .HalfAwayFromZero) ?? outflow
+        let want = ref_close(inflow, outflow, rate) ?? false
+        is_within_tolerance(inflow, outflow, rate) == want
+            && is_within_tolerance(inflow.neg(), outflow, rate) == want
+            && is_within_tolerance(inflow, outflow.neg(), rate.neg()) == want
+    }
+}
+
+/// A transfer request between two of the accounts `a` (checking), `b` (credit card) and `c`
+/// (a loan in EUR).
+priv fn draw_request(mut t: std.Tape) -> Request {
+    Request {
+        source: ["a", "b", "c"][t.pick(3)].clone(),
+        destination: ["a", "b", "c"][t.pick(3)].clone(),
+        date: t.int_span(-20_000, 20_000),
+        amount: decimal.Decimal.from_i64_scale(t.int_span(-2_000_000, 2_000_000), t.pick(7).to_u8()) ?? decimal.Decimal.ONE,
+    }
+}
+
+priv fn three_accounts() -> Vec<Account> {
+    [account("a", .Depository), account("b", .CreditCard), Account { currency: "EUR", ..account("c", .Loan) }]
+}
+
+test "law: a drafted transfer is one that matching would find" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            verify.property(.{ name: "drafted", seed: 10, trials: TRIALS }) { mut t =>
+                let r = draw_request(mut t)
+                let rate = decimal.Decimal.from_i64_scale(t.int_span(50, 200), 2) ?? decimal.Decimal.ONE
+                // Rounding a tiny converted amount can move it by more than 5%.
+                t.assume(r.amount.abs() >= decimal.Decimal.ONE)
+                let quotes = [
+                    Quote { from: "USD", to: "EUR", date: r.date, rate },
+                    Quote { from: "EUR", to: "USD", date: r.date, rate },
+                ]
+                provide { ExchangeRates.Memory(quotes) } {
+                    let opposite = Request { amount: r.amount.neg(), ..r.clone() }
+                    match try_draft(three_accounts(), "home", r) {
+                        .Not(why) => r.source == r.destination && why.problems == [Problem.SameAccount],
+                        .Made(made) => {
+                            let ledger = Ledger { accounts: three_accounts() }
+                            for (id, new) in [("in", made.inflow.clone()), ("out", made.outflow.clone())] {
+                                ledger.transactions.push(Transaction { id: id.clone(), account: new.account.clone(), date: new.date, amount: new.amount, currency: new.currency.clone() })
+                            }
+                            let found = ledger.auto_match("home")
+                            found.len() == 1 && found[0].pair == pair("in", "out") && (try_draft(three_accounts(), "home", opposite) is .Made(other) && other == made)
+                        },
+                    }
+                }
+            }
+        }
+    }
+}

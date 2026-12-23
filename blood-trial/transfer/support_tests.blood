@@ -1,0 +1,89 @@
+namespace transfer
+
+// Builders and a ledger generator the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv fn account(id: str, kind: balance.AccountKind) -> Account {
+    Account { id: id.clone(), family: "home", name: "Account $id", kind, status: .Active, currency: "USD" }
+}
+
+priv fn usd(id: str, account: str, date: i64, amount: str) -> Transaction fails { Malformed, std.Overflow } {
+    Transaction { id: id.clone(), account: account.clone(), date, amount: dec(amount)?, currency: "USD" }
+}
+
+priv fn pair(inflow: str, outflow: str) -> Pair { Pair { inflow: inflow.clone(), outflow: outflow.clone() } }
+
+/// A checking account `a` and a credit card `b`.
+priv fn two_accounts() -> Vec<Account> { [account("a", .Depository), account("b", .CreditCard)] }
+
+/// A generated ledger and the rates that go with it.
+@derive(Show)
+priv struct Case { ledger: Ledger, quotes: Vec<Quote> }
+
+priv const CURRENCIES: [str; 4] = ["USD", "USD", "EUR", "usd"]
+
+/// Few sizes, so that opposites are common. 97.5 and 102.5 are within 5% of 100; 95 and 105
+/// are exactly 5% away.
+priv const TENTHS: [i64; 6] = [1000, 1000, 950, 1050, 975, 1025]
+
+priv const RATE_HUNDREDTHS: [i64; 6] = [100, 100, 95, 105, 0, -100]
+
+/// Up to 20 transactions in four accounts, crowded into `days` days so that candidates collide.
+/// Now and then an account is hidden or belongs to another family, a pair is already a
+/// transfer, or a pair was rejected.
+priv fn draw_case(mut t: std.Tape, days: i64) -> Case {
+    let ledger = Ledger {}
+    for id in ["a", "b", "c", "d"] {
+        ledger.accounts.push(Account {
+            id: id.clone(),
+            family: if t.pick(10) == 9 { "other" } else { "home" },
+            name: id.clone(),
+            kind: t.draw<balance.AccountKind>(),
+            status: if t.pick(6) == 5 { t.draw<AccountStatus>() } else { .Active },
+            currency: "USD",
+        })
+    }
+    let start = t.int_span(-20_000, 20_000)
+    let count = t.pick(21)
+    for i in 0..count {
+        let tenths = TENTHS[t.pick(6)]
+        let sign: i64 = if t.bool() { 1 } else { -1 }
+        ledger.transactions.push(Transaction {
+            id: "t$i",
+            account: ledger.accounts[t.pick(4)].id.clone(),
+            date: start + t.int_span(0, days - 1),
+            amount: decimal.Decimal.from_i64_scale(sign * tenths, 1) ?? decimal.Decimal.ZERO,
+            currency: CURRENCIES[t.pick(4)].clone(),
+        })
+    }
+    if count > 0 && t.pick(3) == 2 {
+        ledger.links.push(Link { pair: pair("t${t.pick(count)}", "t${t.pick(count)}"), status: t.draw<Status>() })
+    }
+    if count > 0 {
+        for _ in 0..t.pick(16) {
+            // The right way round when the two have different signs, so that many are candidates.
+            let first = t.pick(count)
+            let second = t.pick(count)
+            let (i, o) = if ledger.transactions[first].amount.is_negative() { (first, second) } else { (second, first) }
+            ledger.rejected.push(pair("t$i", "t$o"))
+        }
+    }
+    let quotes: Vec<Quote> = []
+    for day in 0..days {
+        if t.pick(5) == 4 { continue }
+        let there = decimal.Decimal.from_i64_scale(RATE_HUNDREDTHS[t.pick(6)], 2) ?? decimal.Decimal.ONE
+        let back = decimal.Decimal.from_i64_scale(RATE_HUNDREDTHS[t.pick(6)], 2) ?? decimal.Decimal.ONE
+        quotes.push(Quote { from: "USD", to: "EUR", date: start + day, rate: there })
+        quotes.push(Quote { from: "EUR", to: "USD", date: start + day, rate: back })
+    }
+    Case { ledger, quotes }
+}
+
+priv fn candidates_in(c: Case) -> Vec<Candidate> {
+    provide { ExchangeRates.Memory(c.quotes) } { c.ledger.candidates("home") }
+}
+
+priv fn matches_in(c: Case) -> Vec<Match> {
+    provide { ExchangeRates.Memory(c.quotes) } { c.ledger.auto_match("home") }
+}

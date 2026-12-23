@@ -1,0 +1,123 @@
+namespace transfer
+
+/// What the rules of a transfer read about one of its two transactions.
+@derive(Show)
+pub struct Side {
+    pub account: str,
+    pub family: str,
+    pub date: i64,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+}
+
+/// One end of a proposed transfer.
+@derive(Show)
+pub enum Party {
+    /// No such transaction.
+    Missing,
+    /// A transaction with no ledger entry. The rules about accounts, amounts and dates are then
+    /// not checked, as in the Ruby app.
+    Unposted { transaction: str },
+    Posted { transaction: str, side: Side },
+}
+
+priv fn Party.transaction(p: Party) -> Option<str> {
+    match p {
+        .Missing => .None,
+        .Unposted(transaction) => .Some(transaction.clone()),
+        .Posted { transaction, .. } => .Some(transaction.clone()),
+    }
+}
+
+/// A rule a proposed transfer breaks, in the order the Ruby app reports them.
+@derive(Copy, Eq, Ord, Show)
+pub enum Problem {
+    InflowMissing,
+    OutflowMissing,
+    InflowTaken,
+    OutflowTaken,
+    SameAccount,
+    AmountsNotOpposite,
+    TooFarApart,
+    DifferentFamilies,
+}
+
+/// The message the Ruby app shows.
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .InflowMissing => "Inflow transaction must exist",
+        .OutflowMissing => "Outflow transaction must exist",
+        .InflowTaken => "Inflow transaction has already been taken",
+        .OutflowTaken => "Outflow transaction has already been taken",
+        .SameAccount => "Must be from different accounts",
+        .AmountsNotOpposite => "Must have opposite amounts",
+        .TooFarApart => "Must be within 4 days",
+        .DifferentFamilies => "Must be from same family",
+    }
+}
+
+/// The transfer breaks these rules, so it was not made or not confirmed.
+@derive(Eq, Show)
+pub struct Refused { pub problems: Vec<Problem> }
+
+/// In one currency the amounts must add up to nothing, and which of them is negative is not
+/// checked. In two currencies only the signs are checked, never the size.
+priv fn are_opposite(inflow: Side, outflow: Side) -> bool {
+    if inflow.currency == outflow.currency {
+        inflow.amount == outflow.amount.neg()
+    } else {
+        inflow.amount.is_negative() && outflow.amount.is_positive()
+    }
+}
+
+priv fn side_problems(inflow: Side, outflow: Side) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    if inflow.account == outflow.account { found.push(.SameAccount) }
+    if !are_opposite(inflow, outflow) { found.push(.AmountsNotOpposite) }
+    if days_between(inflow.date, outflow.date) > WINDOW_DAYS { found.push(.TooFarApart) }
+    if inflow.family != outflow.family { found.push(.DifferentFamilies) }
+    found
+}
+
+/// Every rule a new transfer between the two would break (`Transfer#valid?`); empty when it is
+/// valid. `links` are the transfers that exist: a transaction may be the inflow of one transfer
+/// and the outflow of one other, as in the Ruby app.
+pub fn problems(inflow: Party, outflow: Party, links: [Link]) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    if inflow is .Missing { found.push(.InflowMissing) }
+    if outflow is .Missing { found.push(.OutflowMissing) }
+    if inflow.transaction() is .Some(id) {
+        if (links.any { k => k.pair.inflow == id }) { found.push(.InflowTaken) }
+    }
+    if outflow.transaction() is .Some(id) {
+        if (links.any { k => k.pair.outflow == id }) { found.push(.OutflowTaken) }
+    }
+    match (inflow, outflow) {
+        (.Posted { side: i, .. }, .Posted { side: o, .. }) => found.append_move(side_problems(i, o)),
+        _ => (),
+    }
+    found
+}
+
+/// One end of a recorded transfer. A transaction the ledger does not hold counts as one with no
+/// entry.
+priv fn party(l: Ledger, transaction: str) -> Party {
+    match l.side(transaction) {
+        .Some(side) => .Posted { transaction: transaction.clone(), side: side.clone() },
+        .None => .Unposted(transaction.clone()),
+    }
+}
+
+/// What the rules read about a transaction, or `.None` when it or its account is not in the
+/// ledger.
+pub fn Ledger.side(l: Ledger, transaction: str) -> Option<Side> {
+    for t in l.transactions {
+        if t.id != transaction { continue }
+        for a in l.accounts {
+            if a.id == t.account {
+                return .Some(Side { account: a.id.clone(), family: a.family.clone(), date: t.date, amount: t.amount, currency: t.currency.clone() })
+            }
+        }
+    }
+    .None
+}

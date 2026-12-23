@@ -1,0 +1,77 @@
+namespace transfer
+
+/// How a transaction counts in budgets (`transactions.kind` in the Ruby app).
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Kind {
+    /// Counts as income or spending.
+    Standard,
+    /// Money moved between accounts; left out of budgets.
+    FundsMovement,
+    /// Payment of a credit card or other liability; left out of budgets.
+    CcPayment,
+    /// Payment of a loan; counts as spending.
+    LoanPayment,
+    /// One-off income or spending; left out of budgets.
+    OneTime,
+}
+
+/// A transaction kind name the Ruby app doesn't have.
+@derive(Eq, Show)
+pub struct UnknownKind { pub name: str }
+
+/// Reads a kind from the name the Ruby app stores (`"funds_movement"`, `"cc_payment"`, ...).
+pub fn Kind.from_name(name: str) -> Kind fails { UnknownKind } {
+    match name {
+        "standard" => .Standard,
+        "funds_movement" => .FundsMovement,
+        "cc_payment" => .CcPayment,
+        "loan_payment" => .LoanPayment,
+        "one_time" => .OneTime,
+        _ => fail UnknownKind { name: name.clone() },
+    }
+}
+
+/// The kind an account of this type gives the outflow of a transfer
+/// (`Transfer.kind_for_account`). Which account to ask about is the caller's choice, and the
+/// Ruby app is not consistent: see `auto_match` and `draft`.
+pub fn Kind.for_account(account: balance.AccountKind) -> Kind {
+    if account is .Loan { return .LoanPayment }
+    match account.classification() {
+        .Liability => .CcPayment,
+        .Asset => .FundsMovement,
+    }
+}
+
+/// What a transfer is for, judged by the kind of its outflow (`Transfer#transfer_type`).
+@derive(Copy, Eq, Show)
+pub enum Purpose { Movement, LiabilityPayment, LoanPayment }
+
+/// The purpose of a transfer whose outflow has this kind.
+pub fn Kind.purpose(outflow: Kind) -> Purpose {
+    match outflow {
+        .LoanPayment => .LoanPayment,
+        .CcPayment => .LiabilityPayment,
+        .Standard | .FundsMovement | .OneTime => .Movement,
+    }
+}
+
+/// A transaction with its ledger entry.
+@derive(Show)
+pub struct Transaction {
+    pub id: str,
+    /// The id of the account it is in.
+    pub account: str,
+    /// A day number; days since 1970-01-01 unless every date in sight uses another start.
+    pub date: i64,
+    /// More than zero for money leaving the account (an outflow), less than zero for money
+    /// arriving (an inflow).
+    pub amount: decimal.Decimal,
+    /// Compared exactly, letter case included, as the database does.
+    pub currency: str,
+    pub kind: Kind = .Standard,
+}
+
+/// How many days lie between two dates.
+priv fn days_between(a: i64, b: i64) -> u64 {
+    if a > b { (a - b).to_u64() } else { (b - a).to_u64() }
+}

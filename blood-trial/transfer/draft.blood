@@ -1,0 +1,107 @@
+namespace transfer
+
+/// A transfer someone asks for: move `amount` between two accounts on `date`.
+@derive(Show)
+pub struct Request {
+    /// The id of the account the money leaves.
+    pub source: str,
+    /// The id of the account it goes to.
+    pub destination: str,
+    pub date: i64,
+    /// In the source account's currency. The sign is ignored.
+    pub amount: decimal.Decimal,
+}
+
+/// A transaction to be created.
+@derive(Eq, Show)
+pub struct NewTransaction {
+    pub account: str,
+    pub date: i64,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+    pub name: str,
+    pub kind: Kind,
+}
+
+/// The two transactions of a requested transfer. The transfer itself is `.Confirmed`.
+@derive(Eq, Show)
+pub struct Draft { pub outflow: NewTransaction, pub inflow: NewTransaction }
+
+/// The family has no account with this id.
+@derive(Eq, Show)
+pub struct AccountNotFound { pub id: str }
+
+/// The first amount too large for the `decimal(19,4)` column amounts are stored in.
+priv const AMOUNT_LIMIT: i64 = 1_000_000_000_000_000
+
+priv fn find_account(accounts: [Account], family: str, id: str) -> Account fails { AccountNotFound } {
+    for a in accounts {
+        if a.id == id && a.family == family { return a.clone() }
+    }
+    fail AccountNotFound { id: id.clone() }
+}
+
+/// `amount * rate` without its sign, rounded once to the places the ledger keeps.
+priv fn stored_product(amount: decimal.Decimal, rate: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    try { amount.mul_rounded(rate, balance.SCALE, .HalfAwayFromZero)?.abs() } catch {
+        // `balance.Scale` admits only scales `Decimal` accepts, so this arm never runs.
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// What arrives in the destination's currency. A missing rate counts as 1. Codes are looked up
+/// in the currency table, which ignores letter case, and rates are asked for in upper case.
+priv fn received(source: Account, destination: Account, r: Request) -> decimal.Decimal
+    needs { money.Currencies, ExchangeRates }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let from = money.Code.of(source.currency)?
+    let to = money.Code.of(destination.currency)?
+    let rate = if from == to { decimal.Decimal.ONE } else { ExchangeRates.find(from.to_str(), to.to_str(), r.date) ?? decimal.Decimal.ONE }
+    stored_product(r.amount, rate)?
+}
+
+/// Works out the two transactions of a requested transfer (`Transfer::Creator#create`). Both
+/// accounts must belong to `family`; their status does not matter. The outflow's kind comes
+/// from the account the money goes TO, unlike in `auto_match`.
+///
+/// Fails `Refused` when the transfer would be invalid, and `std.Overflow` when an amount does
+/// not fit a `decimal(19,4)` column.
+pub fn draft(accounts: [Account], family: str, r: Request) -> Draft
+    needs { money.Currencies, ExchangeRates }
+    fails { AccountNotFound, money.UnknownCurrency, Refused, std.Overflow }
+    ensures { d => !d.outflow.amount.is_negative() && !d.inflow.amount.is_positive() }
+{
+    let source = find_account(accounts, family, r.source)?
+    let destination = find_account(accounts, family, r.destination)?
+    let arriving = received(source, destination, r)?
+    let leaving = stored_product(r.amount, decimal.Decimal.ONE)?
+
+    let outflow = NewTransaction {
+        account: source.id.clone(),
+        date: r.date,
+        amount: leaving,
+        currency: source.currency.clone(),
+        name: destination.transfer_title(),
+        kind: Kind.for_account(destination.kind),
+    }
+    let inflow = NewTransaction {
+        account: destination.id.clone(),
+        date: r.date,
+        amount: arriving.neg(),
+        currency: destination.currency.clone(),
+        name: "${noun(destination)} from ${source.name}",
+        kind: .FundsMovement,
+    }
+
+    let broken = side_problems(inflow.side(family), outflow.side(family))
+    if !broken.is_empty() { fail Refused { problems: broken } }
+    let limit = decimal.Decimal.from_i64(AMOUNT_LIMIT)
+    if leaving >= limit || arriving >= limit { fail std.Overflow {} }
+    Draft { outflow, inflow }
+}
+
+priv fn NewTransaction.side(t: NewTransaction, family: str) -> Side {
+    Side { account: t.account.clone(), family: family.clone(), date: t.date, amount: t.amount, currency: t.currency.clone() }
+}

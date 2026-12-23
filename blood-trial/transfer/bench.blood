@@ -1,0 +1,54 @@
+namespace transfer
+
+/// `days` days of two accounts: each day three purchases, one transfer in USD and one from USD
+/// to EUR, so a day has four outflows and two inflows.
+priv fn bench_ledger(days: i64) -> Ledger {
+    let l = Ledger {
+        accounts: [
+            Account { id: "checking", family: "home", name: "Checking", kind: .Depository, status: .Active, currency: "USD" },
+            Account { id: "card", family: "home", name: "Card", kind: .CreditCard, status: .Active, currency: "USD" },
+        ],
+    }
+    for date in 1..=days {
+        let amount = decimal.Decimal.from_i64(1000 + date)
+        for n in 0u64..3 {
+            l.transactions.push(Transaction { id: "buy-$date-$n", account: "card", date, amount: decimal.Decimal.from_i64(3 + n.to_i64()), currency: "USD" })
+        }
+        l.transactions.push(Transaction { id: "out-$date", account: "checking", date, amount, currency: "USD" })
+        l.transactions.push(Transaction { id: "in-$date", account: "card", date: date + 1, amount: amount.neg(), currency: "USD" })
+        l.transactions.push(Transaction { id: "euro-$date", account: "card", date: date + 1, amount: amount.neg(), currency: "EUR" })
+    }
+    l
+}
+
+priv fn bench_quotes(days: i64) -> Vec<Quote> {
+    [Quote { from: "USD", to: "EUR", date, rate: decimal.Decimal.from_i64_scale(9, 1) ?? decimal.Decimal.ONE } for date in 1..=days]
+}
+
+priv fn bench_auto_match(mut b: std.perf.Bencher, days: i64) -> u64 {
+    let ledger = bench_ledger(days)
+    let quotes = bench_quotes(days)
+    let matched: u64 = 0
+    provide { ExchangeRates.Memory(quotes) } {
+        while b.step() { matched += ledger.auto_match("home").len() }
+    }
+    matched
+}
+
+/// One year: 2,190 transactions.
+pub fn bench_auto_match_year(mut b: std.perf.Bencher) -> u64 { bench_auto_match(mut b, 365) }
+
+/// Ten years. The work should grow with the ledger, not with its square.
+pub fn bench_auto_match_decade(mut b: std.perf.Bencher) -> u64 { bench_auto_match(mut b, 3650) }
+
+/// One converted pair close enough to need the exact comparison.
+pub fn bench_tolerance(mut b: std.perf.Bencher) -> u64 {
+    let outflow = decimal.Decimal.from_i64_scale(19_990_000, 4) ?? decimal.Decimal.ONE
+    let rate = decimal.Decimal.from_i64_scale(15_070, 4) ?? decimal.Decimal.ONE
+    let inflow = decimal.Decimal.from_i64_scale(-30_124_931, 4) ?? decimal.Decimal.ONE
+    let close: u64 = 0
+    while b.step() {
+        if is_within_tolerance(inflow, outflow, rate) { close += 1 }
+    }
+    close
+}
