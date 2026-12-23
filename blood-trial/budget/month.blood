@@ -1,0 +1,88 @@
+namespace budget
+
+/// A calendar month: what a budget covers, from its first day to its last.
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Month { priv first: series.Day }
+
+/// Text that names no month.
+@derive(std.Eq, std.Show)
+pub struct InvalidMonth { pub text: str }
+
+pub fn InvalidMonth.message(_e: InvalidMonth) -> str { "invalid date" }
+
+/// The largest year, before or after year 0, that `Month.parse` reads.
+pub const Month.MAX_YEAR: i64 = 999_999
+
+/// The month `day` is in.
+pub fn Month.of(day: series.Day) -> Month { Month { first: day.month_start() } }
+
+/// Reads the form budget addresses use, such as `dec-2026`: an English month name, short or
+/// full, in any letter case; a hyphen; a year, which may have a sign. As in Ruby whatever
+/// follows the year is ignored, and `dec-26` is December of the year 26.
+pub fn Month.parse(text: str) -> Month fails { InvalidMonth } {
+    let bytes: [u8] = text
+    for m in std.time.Month(1)..=12 {
+        let month = std.time.Month(m)
+        // The full name first: `may` is both.
+        for name in [std.time.month_long(month), std.time.month_short(month)] {
+            let end = name.len()
+            if !starts_with_name(bytes, name) || end >= bytes.len() || bytes[end] != '-' { continue }
+            let .Some(year) = year_at(bytes, end + 1) else { break }
+            return Month { first: series.Day.from_date(std.time.Date { year, month, day: 1 }) }
+        }
+    }
+    fail InvalidMonth { text: text.clone() }
+}
+
+priv fn starts_with_name(bytes: [u8], name: str) -> bool {
+    let wanted: [u8] = name
+    if bytes.len() < wanted.len() { return false }
+    for i in 0..wanted.len() {
+        if std.text.ascii_lower(bytes[i]) != std.text.ascii_lower(wanted[i]) { return false }
+    }
+    true
+}
+
+/// The number that starts at `from`; `.None` without a digit or beyond `Month.MAX_YEAR`.
+priv fn year_at(bytes: [u8], from: u64) -> Option<i32> {
+    let i = from
+    let negative = i < bytes.len() && bytes[i] == '-'
+    if i < bytes.len() && (bytes[i] == '-' || bytes[i] == '+') { i += 1 }
+    let first_digit = i
+    let year: i64 = 0
+    while i < bytes.len() && bytes[i] >= '0' && bytes[i] <= '9' {
+        year = year * 10 + (bytes[i] - '0').to_i64()
+        if year > Month.MAX_YEAR { return .None }
+        i += 1
+    }
+    if i == first_digit { return .None }
+    .Some((if negative { -year } else { year }).to_i32())
+}
+
+pub fn Month.start(m: Month) -> series.Day { m.first }
+
+/// The last day of the month.
+pub fn Month.end(m: Month) -> series.Day
+    ensures { r => r > m.first }
+{
+    m.plus(1).first.plus(-1)
+}
+
+/// The month `n` months later, or earlier when `n` is negative.
+pub fn Month.plus(m: Month, n: i64) -> Month { Month { first: series.Day.from_date(std.time.add_months(m.first.date(), n)) } }
+
+/// The month's days as a period, for asking what was earned and spent in it.
+pub fn Month.period(m: Month) -> series.Period {
+    // A month ends after it starts, so `custom` cannot fail and the fallback is never taken.
+    series.Period.custom(m.start(), m.end()) ?? series.Period.ending(.CurrentMonth, m.end())
+}
+
+/// How the month is written in a budget's address: `dec-2026`.
+pub fn Month.param(m: Month) -> str { std.text.ascii_lower_str(m.first.format("%b-%Y")) }
+
+/// How the month is shown: `December 2026`.
+pub fn Month.name(m: Month) -> str { m.first.format("%B %Y") }
+
+impl std.Show for Month {
+    fn show(x: Self, mut s: str) { s.push(x.param()) }
+}

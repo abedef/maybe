@@ -12,7 +12,7 @@ blood check
 # Lint only our own packages: a bare `blood lint` also lints fetched dependencies, and some of
 # Blood's own packages (verify, tls) do not pass it. Add new workspace members here.
 # `blood lint` exits 0 even when it reports findings, so read its verdict line.
-lint_out=$(blood lint money money.laws balance store holding transfer series csvimport 2>&1) || { printf '%s\n' "$lint_out"; exit 1; }
+lint_out=$(blood lint money money.laws balance store holding transfer series csvimport budget 2>&1) || { printf '%s\n' "$lint_out"; exit 1; }
 printf '%s\n' "$lint_out"
 printf '%s\n' "$lint_out" | grep -q '^ok: 0 lint findings' || { echo "ci: lint findings must be fixed" >&2; exit 1; }
 

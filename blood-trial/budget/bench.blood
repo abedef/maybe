@@ -1,0 +1,39 @@
+namespace budget
+
+// A family with twelve top-level categories of four subcategories each, all budgeted.
+priv fn large_budget() -> (Budget, Actuals) {
+    let hundred = decimal.Decimal.ONE_HUNDRED
+    let categories: Vec<Category> = []
+    for r in 0u64..12 {
+        categories.push(Category { id: .Some("r$r"), name: "Root $r", color: "#111111" })
+        for s in 0u64..4 { categories.push(Category { id: .Some("s$r-$s"), name: "Sub $r $s", color: "#111111", parent: .Some("r$r") }) }
+    }
+    let rows = [BudgetCategory { id: "row of ${c.name}", category: c.clone(), budgeted: money.Money.new(hundred, money.DEFAULT_CURRENCY) } for c in categories]
+    let totals = [CategoryTotal { category: c.clone(), total: decimal.Decimal.TEN, weight: decimal.Decimal.ONE } for c in categories]
+    let budget = Budget {
+        month: Month.of(series.Day.from_days(20_000)),
+        currency: money.DEFAULT_CURRENCY,
+        budgeted_spending: .Some(decimal.Decimal.from_i64(2_000)),
+        categories: rows,
+    }
+    (budget, Actuals { expense: PeriodTotal { total: hundred, categories: totals } })
+}
+
+/// The donut of a large budget: one lookup among the totals for every category.
+pub fn bench_donut(mut b: std.perf.Bencher) -> u64 {
+    let (budget, actuals) = large_budget()
+    let arcs: u64 = 0
+    while b.step() {
+        let made = budget.donut(actuals) catch { std.Overflow { .. } => return 0 }
+        arcs = arcs.wrapping_add(made.len())
+    }
+    arcs
+}
+
+/// The groups of a large budget.
+pub fn bench_groups(mut b: std.perf.Bencher) -> u64 {
+    let (budget, _) = large_budget()
+    let groups: u64 = 0
+    while b.step() { groups = groups.wrapping_add(budget.groups().len()) }
+    groups
+}

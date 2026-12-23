@@ -1,0 +1,592 @@
+namespace budget
+
+// Runs every case of ../fixtures/budget.json. `answer` performs one case and writes what the
+// library said as a JSON object with the fixture's member names; `check_member` compares that
+// with the expectation, member by member and to any depth. Nothing outside this file knows about
+// fixtures.
+
+priv const FIXTURE_NAME: str = "budget.json"
+
+priv const CURRENCY_TABLE: str = "currencies_full.json"
+
+priv struct Skip { id: str, reason: str }
+
+// Inputs Ruby accepts and this package refuses. `answer` still runs for each, and must fail.
+priv fn skip_list() -> Vec<Skip> {
+    let reason = "a year beyond Month.MAX_YEAR: Ruby's years have no limit"
+    [
+        Skip { id: "budget-param-072", reason: reason.clone() },
+        Skip { id: "budget-param-073", reason: reason.clone() },
+        Skip { id: "budget-param-074", reason: reason.clone() },
+        Skip { id: "budget-param-075", reason },
+    ]
+}
+
+@derive(std.Eq, std.Show)
+priv struct BadFixture { why: str }
+
+// `values` counts the single values compared, `reordered` the categories of equal weight listed
+// in another order than Ruby's unstable sort gave, `inexact` the percentages where Ruby lost
+// digits by dividing by a double.
+@derive(Copy, std.Eq, std.Show)
+priv struct Tally {
+    tests: u64 = 0,
+    oracles: u64 = 0,
+    skipped: u64 = 0,
+    values: u64 = 0,
+    reordered: u64 = 0,
+    inexact: u64 = 0,
+}
+
+// --- reading the fixture -----------------------------------------------------------------
+
+priv fn member(v: std.json.Value, key: str) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.get_view(key) else { fail BadFixture { why: "no member `$key`" } }
+    found.to_owned()
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { BadFixture } {
+    let .Some(found) = member(v, key)?.as_str() else { fail BadFixture { why: "`$key` is not a string" } }
+    found
+}
+
+priv fn flag(v: std.json.Value, key: str) -> bool fails { BadFixture } {
+    let .Some(found) = member(v, key)?.as_bool() else { fail BadFixture { why: "`$key` is not a boolean" } }
+    found
+}
+
+priv fn count(v: std.json.Value, key: str) -> u64 fails { BadFixture } {
+    let .Some(found) = member(v, key)?.as_u64() else { fail BadFixture { why: "`$key` is not a count" } }
+    found
+}
+
+priv fn optional_text(v: std.json.Value, key: str) -> Option<str> fails { BadFixture } { member(v, key)?.as_str() }
+
+priv fn element(v: std.json.Value, i: u64) -> std.json.Value fails { BadFixture } {
+    let .Some(found) = v.at_view(i) else { fail BadFixture { why: "no element $i" } }
+    found.to_owned()
+}
+
+priv fn string_at(v: std.json.Value, i: u64) -> str fails { BadFixture } {
+    let .Some(found) = element(v, i)?.as_str() else { fail BadFixture { why: "element $i is not a string" } }
+    found
+}
+
+// Rounds to what a Decimal holds: Ruby's weights and percentages have up to 32 digits.
+priv fn number(s: str) -> decimal.Decimal fails { BadFixture } {
+    decimal.Decimal.parse(s) catch { _ => fail BadFixture { why: "`$s` is not a decimal" } }
+}
+
+priv fn optional_number(v: std.json.Value, key: str) -> Option<decimal.Decimal> fails { BadFixture } {
+    if optional_text(v, key)? is .Some(s) { .Some(number(s)?) } else { .None }
+}
+
+priv fn day_of(s: str) -> series.Day fails { BadFixture } {
+    series.Day.parse(s) catch { std.Malformed { .. } => fail BadFixture { why: "`$s` is not a date" } }
+}
+
+priv fn read_categories(list: std.json.Value) -> Vec<Category> fails { BadFixture } {
+    let categories: Vec<Category> = []
+    for i in 0..list.len() {
+        let c = element(list, i)?
+        categories.push(Category {
+            id: .Some(text(c, "id")?),
+            name: text(c, "name")?,
+            color: text(c, "color")?,
+            parent: optional_text(c, "parent")?,
+            classification: if text(c, "classification")? == "income" { .Income } else { .Expense },
+        })
+    }
+    categories
+}
+
+priv fn category_named(categories: Vec<Category>, id: str) -> Category fails { BadFixture } {
+    for c in categories {
+        if c.id == Option.Some(id.clone()) { return c.clone() }
+    }
+    fail BadFixture { why: "no category `$id`" }
+}
+
+priv fn read_total(v: std.json.Value, categories: Vec<Category>) -> PeriodTotal fails { BadFixture } {
+    let list = member(v, "categories")?
+    let totals: Vec<CategoryTotal> = []
+    for i in 0..list.len() {
+        let row = element(list, i)?
+        let category = if element(row, 0)?.as_str() is .Some(id) { category_named(categories, id)? } else { Category.uncategorized() }
+        totals.push(CategoryTotal { category, total: number(string_at(row, 1)?)?, weight: number(string_at(row, 2)?)? })
+    }
+    PeriodTotal { total: number(text(v, "total")?)?, categories: totals }
+}
+
+priv fn read_history(v: std.json.Value) -> History fails { BadFixture } {
+    let list = member(v, "categories")?
+    let rows: Vec<CategoryHistory> = []
+    for i in 0..list.len() {
+        let row = element(list, i)?
+        rows.push(CategoryHistory { category: element(row, 0)?.as_str(), median: number(string_at(row, 1)?)?, average: number(string_at(row, 2)?)? })
+    }
+    History { median_expense: optional_number(v, "median_expense")?, median_income: optional_number(v, "median_income")?, categories: rows }
+}
+
+// --- performing a case --------------------------------------------------------------------
+
+// `d` as BigDecimal#to_s("F") writes it: no trailing zeros, always a decimal point.
+priv fn point_text(d: decimal.Decimal) -> str {
+    let plain = d.normalize().to_str()
+    if plain.contains(".") { plain } else { "$plain.0" }
+}
+
+priv fn write_error(mut w: std.json.Writer, class: str) {
+    w.begin_object()
+    w.field_str("error", class)
+    w.end_object()
+}
+
+priv fn write_money(mut w: std.json.Writer, m: money.Money) {
+    w.begin_array()
+    w.str(point_text(m.amount))
+    w.str(m.currency.to_str())
+    w.end_array()
+}
+
+priv fn field_money(mut w: std.json.Writer, key: str, m: money.Money) {
+    w.key(key)
+    write_money(mut w, m)
+}
+
+priv fn field_optional(mut w: std.json.Writer, key: str, s: Option<str>) {
+    if s is .Some(t) { w.field_str(key, t) } else { w.field_null(key) }
+}
+
+priv fn field_percent(mut w: std.json.Writer, key: str, p: Percent) {
+    w.field_str(key, if p.value() is .Some(n) { point_text(n) } else { "Infinity" })
+}
+
+priv fn field_segments(mut w: std.json.Writer, key: str, list: Vec<Segment>) {
+    w.key(key)
+    w.begin_array()
+    for s in list {
+        w.begin_array()
+        w.str(s.id)
+        w.str(s.color)
+        w.str(point_text(s.amount))
+        w.end_array()
+    }
+    w.end_array()
+}
+
+priv fn field_ids(mut w: std.json.Writer, key: str, list: Vec<BudgetCategory>) {
+    w.key(key)
+    write_ids(mut w, list)
+}
+
+priv fn write_ids(mut w: std.json.Writer, list: Vec<BudgetCategory>) {
+    w.begin_array()
+    for bc in list { w.str(bc.id) }
+    w.end_array()
+}
+
+priv fn field_breakdown(mut w: std.json.Writer, key: str, list: Vec<CategoryTotal>) {
+    w.key(key)
+    w.begin_array()
+    for ct in list {
+        w.begin_array()
+        if ct.category.id is .Some(id) { w.str(id) } else { w.null() }
+        w.str(point_text(ct.total))
+        w.str(point_text(ct.weight))
+        w.end_array()
+    }
+    w.end_array()
+}
+
+priv fn answer_param(mut w: std.json.Writer, input: std.json.Value) fails { BadFixture } {
+    let month = Month.parse(text(input, "text")?) catch {
+        InvalidMonth { text } => {
+            w.begin_object()
+            w.field_str("error", "Date::Error")
+            w.field_str("message", InvalidMonth { text: text.clone() }.message())
+            w.end_object()
+            return
+        },
+        _ => ?,
+    }
+    w.begin_object()
+    w.field_str("start", month.start().to_str())
+    w.field_str("param", month.param())
+    w.end_object()
+}
+
+priv fn answer_month(mut w: std.json.Writer, input: std.json.Value) fails { BadFixture } {
+    let month = Month.of(day_of(text(input, "day")?)?)
+    w.begin_object()
+    w.field_str("start", month.period().start().to_str())
+    w.field_str("end", month.period().end().to_str())
+    w.field_i64("days", month.period().days())
+    w.field_str("param", "$month")
+    w.field_str("name", month.name())
+    w.end_object()
+}
+
+priv fn param_of(m: Option<Month>) -> Option<str> { if m is .Some(month) { .Some(month.param()) } else { .None } }
+
+priv fn answer_window(mut w: std.json.Writer, input: std.json.Value) fails { BadFixture } {
+    let now = Now {
+        today: day_of(text(input, "today")?)?,
+        host_today: day_of(text(input, "host_today")?)?,
+        west_of_utc: flag(input, "west_of_utc")?,
+    }
+    let oldest_entry: Option<series.Day> = if optional_text(input, "oldest_entry")? is .Some(s) { .Some(day_of(s)?) } else { .None }
+    let window = Window.of(now, oldest_entry)
+    let month = Month.of(day_of(text(input, "month")?)?)
+    w.begin_object()
+    w.field_bool("valid", window.contains(month))
+    field_optional(mut w, "previous", param_of(month.previous(window)))
+    field_optional(mut w, "next", param_of(month.next(now, window)))
+    w.field_bool("current", month.is_current(now))
+    w.end_object()
+}
+
+priv fn answer_sync(mut w: std.json.Writer, input: std.json.Value)
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency }
+{
+    let categories = read_categories(member(input, "categories")?)?
+    let month = Month.of(day_of(text(input, "month")?)?)
+    let window = Window.of(Now.utc(day_of(text(input, "today")?)?), .None)
+    let record = member(input, "existing")?
+    let existing: Option<Budget> = .None
+    if !record.is_null() {
+        let list = member(record, "budget_categories")?
+        let rows: Vec<BudgetCategory> = []
+        for i in 0..list.len() {
+            let row = element(list, i)?
+            let id = string_at(row, 0)?
+            rows.push(BudgetCategory {
+                id: "row of $id",
+                category: category_named(categories, id)?,
+                budgeted: money.Money.new(number(string_at(row, 1)?)?, money.Code.of(string_at(row, 2)?)?),
+            })
+        }
+        existing = .Some(Budget {
+            month,
+            currency: money.Code.of(text(record, "currency")?)?,
+            budgeted_spending: optional_number(record, "budgeted_spending")?,
+            categories: rows,
+        })
+    }
+    w.begin_object()
+    if Budget.open(move existing, month, window, categories, money.Code.of(text(input, "family_currency")?)?) is .Some(opening) {
+        let b = opening.budget
+        w.key("budget")
+        w.begin_object()
+        w.field_str("start", b.month.start().to_str())
+        w.field_str("end", b.month.end().to_str())
+        w.field_str("currency", b.currency.to_str())
+        field_optional(mut w, "budgeted_spending", if b.budgeted_spending is .Some(n) { .Some(point_text(n)) } else { .None })
+        field_optional(mut w, "expected_income", if b.expected_income is .Some(n) { .Some(point_text(n)) } else { .None })
+        w.end_object()
+        w.key("added")
+        w.begin_array()
+        for a in opening.changes.add {
+            w.begin_array()
+            w.str(a.category)
+            w.str(point_text(a.budgeted.amount))
+            w.str(a.budgeted.currency.to_str())
+            w.end_array()
+        }
+        w.end_array()
+        w.key("removed")
+        w.begin_array()
+        for id in opening.changes.remove { w.str(id.replace("row of ", "")) }
+        w.end_array()
+    } else {
+        w.field_null("budget")
+    }
+    w.end_object()
+}
+
+priv fn write_budget_category(mut w: std.json.Writer, b: Budget, bc: BudgetCategory, actuals: Actuals, history: History) fails { std.Overflow } {
+    w.begin_object()
+    w.field_str("id", bc.id)
+    w.field_str("name", bc.category.name)
+    w.field_str("color", bc.category.color)
+    w.field_bool("initialized", b.is_initialized())
+    w.field_bool("subcategory", bc.is_subcategory())
+    field_money(mut w, "budgeted_spending", bc.budgeted)
+    field_money(mut w, "actual_spending", bc.actual_spending(actuals))
+    field_money(mut w, "available_to_spend", bc.available_to_spend(actuals)?)
+    field_percent(mut w, "percent_of_budget_spent", bc.percent_spent(actuals)?)
+    field_money(mut w, "avg_monthly_expense", bc.avg_monthly_expense(history))
+    field_money(mut w, "median_monthly_expense", bc.median_monthly_expense(history))
+    field_ids(mut w, "siblings", b.siblings(bc))
+    field_ids(mut w, "subcategories", b.subcategories(bc))
+    w.key("max_allocation")
+    let limit = try { b.max_allocation(bc)? } catch {
+        ParentNotBudgeted { .. } => {
+            write_error(mut w, "NoMethodError")
+            Option<money.Money>.None
+        },
+        _ => ?,
+    }
+    if limit is .Some(m) { w.str(point_text(m.amount)) } else if !bc.is_subcategory() { w.null() }
+    field_segments(mut w, "donut", bc.donut(actuals)?)
+    w.end_object()
+}
+
+// A percentage that has no answer before the budget is filled in.
+priv fn field_planned(mut w: std.json.Writer, key: str, asked: Option<Percent>) {
+    if asked is .Some(p) { return field_percent(mut w, key, p) }
+    w.key(key)
+    write_error(mut w, "NoMethodError")
+}
+
+priv fn answer_budget(mut w: std.json.Writer, input: std.json.Value)
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow }
+{
+    let categories = read_categories(member(input, "categories")?)?
+    let list = member(input, "budget_categories")?
+    let rows: Vec<BudgetCategory> = []
+    for i in 0..list.len() {
+        let row = element(list, i)?
+        rows.push(BudgetCategory {
+            id: text(row, "id")?,
+            category: category_named(categories, text(row, "category")?)?,
+            budgeted: money.Money.new(number(text(row, "budgeted_spending")?)?, money.Code.of(text(row, "currency")?)?),
+        })
+    }
+    let b = Budget {
+        month: Month.of(day_of(text(input, "month")?)?),
+        currency: money.Code.of(text(input, "currency")?)?,
+        budgeted_spending: optional_number(input, "budgeted_spending")?,
+        expected_income: optional_number(input, "expected_income")?,
+        categories: rows,
+    }
+    let actuals = Actuals {
+        expense: read_total(member(input, "expense")?, categories)?,
+        income: read_total(member(input, "income")?, categories)?,
+    }
+    let history = read_history(member(input, "history")?)?
+
+    w.begin_object()
+    w.field_bool("initialized", b.is_initialized())
+    w.field_bool("allocations_valid", b.allocations_valid()?)
+    w.key("budgeted_spending")
+    if b.budgeted_spending is .Some(n) { write_money(mut w, money.Money.new(n, b.currency)) } else { w.null() }
+    w.key("expected_income")
+    if b.expected_income is .Some(n) { write_money(mut w, money.Money.new(n, b.currency)) } else { w.null() }
+    field_money(mut w, "allocated_spending", b.allocated_spending()?)
+    field_money(mut w, "available_to_allocate", b.available_to_allocate()?)
+    field_percent(mut w, "allocated_percent", b.allocated_percent()?)
+    field_money(mut w, "actual_spending", b.actual_spending(actuals))
+    field_money(mut w, "available_to_spend", b.available_to_spend(actuals)?)
+    field_planned(mut w, "percent_of_budget_spent", try { Option.Some(b.percent_spent(actuals)?) } catch { NotPlanned { .. } => .None, _ => ? })
+    field_percent(mut w, "overage_percent", b.overage_percent(actuals)?)
+    field_money(mut w, "actual_income", b.actual_income(actuals))
+    field_planned(mut w, "actual_income_percent", try { Option.Some(b.actual_income_percent(actuals)?) } catch { NotPlanned { .. } => .None, _ => ? })
+    w.key("remaining_expected_income")
+    let remaining = try { Option.Some(b.remaining_expected_income(actuals)?) } catch { NotPlanned { .. } => .None, _ => ? }
+    if remaining is .Some(m) { write_money(mut w, m) } else { write_error(mut w, "NoMethodError") }
+    field_planned(mut w, "surplus_percent", try { Option.Some(b.surplus_percent(actuals)?) } catch { NotPlanned { .. } => .None, _ => ? })
+    field_money(mut w, "estimated_spending", b.estimated_spending(history))
+    field_money(mut w, "estimated_income", b.estimated_income(history))
+    field_breakdown(mut w, "income_categories", actuals.income.breakdown())
+    field_breakdown(mut w, "expense_categories", actuals.expense.breakdown())
+    field_segments(mut w, "donut", b.donut(actuals)?)
+    w.key("groups")
+    w.begin_array()
+    for g in b.groups() {
+        w.begin_array()
+        w.str(g.budget_category.category.name)
+        w.str(g.budget_category.category.color)
+        w.str(g.budget_category.id)
+        write_ids(mut w, g.subcategories)
+        w.end_array()
+    }
+    w.end_array()
+    w.key("budget_categories")
+    w.begin_array()
+    for bc in b.categories { write_budget_category(mut w, b, bc, actuals, history)? }
+    w.end_array()
+    w.key("uncategorized")
+    write_budget_category(mut w, b, b.uncategorized(money.Code.of(text(input, "family_currency")?)?)?, actuals, history)?
+    w.end_object()
+}
+
+priv fn answer(op: str, input: std.json.Value) -> std.json.Value
+    needs { money.Currencies }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow, std.json.Bad }
+{
+    let w = std.json.Writer.new()
+    if op == "param" {
+        answer_param(mut w, input)?
+    } else if op == "month" {
+        answer_month(mut w, input)?
+    } else if op == "window" {
+        answer_window(mut w, input)?
+    } else if op == "sync" {
+        answer_sync(mut w, input)?
+    } else if op == "budget" {
+        answer_budget(mut w, input)?
+    } else {
+        fail BadFixture { why: "unknown operation `$op`" }
+    }
+    std.json.Value.parse(w.finish())?
+}
+
+// --- comparing -------------------------------------------------------------------------------
+
+priv fn is_percent(key: str) -> bool { key.ends_with("_percent") || key == "percent_of_budget_spent" }
+
+// How far a percentage may be from Ruby's, relative to its size: a few units in the 28th digit,
+// or in the 16th where Ruby divided by a double that could not hold the divisor.
+priv const EXACT: f64 = 1.0e-26
+priv const DOUBLE: f64 = 1.0e-15
+
+priv fn check_percent(where: str, got: std.json.Value, want: std.json.Value, mut tally: Tally) needs { std.test.Asserts } fails { BadFixture } {
+    let .Some(have) = got.as_str() else { return std.test.fail_msg("$where: got ${got.encode()}, want ${want.encode()}") }
+    let .Some(wanted) = want.as_str() else { return std.test.fail_msg("$where: got $have, want ${want.encode()}") }
+    if have == wanted { return }
+    if have == "Infinity" || wanted == "Infinity" { return std.test.fail_msg("$where: got $have, want $wanted") }
+    let size = number(wanted)?.to_f64().abs()
+    let apart = (number(have)?.checked_sub(number(wanted)?) ?? decimal.Decimal.MAX).to_f64().abs()
+    // 2e-28 is what rounding to 28 decimal places can add on both sides.
+    if apart <= size * EXACT + 2.0e-28 { return }
+    tally.inexact += 1
+    std.test.assert_msg(apart <= size * DOUBLE, "$where: got $have, want $wanted")
+}
+
+// Shares are ordered; categories with the same share may come in any order.
+priv fn check_breakdown(where: str, got: std.json.Value, want: std.json.Value, mut tally: Tally) needs { std.test.Asserts } fails { BadFixture } {
+    std.test.assert_eq("$where length", got.len(), want.len())
+    for i in 0..std.num.min(want.len(), got.len()) {
+        let have = element(got, i)?
+        std.test.assert_msg(number(string_at(have, 2)?)? == number(string_at(element(want, i)?, 2)?)?, "$where: share $i differs")
+        let same_place = false
+        let found = false
+        for j in 0..want.len() {
+            let row = element(want, j)?
+            if element(row, 0)? != element(have, 0)? { continue }
+            found = string_at(row, 1)? == string_at(have, 1)? && number(string_at(row, 2)?)? == number(string_at(have, 2)?)?
+            same_place = i == j
+        }
+        std.test.assert_msg(found, "$where: unexpected ${have.encode()}")
+        if !same_place { tally.reordered += 1 }
+        tally.values += 3
+    }
+}
+
+priv fn check_value(where: str, key: str, got: std.json.Value, want: std.json.Value, mut tally: Tally)
+    needs { std.test.Asserts }
+    fails { BadFixture }
+{
+    if key == "income_categories" || key == "expense_categories" { return check_breakdown(where, got, want, mut tally)? }
+    if is_percent(key) && !want.is_object() {
+        tally.values += 1
+        return check_percent(where, got, want, mut tally)?
+    }
+    if want is .Object { keys, values } {
+        std.test.assert_eq("$where member count", got.len(), keys.len())
+        for i in 0..keys.len() { check_value("$where.${keys[i]}", keys[i], member(got, keys[i])?, values[i], mut tally)? }
+        return
+    }
+    if want.is_array() && got.is_array() {
+        std.test.assert_eq("$where length", got.len(), want.len())
+        for i in 0..std.num.min(want.len(), got.len()) { check_value("$where[$i]", "", element(got, i)?, element(want, i)?, mut tally)? }
+        return
+    }
+    tally.values += 1
+    if got != want { std.test.fail_msg("$where: got ${got.encode()}, want ${want.encode()}") }
+}
+
+// A test case lists only what the Ruby test asserts, so the answer may have more members.
+priv fn check_asserted(id: str, got: std.json.Value, want: std.json.Value, mut tally: Tally) needs { std.test.Asserts } fails { BadFixture } {
+    let .Object { keys, values } = want else { fail BadFixture { why: "$id: expected is not an object" } }
+    std.test.assert_msg(keys.len() > 0, "$id: nothing is expected")
+    for i in 0..keys.len() {
+        if keys[i] == "previous_present" {
+            tally.values += 1
+            std.test.assert_msg(!member(got, "previous")?.is_null(), "$id: no previous month")
+        } else {
+            check_value("$id.${keys[i]}", keys[i], member(got, keys[i])?, values[i], mut tally)?
+        }
+    }
+}
+
+priv fn is_skipped(id: str) -> bool {
+    for skip in skip_list() {
+        if skip.id == id { return true }
+    }
+    false
+}
+
+priv fn read_fixture() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.Value.parse(std.sys.Fs.read_text(fixture_path(FIXTURE_NAME))?)?
+}
+
+// Runs the cases of one operation.
+priv fn run(root: std.json.Value, wanted: str) -> Tally
+    needs { money.Currencies, std.test.Asserts }
+    fails { BadFixture, money.UnknownCurrency, std.Overflow, std.json.Bad }
+{
+    let groups = member(root, "groups")?
+    let tally = Tally {}
+    for gi in 0..groups.len() {
+        let group = element(groups, gi)?
+        let op = text(group, "operation")?
+        if op != wanted { continue }
+        let cases = member(group, "cases")?
+        for ci in 0..cases.len() {
+            let case = element(cases, ci)?
+            let id = text(case, "id")?
+            let got = answer(op, member(case, "input")?)?
+            let want = member(case, "expected")?
+            if is_skipped(id) {
+                std.test.assert_msg(got.get_view("error").is_some() && want.get_view("error").is_none(), "$id no longer needs to be skipped")
+                tally.skipped += 1
+            } else if text(case, "origin")? == "test" {
+                check_asserted(id, got, want, mut tally)?
+                tally.tests += 1
+            } else {
+                check_value(id, "", got, want, mut tally)?
+                tally.oracles += 1
+            }
+        }
+    }
+    tally
+}
+
+priv fn check_group(op: str, want: Tally)
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { BadFixture, money.UnknownCurrency, money.InvalidTable, std.Overflow, std.json.Bad, std.sys.IoError, std.Malformed }
+{
+    let table = money.CurrencyTable.load(fixture_path(CURRENCY_TABLE))?
+    provide { money.Currencies.Memory(move table) } {
+        let got = run(read_fixture()?, op)?
+        std.test.assert_msg(got == want, "$op: counted $got, not $want")
+    }
+}
+
+priv const GROUPS: [str; 5] = ["param", "month", "window", "sync", "budget"]
+
+test "fixture: every case belongs to a group a test runs" {
+    provide { std.sys.SystemFs } {
+        let root = read_fixture()?
+        assert count(root, "case_count")? == 812 && count(root, "test_count")? == 6 && count(root, "oracle_count")? == 806
+        let groups = member(root, "groups")?
+        assert groups.len() == GROUPS.len()
+        let cases: u64 = 0
+        for i in 0..groups.len() {
+            assert text(element(groups, i)?, "operation")? == GROUPS[i]
+            cases += member(element(groups, i)?, "cases")?.len()
+        }
+        assert cases == 812
+        assert skip_list().len() == 4
+    }
+}
+
+test "fixture: param" { provide { std.sys.SystemFs } { check_group("param", Tally { oracles: 71, skipped: 4, values: 142 })? } }
+test "fixture: month" { provide { std.sys.SystemFs } { check_group("month", Tally { oracles: 26, values: 130 })? } }
+test "fixture: window" { provide { std.sys.SystemFs } { check_group("window", Tally { tests: 6, oracles: 378, values: 1_518 })? } }
+test "fixture: sync" { provide { std.sys.SystemFs } { check_group("sync", Tally { oracles: 40, values: 391 })? } }
+test "fixture: budget" { provide { std.sys.SystemFs } { check_group("budget", Tally { oracles: 287, values: 51_002, reordered: 4, inexact: 11 })? } }

@@ -1,0 +1,29 @@
+namespace budget
+
+/// A share in percent. It is not rounded for display; it holds about 28 significant digits.
+@derive(Copy, std.Eq, std.Show)
+pub enum Percent {
+    Finite(decimal.Decimal)
+    /// A share of nothing: money earned when none was expected, or the overage of a negative
+    /// budget nothing was spent from.
+    Infinite
+}
+
+priv const NO_PERCENT: Percent = .Finite(decimal.Decimal.ZERO)
+
+/// `part` as a percentage of `whole`. `part` is not zero when `whole` is.
+priv fn percent_of(part: decimal.Decimal, whole: decimal.Decimal) -> Percent fails { std.Overflow } {
+    let share = part.checked_mul(decimal.Decimal.ONE_HUNDRED)?.div_with(whole, money.DIVISION_ROUNDING) catch {
+        std.DivByZero { .. } => return .Infinite,
+        _ => ?,
+    }
+    .Finite(share)
+}
+
+/// The number, or `.None` for an infinite share.
+pub fn Percent.value(p: Percent) -> Option<decimal.Decimal> {
+    match p {
+        .Finite(number) => .Some(number),
+        .Infinite => .None,
+    }
+}

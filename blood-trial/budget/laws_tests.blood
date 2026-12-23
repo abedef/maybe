@@ -1,0 +1,198 @@
+namespace budget
+
+// Laws that hold for every month and budget, checked by `pkg/verify` on generated values.
+// `blood test` runs each for seeds 0..7, TRIALS values a seed.
+
+priv const TRIALS: u64 = 64
+
+test "law: months follow each other without a gap, and each contains its days" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let d = draw_day(mut t)
+        let m = Month.of(d)
+        let n = t.int_span(-600, 600)
+        m.start() <= d
+            && d <= m.end()
+            && m.start().date().day == 1
+            && m.end().plus(1) == m.plus(1).start()
+            && m.plus(n).plus(-n) == m
+            && (m.plus(n) > m) == (n > 0)
+            && Month.of(m.end()) == m
+            && m.period().days() >= 28
+            && m.period().days() <= 31
+    }
+}
+
+test "law: a month reads back from its address and from its full name" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let m = Month.of(series.Day.from_days(t.int_span(-1_000_000, 4_000_000)))
+        let full = m.start().format("%B-%Y")
+        try { Month.parse(m.param())? == m && Month.parse(full)? == m } catch { InvalidMonth { .. } => false }
+    }
+}
+
+test "law: stepping back from this month visits every month of the window once, and stepping forward returns" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let now = Now { west_of_utc: t.pick(2) == 0, ..Now.utc(draw_day(mut t)) }
+        let entry: Option<series.Day> = if t.pick(3) == 0 { .None } else { .Some(now.today.plus(-t.int_span(-40, 1_500))) }
+        let window = Window.of(now, entry)
+        let m = window.newest()
+        let steps: u64 = 0
+        if !m.is_current(now) || m.next(now, window).is_some() { return false }
+        while m.previous(window) is .Some(before) {
+            if before.next(now, window) != Option.Some(m) || !window.contains(before) || before.is_current(now) { return false }
+            m = before
+            steps += 1
+        }
+        let expected = if entry is .Some(d) && Month.of(d) < window.newest().plus(-24) { m == Month.of(d) } else { steps == 24 || steps == 23 && now.west_of_utc }
+        m == window.oldest() && expected && !window.contains(m.plus(-1)) && !window.contains(window.newest().plus(1))
+    }
+}
+
+test "law: what is used and what is left add up to the plan" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let w = draw_world(mut t)?
+            let b = w.budget
+            let plan = b.budgeted_spending ?? decimal.Decimal.ZERO
+            let allocated = b.allocated_spending()?.amount
+            if allocated.checked_add(b.available_to_allocate()?.amount)? != plan { return false }
+            if w.actuals.expense.total.checked_add(b.available_to_spend(w.actuals)?.amount)? != plan { return false }
+            if b.expected_income is .Some(expected) {
+                if w.actuals.income.total.checked_add(b.remaining_expected_income(w.actuals)?.amount)? != expected { return false }
+            }
+            for bc in b.categories {
+                if bc.actual_spending(w.actuals).add(bc.available_to_spend(w.actuals)?)? != bc.budgeted { return false }
+            }
+            // The uncategorized budget category takes up exactly what is left, if anything is.
+            let rest = b.uncategorized(USD)?.budgeted.amount
+            sum([allocated, rest])? == plan.max(allocated)
+        } catch { std.Overflow { .. } | NotPlanned { .. } => false }
+    }
+}
+
+test "law: percentages agree with the amounts they describe" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let w = draw_world(mut t)?
+            let b = Budget { budgeted_spending: .Some(draw_amount(mut t)), expected_income: .Some(draw_amount(mut t)), ..w.budget.clone() }
+            let hundred = decimal.Decimal.ONE_HUNDRED
+            let plan = b.budgeted_spending ?? decimal.Decimal.ZERO
+            let over = b.available_to_spend(w.actuals)?.is_negative()
+            let spent = b.percent_spent(w.actuals)?.value() ?? hundred
+            let overage = b.overage_percent(w.actuals)?.value() ?? decimal.Decimal.MAX
+            let extra = b.remaining_expected_income(w.actuals)?.is_negative()
+            let surplus = b.surplus_percent(w.actuals)?
+            let earned = b.actual_income_percent(w.actuals)?.value() ?? hundred
+            let expected = b.expected_income ?? decimal.Decimal.ZERO
+            (plan.is_zero() || (spent > hundred) == over)
+                && overage.is_positive() == over
+                && overage <= hundred
+                && (surplus == NO_PERCENT) != extra
+                && (surplus is .Infinite) == (extra && expected.is_zero())
+                && (expected.is_zero() || (earned > hundred) == extra)
+        } catch { std.Overflow { .. } | NotPlanned { .. } => false }
+    }
+}
+
+test "law: a subcategory given its limit fills the parent, unless the siblings already do" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let b = draw_world(mut t)?.budget
+            for bc in b.categories {
+                let limit = b.max_allocation(bc) catch {
+                    ParentNotBudgeted { parent } => {
+                        // Fails only when there is no such budget category.
+                        for other in b.categories {
+                            if other.category.id == Option.Some(parent.clone()) { return false }
+                        }
+                        continue
+                    },
+                    _ => ?,
+                }
+                let .Some(most) = limit else {
+                    if bc.is_subcategory() { return false }
+                    continue
+                }
+                let siblings = sum([s.budgeted.amount for s in b.siblings(bc)])?
+                let parents = [p.budgeted.amount for p in b.categories if p.category.id == bc.category.parent]
+                if most.amount.checked_add(siblings)? != parents[0].max(siblings) { return false }
+            }
+            true
+        } catch { std.Overflow { .. } => false }
+    }
+}
+
+test "law: groups hold every budget category once, except those whose parent has none" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let b = draw_world(mut t)?.budget
+            let groups = b.groups()
+            let seen: Set<str> = Set.new()
+            for i in 0..groups.len() {
+                let g = groups[i]
+                if g.budget_category.is_subcategory() || !seen.insert(g.budget_category.id.clone()) { return false }
+                if i > 0 && std.text.cmp(groups[i - 1].budget_category.category.name, g.budget_category.category.name) is .Greater { return false }
+                for j in 0..g.subcategories.len() {
+                    let s = g.subcategories[j]
+                    if s.category.parent != g.budget_category.category.id || !seen.insert(s.id.clone()) { return false }
+                    if j > 0 && std.text.cmp(g.subcategories[j - 1].category.name, s.category.name) is .Greater { return false }
+                }
+                if b.subcategories(g.budget_category).len() != g.subcategories.len() { return false }
+            }
+            let orphans: u64 = 0
+            for bc in b.categories {
+                if bc.is_subcategory() && children_of(b.categories, .None).filter({ p => p.category.id == bc.category.parent }).is_empty() { orphans += 1 }
+            }
+            seen.len() + orphans == b.categories.len()
+        } catch { std.Overflow { .. } => false }
+    }
+}
+
+test "law: a donut shows what was spent and what is left" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let w = draw_world(mut t)?
+            for bc in w.budget.categories {
+                let arcs = bc.donut(w.actuals)?
+                let spent = bc.actual_spending(w.actuals).amount
+                if spent.is_zero() {
+                    if arcs != [unused(decimal.Decimal.ONE)] { return false }
+                    continue
+                }
+                let far = bc.available_to_spend(w.actuals)?.amount
+                if arcs[0].amount != spent || arcs[1].amount != far.abs() || (arcs[1].id == OVERAGE_ID) != far.is_negative() { return false }
+            }
+            let arcs = w.budget.donut(w.actuals)?
+            if !w.budget.allocations_valid()? { return arcs == [unused(decimal.Decimal.ONE)] }
+            let left = w.budget.available_to_spend(w.actuals)?
+            let gray: u64 = if left.is_positive() { 1 } else { 0 }
+            arcs.len() == w.budget.categories.len() + gray && (gray == 0 || arcs[arcs.len() - 1] == unused(left.amount))
+        } catch { std.Overflow { .. } => false }
+    }
+}
+
+test "law: after the changes are saved there is nothing left to change" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        try {
+            let w = draw_world(mut t)?
+            // The family's categories may have changed since: some gone, some with another kind.
+            let now: Vec<Category> = []
+            for c in w.categories {
+                if t.pick(5) == 0 { continue }
+                now.push(if t.pick(5) == 0 { Category { classification: .Income, ..c.clone() } } else { c.clone() })
+            }
+            let changes = w.budget.category_changes(now, USD)
+            let kept = [bc.clone() for bc in w.budget.categories if !changes.remove.contains(bc.id)]
+            let saved = Budget { categories: kept.clone(), ..w.budget.clone() }
+            for a in changes.add {
+                if !a.budgeted.is_zero() { return false }
+                saved.categories.push(BudgetCategory { id: "new-${a.category}", category: category(a.category, .None), budgeted: a.budgeted })
+            }
+            let wanted = [c.id.clone() for c in now if c.classification is .Expense]
+            for bc in saved.categories {
+                if !wanted.contains(bc.category.id) { return false }
+            }
+            saved.categories.len() == wanted.len() && saved.category_changes(now, USD).is_empty()
+        } catch { std.Overflow { .. } => false }
+    }
+}

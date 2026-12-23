@@ -1,0 +1,59 @@
+namespace budget
+
+/// A budget category to create. The database gives it an id.
+@derive(std.Eq, std.Show)
+pub struct Addition { pub category: str, pub budgeted: money.Money }
+
+/// What makes a budget's categories match the family's.
+@derive(std.Eq, std.Show)
+pub struct Changes {
+    pub add: Vec<Addition> = [],
+    /// Ids of budget categories.
+    pub remove: Vec<str> = [],
+}
+
+pub fn Changes.is_empty(c: Changes) -> bool { c.add.is_empty() && c.remove.is_empty() }
+
+/// A budget to show, and the changes to save first.
+@derive(std.Eq, std.Show)
+pub struct Opening { pub budget: Budget, pub changes: Changes }
+
+/// The family's budget for the month: `existing`, the one on record, or else a new one that is
+/// not filled in. `.None` when the family cannot have a budget for that month, even if there is
+/// one on record. Nothing is saved.
+pub fn Budget.open(
+    move existing: Option<Budget>,
+    month: Month,
+    window: Window,
+    categories: [Category],
+    family_currency: money.Code,
+) -> Option<Opening> {
+    if !window.contains(month) { return .None }
+    let budget = move existing ?? Budget { month, currency: family_currency }
+    let changes = budget.category_changes(categories, family_currency)
+    .Some(Opening { budget, changes })
+}
+
+/// Every expense category of the family gets a budget category, of zero in the family's currency;
+/// budget categories of any other category go. Amounts on record stay as they are.
+pub fn Budget.category_changes(b: Budget, categories: [Category], family_currency: money.Code) -> Changes {
+    let budgeted: Set<str> = Set.new()
+    for bc in b.categories {
+        if bc.category.id is .Some(id) { budgeted.insert(id.clone()) }
+    }
+    let wanted: Set<str> = Set.new()
+    let changes = Changes {}
+    for c in categories {
+        if c.classification is .Income { continue }
+        let .Some(id) = c.id else { continue }
+        wanted.insert(id.clone())
+        if !budgeted.contains(id) {
+            changes.add.push(Addition { category: id.clone(), budgeted: money.Money.new(decimal.Decimal.ZERO, family_currency) })
+        }
+    }
+    for bc in b.categories {
+        let keep = if bc.category.id is .Some(id) { wanted.contains(id) } else { false }
+        if !keep { changes.remove.push(bc.id.clone()) }
+    }
+    changes
+}

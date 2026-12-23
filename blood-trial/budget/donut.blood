@@ -1,0 +1,68 @@
+namespace budget
+
+/// One arc of a donut chart. Only the proportions of the amounts matter.
+@derive(std.Eq, std.Show)
+pub struct Segment {
+    /// A budget category's id, `UNUSED_ID` or `OVERAGE_ID`.
+    pub id: str,
+    /// A CSS color.
+    pub color: str,
+    pub amount: decimal.Decimal,
+}
+
+/// The gray arc: money not spent, or the whole ring when there is nothing to show.
+pub const UNUSED_ID: str = "unused"
+/// The red arc: money spent beyond the budgeted amount.
+pub const OVERAGE_ID: str = "overage"
+
+priv const UNUSED_COLOR: str = "var(--budget-unallocated-fill)"
+priv const OVERAGE_COLOR: str = "var(--color-destructive)"
+
+priv fn unused(amount: decimal.Decimal) -> Segment { Segment { id: UNUSED_ID.clone(), color: UNUSED_COLOR.clone(), amount } }
+
+/// What each budget category cost, in the budget's order, then what is left. A plain gray ring
+/// until the allocations are valid. As in Ruby a subcategory has an arc of its own and is also
+/// part of its parent's, and spending without a category has none.
+pub fn Budget.donut(b: Budget, actuals: Actuals) -> Vec<Segment> fails { std.Overflow }
+    ensures { r => !r.is_empty() }
+{
+    if !b.allocations_valid()? { return [unused(decimal.Decimal.ONE)] }
+    let segments = [
+        Segment { id: bc.id.clone(), color: bc.category.color.clone(), amount: bc.actual_spending(actuals).amount }
+        for bc in b.categories
+    ]
+    let left = b.available_to_spend(actuals)?
+    if left.is_positive() { segments.push(unused(left.amount)) }
+    segments
+}
+
+/// What was spent in the category, then what is left or how far it went over. A plain gray ring
+/// when nothing was spent.
+pub fn BudgetCategory.donut(bc: BudgetCategory, actuals: Actuals) -> Vec<Segment> fails { std.Overflow }
+    ensures { r => r.len() == 1 || r.len() == 2 }
+{
+    let spent = bc.actual_spending(actuals)
+    if !spent.is_positive() { return [unused(decimal.Decimal.ONE)] }
+    let left = bc.available_to_spend(actuals)?
+    let rest = if left.is_negative() {
+        Segment { id: OVERAGE_ID.clone(), color: OVERAGE_COLOR.clone(), amount: left.abs().amount }
+    } else {
+        unused(left.amount)
+    }
+    [Segment { id: bc.id.clone(), color: bc.category.color.clone(), amount: spent.amount }, rest]
+}
+
+/// The segments as the chart's JavaScript reads them. Amounts are text, so that no digit is lost.
+pub fn Segment.list_to_json(segments: [Segment]) -> str {
+    let w = std.json.Writer.new()
+    w.begin_array()
+    for s in segments {
+        w.begin_object()
+        w.field_str("color", s.color)
+        w.field_str("amount", s.amount.to_str())
+        w.field_str("id", s.id)
+        w.end_object()
+    }
+    w.end_array()
+    w.finish()
+}

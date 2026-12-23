@@ -1,0 +1,90 @@
+namespace budget
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Classification { Expense, Income }
+
+/// A family's category. Categories nest one level deep: `parent` is the id of a category that
+/// has no parent itself. `id` is `.None` for the stand-in that collects what has no category.
+@derive(std.Eq, std.Show)
+pub struct Category {
+    pub id: Option<str>,
+    pub name: str,
+    pub color: str,
+    pub parent: Option<str> = .None,
+    pub classification: Classification = .Expense,
+}
+
+/// What transactions without a category are shown under. It is never stored.
+pub fn Category.uncategorized() -> Category { Category { id: .None, name: "Uncategorized", color: "#737373" } }
+
+pub fn Category.is_subcategory(c: Category) -> bool { c.parent.is_some() }
+
+/// How much of a budget is meant for one category. Its currency is normally the budget's; the
+/// two differ when the family changed currency after making the budget.
+@derive(std.Eq, std.Show)
+pub struct BudgetCategory {
+    pub id: str,
+    pub category: Category,
+    pub budgeted: money.Money,
+}
+
+/// The id of the budget category `Budget.uncategorized` answers: the version 5 UUID of the name
+/// `uncategorized` in the URL namespace.
+pub const UNCATEGORIZED_ID: str = "3b9e8797-e104-5ff0-8114-3c41210d93c6"
+
+pub fn BudgetCategory.is_subcategory(bc: BudgetCategory) -> bool { bc.category.is_subcategory() }
+
+/// `number` in the budget category's currency. Nothing is converted.
+priv fn in_currency(bc: BudgetCategory, number: decimal.Decimal) -> money.Money { money.Money.new(number, bc.budgeted.currency) }
+
+/// What was spent in the category this month. A parent's figure includes its subcategories'.
+pub fn BudgetCategory.actual_spending(bc: BudgetCategory, actuals: Actuals) -> money.Money {
+    in_currency(bc, actuals.expense.of_category(bc.category.id))
+}
+
+/// What is left to spend; negative when more was spent than budgeted.
+pub fn BudgetCategory.available_to_spend(bc: BudgetCategory, actuals: Actuals) -> money.Money fails { std.Overflow } {
+    bc.budgeted.sub(bc.actual_spending(actuals))?
+}
+
+/// How much of the budgeted amount is spent. Zero when nothing, or less, is budgeted.
+pub fn BudgetCategory.percent_spent(bc: BudgetCategory, actuals: Actuals) -> Percent fails { std.Overflow } {
+    if !bc.budgeted.is_positive() { return NO_PERCENT }
+    percent_of(bc.actual_spending(actuals).amount, bc.budgeted.amount)?
+}
+
+/// The category's median spending in a month. Unlike `actual_spending`, subcategories are not
+/// included.
+pub fn BudgetCategory.median_monthly_expense(bc: BudgetCategory, history: History) -> money.Money {
+    in_currency(bc, if history.of_category(bc.category.id) is .Some(row) { row.median } else { decimal.Decimal.ZERO })
+}
+
+/// The category's average spending in a month, without its subcategories.
+pub fn BudgetCategory.avg_monthly_expense(bc: BudgetCategory, history: History) -> money.Money {
+    in_currency(bc, if history.of_category(bc.category.id) is .Some(row) { row.average } else { decimal.Decimal.ZERO })
+}
+
+/// A top-level budget category and its subcategories, both ordered by name in byte order.
+@derive(std.Eq, std.Show)
+pub struct Group {
+    pub budget_category: BudgetCategory,
+    pub subcategories: Vec<BudgetCategory>,
+}
+
+/// The groups `list` makes. A subcategory whose parent is not in `list` is in none.
+pub fn Group.of(list: [BudgetCategory]) -> Vec<Group> {
+    let groups: Vec<Group> = []
+    for top in list {
+        if top.is_subcategory() { continue }
+        let subcategories = if top.category.id.is_none() { [] } else { children_of(list, top.category.id) }
+        subcategories.sort_by { a, b => std.text.cmp(a.category.name, b.category.name) }
+        groups.push(Group { budget_category: top.clone(), subcategories })
+    }
+    groups.sort_by { a, b => std.text.cmp(a.budget_category.category.name, b.budget_category.category.name) }
+    groups
+}
+
+/// The members of `list` whose parent is `parent`; the top-level ones for `.None`.
+priv fn children_of(list: [BudgetCategory], parent: Option<str>) -> Vec<BudgetCategory> {
+    [bc.clone() for bc in list if bc.category.parent == parent]
+}

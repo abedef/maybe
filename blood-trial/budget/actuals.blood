@@ -1,0 +1,70 @@
+namespace budget
+
+// What the income statement says about a family. Another part of the application works these out
+// from the transactions; a budget only reads them. They are plain numbers in the family's
+// currency. A budget shows them in its own currency without converting.
+
+/// What one category brought in or cost in a month. The total is not negative, and a parent's
+/// includes its subcategories'. `weight` is its share of the month's whole, in percent.
+@derive(std.Eq, std.Show)
+pub struct CategoryTotal {
+    pub category: Category,
+    pub total: decimal.Decimal,
+    pub weight: decimal.Decimal,
+}
+
+/// One side of a month: `total` counts each transaction once, `categories` has a member for
+/// every category of the family and one for `Category.uncategorized()`.
+@derive(std.Eq, std.Show)
+pub struct PeriodTotal {
+    pub total: decimal.Decimal = decimal.Decimal.ZERO,
+    pub categories: Vec<CategoryTotal> = [],
+}
+
+/// The total of the category with this id, or zero.
+pub fn PeriodTotal.of_category(p: PeriodTotal, id: Option<str>) -> decimal.Decimal {
+    for ct in p.categories {
+        if ct.category.id == id { return ct.total }
+    }
+    decimal.Decimal.ZERO
+}
+
+/// Where the money went or came from: the top-level categories with a total, largest share
+/// first. Equal shares keep their order.
+pub fn PeriodTotal.breakdown(p: PeriodTotal) -> Vec<CategoryTotal> {
+    let shown = [ct.clone() for ct in p.categories if !ct.category.is_subcategory() && !ct.total.is_zero()]
+    shown.sort_by { a, b => b.weight.cmp(a.weight) }
+    shown
+}
+
+/// What was spent and earned in the budget's month.
+@derive(std.Eq, std.Show)
+pub struct Actuals {
+    pub expense: PeriodTotal = PeriodTotal {},
+    pub income: PeriodTotal = PeriodTotal {},
+}
+
+/// What a category cost in the months that had spending in it.
+@derive(std.Eq, std.Show)
+pub struct CategoryHistory {
+    /// `.None` for transactions without a category.
+    pub category: Option<str>,
+    pub median: decimal.Decimal,
+    pub average: decimal.Decimal,
+}
+
+/// What months usually look like. A median is `.None` for a family with no such transactions.
+@derive(std.Eq, std.Show)
+pub struct History {
+    pub median_expense: Option<decimal.Decimal> = .None,
+    pub median_income: Option<decimal.Decimal> = .None,
+    pub categories: Vec<CategoryHistory> = [],
+}
+
+/// What the category with this id cost in the past.
+pub fn History.of_category(h: History, id: Option<str>) -> Option<CategoryHistory> {
+    for row in h.categories {
+        if row.category == id { return .Some(row.clone()) }
+    }
+    .None
+}

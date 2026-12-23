@@ -1,0 +1,96 @@
+namespace budget
+
+// What the fixtures cannot express: failures with their contents, the calendar service, JSON
+// text, and the limits of the number type.
+
+test "a month is refused with the text that names none" {
+    for bad in ["", "dec", "dec-", "smarch-2026", "dec-1000000", "dec--1000000", "dec-99999999999999999999999"] {
+        let answer = try { Month.parse(bad)?.param() } catch { InvalidMonth { text } => "refused $text" }
+        assert answer == "refused $bad"
+    }
+    assert month("dec-999999")?.end().to_str() == "999999-12-31"
+    assert month("jan--999999")?.plus(-1).param() == "dec--1000000"
+}
+
+test "now is read from the calendar" {
+    provide { balance.Calendar.Fixed(day("2026-12-31")?.days()) } {
+        let now = Now.read()
+        assert now.today == day("2026-12-31")? && now.host_today == now.today && !now.west_of_utc
+        let window = Window.of(now, .None)
+        assert window.oldest() == month("dec-2024")? && window.newest() == month("dec-2026")?
+    }
+}
+
+test "west of UTC the first of the 24 months is missing until an entry is that old" {
+    let now = Now { west_of_utc: true, ..Now.utc(day("2026-12-23")?) }
+    assert Window.of(now, .None).oldest() == month("jan-2025")?
+    assert Window.of(now, .Some(day("2025-01-01")?)).oldest() == month("jan-2025")?
+    assert Window.of(now, .Some(day("2024-12-31")?)).oldest() == month("dec-2024")?
+    assert Window.of(now, .Some(day("2019-07-04")?)).oldest() == month("jul-2019")?
+}
+
+test "figures that are not filled in are named" {
+    let b = Budget { month: month("dec-2026")?, currency: USD }
+    let actuals = Actuals {}
+    let missing = [
+        try { b.percent_spent(actuals)?; Option<Plan>.None } catch { NotPlanned { plan } => .Some(plan), _ => ? },
+        try { b.actual_income_percent(actuals)?; Option<Plan>.None } catch { NotPlanned { plan } => .Some(plan), _ => ? },
+        try { b.remaining_expected_income(actuals)?; Option<Plan>.None } catch { NotPlanned { plan } => .Some(plan), _ => ? },
+        try { b.surplus_percent(actuals)?; Option<Plan>.None } catch { NotPlanned { plan } => .Some(plan), _ => ? },
+    ]
+    assert missing[0] == Option.Some(Plan.BudgetedSpending)
+    for i in 1..4 { assert missing[i] == Option.Some(Plan.ExpectedIncome) }
+}
+
+test "a subcategory without its parent has no limit to answer" {
+    let orphan = row("eat", .Some("food"), usd("1")?)
+    let b = Budget { month: month("dec-2026")?, currency: USD, categories: [orphan.clone()] }
+    let answer = try { b.max_allocation(orphan)?; "" } catch { ParentNotBudgeted { parent } => parent.clone(), _ => ? }
+    assert answer == "food"
+}
+
+test "equal shares keep their order" {
+    let one = decimal.Decimal.ONE
+    let names = ["c", "a", "d", "b"]
+    let p = PeriodTotal { total: one, categories: [total_of(category(n, .None), one, if n == "d" { 9 } else { 5 }) for n in names] }
+    let order = [(ct.category.id ?? "").clone() for ct in p.breakdown()]
+    assert std.text.join(order, " ") == "d c a b"
+}
+
+test "a stand-in without an id gets no subcategories in a group" {
+    let stand_in = BudgetCategory { id: UNCATEGORIZED_ID.clone(), category: Category.uncategorized(), budgeted: usd("5")? }
+    let groups = Group.of([stand_in, row("food", .None, usd("3")?), row("eat", .Some("food"), usd("2")?)])
+    assert groups.len() == 2
+    assert groups[0].budget_category.id == "row-food" && groups[0].subcategories.len() == 1
+    assert groups[1].budget_category.id == UNCATEGORIZED_ID && groups[1].subcategories.is_empty()
+}
+
+test "a budget on record is not opened outside the window" {
+    let window = Window.of(Now.utc(day("2026-12-23")?), .None)
+    let old = month("nov-2024")?
+    assert Budget.open(.Some(Budget { month: old, currency: USD }), old, window, [], USD).is_none()
+    let made = Budget.open(.None, month("dec-2024")?, window, [category("food", .None)], USD)
+    let .Some(opening) = made else { return std.test.fail_msg("not opened") }
+    assert !opening.budget.is_initialized() && opening.budget.categories.is_empty()
+    assert opening.changes == Changes { add: [Addition { category: "food", budgeted: usd("0")? }] }
+}
+
+test "segments as JSON" {
+    let b = Budget { month: month("dec-2026")?, currency: USD, budgeted_spending: .Some(dec("12.50")?), categories: [row("a", .None, usd("10")?)] }
+    let actuals = Actuals { expense: PeriodTotal { total: dec("2.25")?, categories: [total_of(category("a", .None), dec("2.25")?, 100)] } }
+    assert Segment.list_to_json(b.donut(actuals)?)
+        == r#"[{"color":"color-a","amount":"2.25","id":"row-a"},{"color":"var(--budget-unallocated-fill)","amount":"10.25","id":"unused"}]"#
+    assert Segment.list_to_json([]) == "[]"
+}
+
+test "amounts beyond a decimal are refused, not rounded away" {
+    let b = Budget {
+        month: month("dec-2026")?,
+        currency: USD,
+        budgeted_spending: .Some(decimal.Decimal.MAX),
+        categories: [row("a", .None, money.Money.new(decimal.Decimal.MAX, USD)), row("b", .None, money.Money.new(decimal.Decimal.MAX, USD))],
+    }
+    assert try { b.allocated_spending()?; false } catch { std.Overflow { .. } => true }
+    let actuals = Actuals { expense: PeriodTotal { total: decimal.Decimal.MAX } }
+    assert try { b.percent_spent(actuals)?; false } catch { std.Overflow { .. } => true, _ => ? }
+}
