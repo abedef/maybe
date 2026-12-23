@@ -1,0 +1,50 @@
+namespace sheet
+
+/// One account of a family, as the balance sheet sees it. Ids are unique.
+@derive(Show)
+pub struct Account {
+    pub id: str,
+    pub kind: balance.AccountKind,
+    pub status: transfer.AccountStatus = .Active,
+    pub currency: str,
+    /// What the account is worth, or what is owed on it, in its own currency.
+    pub balance: decimal.Decimal,
+    /// Whether a sync of the account is under way.
+    pub syncing: bool = false,
+}
+
+/// How an account type appears on the balance sheet.
+pub struct Presentation {
+    pub name: str,
+    /// A CSS color.
+    pub color: str,
+    /// The type's name in DOM ids and URLs.
+    pub key: str,
+}
+
+/// Every account type, in the order the balance sheet lists them (`Accountable::TYPES`).
+pub const KINDS: [balance.AccountKind; 9] = [
+    .Depository, .Investment, .Crypto, .Property, .Vehicle, .OtherAsset, .CreditCard, .Loan, .OtherLiability,
+]
+
+pub fn presentation(kind: balance.AccountKind) -> Presentation {
+    match kind {
+        .Depository => Presentation { name: "Cash", color: "#875BF7", key: "depository" },
+        .Investment => Presentation { name: "Investments", color: "#1570EF", key: "investment" },
+        .Crypto => Presentation { name: "Crypto", color: "#737373", key: "crypto" },
+        .Property => Presentation { name: "Properties", color: "#06AED4", key: "property" },
+        .Vehicle => Presentation { name: "Vehicles", color: "#F23E94", key: "vehicle" },
+        .OtherAsset => Presentation { name: "Other Assets", color: "#12B76A", key: "other_asset" },
+        .CreditCard => Presentation { name: "Credit Cards", color: "#F13636", key: "credit_card" },
+        .Loan => Presentation { name: "Loans", color: "#D444F1", key: "loan" },
+        .OtherLiability => Presentation { name: "Other Liabilities", color: "#737373", key: "other_liability" },
+    }
+}
+
+/// Which way the balance of such an account should move: up for an asset, down for a debt.
+pub fn favorable(kind: balance.AccountKind) -> series.Favorable {
+    match kind.classification() {
+        .Asset => .Up,
+        .Liability => .Down,
+    }
+}

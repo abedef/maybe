@@ -1,0 +1,79 @@
+namespace sheet
+
+test "every account type is listed once, assets first, each with a name and key of its own" {
+    let names: Set<str> = Set.new()
+    let keys: Set<str> = Set.new()
+    let seen_debt = false
+    for i in 0..KINDS.len() {
+        let kind = KINDS[i]
+        for j in 0..i { assert KINDS[j] != kind }
+        let shown = presentation(kind)
+        assert names.insert(shown.name.clone()) && keys.insert(shown.key.clone())
+        if kind.classification() is .Liability { seen_debt = true } else { assert !seen_debt }
+        assert (favorable(kind) is .Down) == seen_debt
+    }
+    // `balance.AccountKind` has nine values, so none is missing.
+    assert names.len() == 9
+}
+
+test "the current sheet uses the rates of the calendar's day" {
+    let accounts = [Account { currency: "EUR", ..account("a", .Depository, whole(10)) }]
+    let quotes = [rate("EUR", "USD", 5, whole(2)), rate("EUR", "USD", 6, whole(3))]
+    provide { money.Currencies.Memory(small_table()?) } {
+        provide { balance.Calendar.Fixed(6) } {
+            assert BalanceSheet.current(accounts, "USD", quotes)?.net_worth()?.amount == whole(30)
+        }
+        provide { balance.Calendar.Fixed(7) } {
+            assert BalanceSheet.current(accounts, "USD", quotes)?.net_worth()?.amount == whole(10)
+        }
+    }
+}
+
+test "of two rates for one day the first listed counts, whatever surrounds them" {
+    let quotes = [
+        rate("EUR", "USD", 9, whole(9)), rate("EUR", "USD", 5, whole(2)), rate("EUR", "USD", 5, whole(3)), rate("EUR", "USD", 1, whole(4)),
+    ]
+    let table = rates_into("USD", quotes)
+    assert rate_on(table, "EUR", 5) == whole(2) && rate_as_of(table, "EUR", 5) == whole(2) && rate_as_of(table, "EUR", 8) == whole(2)
+    assert rate_on(table, "EUR", 4) == whole(1) && rate_as_of(table, "EUR", 4) == whole(4)
+    assert rate_as_of(table, "EUR", 0) == whole(1) && rate_on(table, "EUR", 10) == whole(1) && rate_as_of(table, "EUR", 10) == whole(9)
+    assert rate_as_of(table, "USD", 5) == whole(1)
+}
+
+test "an account has a weight of its own, and a side worth nothing gives zero" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let today = series.Day.from_days(1)
+        let accounts = [account("a", .Depository, whole(30)), account("b", .Depository, whole(50)), account("c", .Crypto, whole(120))]
+        let sheet = BalanceSheet.on(today, accounts, "USD", [])?
+        assert sheet.assets.account_groups[0].weight == whole(40)
+        assert sheet.assets.weight_of(sheet.assets.account_groups[0].accounts[0].converted)? == whole(15)
+        assert sheet.liabilities.weight_of(money.Money.new(whole(5), money.DEFAULT_CURRENCY))?.is_zero()
+    }
+}
+
+test "a liability's DOM ids" {
+    let group = AccountGroup { kind: .CreditCard, total: money.Money.new(whole(0), money.DEFAULT_CURRENCY), weight: whole(0), accounts: [] }
+    assert group.dom_id(.None, false) == "liability_credit_card"
+    assert group.dom_id(.None, true) == "mobile_liability_credit_card"
+    assert group.dom_id(.Some(.Liability), true) == "mobile_liability_credit_card"
+    assert group.dom_id(.Some(.All), false) == "all_credit_card"
+}
+
+test "a currency the table does not hold is named in the failure" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let code = try { let _ = BalanceSheet.on(series.Day.from_days(1), [], "XXQ", [])?; "none" } catch { money.UnknownCurrency { code } => code.clone(), _ => ? }
+        assert code == "XXQ"
+    }
+}
+
+test "a product of more than 28 digits is rounded, and one too large to hold fails" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let today = series.Day.from_days(1)
+        let accounts = [Account { currency: "EUR", ..account("a", .Depository, dec("999999999999999.9999")?) }]
+        let long = BalanceSheet.on(today, accounts, "USD", [rate("EUR", "USD", 1, dec("1.12345678901234")?)])?
+        // Exactly 1123456789012339.999887654321098766.
+        assert long.net_worth()?.amount == dec("1123456789012339.9998876543211")?
+        let huge = try { let _ = BalanceSheet.on(today, accounts, "USD", [rate("EUR", "USD", 1, dec("100000000000000")?)])?; false } catch { std.Overflow { .. } => true, _ => ? }
+        assert huge
+    }
+}

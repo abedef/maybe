@@ -1,0 +1,48 @@
+namespace sheet
+
+// Builders the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv fn whole(n: i64) -> decimal.Decimal { decimal.Decimal.from_i64(n) }
+
+// Euros and dollars, for tests that read no file.
+priv const SMALL_TABLE: str = r#"{"currencies": {
+  "usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2},
+  "eur": {"iso_code": "EUR", "name": "Euro", "symbol": "€", "priority": 2, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ",", "delimiter": ".", "default_format": "%u%n", "default_precision": 2}
+}}"#
+
+priv fn small_table() -> money.CurrencyTable fails { money.InvalidTable } { money.CurrencyTable.from_json(SMALL_TABLE)? }
+
+priv fn account(id: str, kind: balance.AccountKind, amount: decimal.Decimal) -> Account {
+    Account { id: id.clone(), kind, currency: "USD", balance: amount }
+}
+
+// A day on which nothing moved: it starts and ends with `cash` and `other`.
+priv fn still(date: i64, cash: decimal.Decimal, other: decimal.Decimal, factor: balance.FlowsFactor) -> balance.Row {
+    let none = decimal.Decimal.ZERO
+    balance.Row {
+        date,
+        currency: "USD",
+        balance: none,
+        cash_balance: none,
+        start_cash_balance: cash,
+        start_non_cash_balance: other,
+        cash_inflows: none,
+        cash_outflows: none,
+        non_cash_inflows: none,
+        non_cash_outflows: none,
+        net_market_flows: none,
+        cash_adjustments: none,
+        non_cash_adjustments: none,
+        flows_factor: factor,
+    }
+}
+
+priv fn rate(from: str, to: str, date: i64, value: decimal.Decimal) -> transfer.Quote {
+    transfer.Quote { from: from.clone(), to: to.clone(), date, rate: value }
+}
+
+priv fn days(from: i64, to: i64) -> series.Period fails { series.InvalidPeriod } {
+    series.Period.custom(series.Day.from_days(from), series.Day.from_days(to))?
+}

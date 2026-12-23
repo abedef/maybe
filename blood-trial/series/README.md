@@ -26,7 +26,7 @@ Period                    Copy, Eq, Ord (by dates only)
   p.key() / p.start() / p.end() / p.days() / p.interval() / p.contains(day) / p.within(other)
   p.label() / p.label_short() / p.comparison_label()
 InvalidKey.message() / InvalidPeriod { problems }.message()      Rails' own text
-Interval                  Daily, Weekly; to_str() is "1 day", "1 week"
+Interval                  Daily, Weekly, Monthly; to_str() is "1 day", "1 week", "1 month"
 
 trait Quantity            implemented for money.Money, decimal.Decimal and i64
 Trend<T> { current, previous: Option<T> = .None, favorable: Favorable = .Up }

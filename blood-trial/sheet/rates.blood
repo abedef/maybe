@@ -1,0 +1,39 @@
+namespace sheet
+
+/// What one unit of some currency is worth from `day` on, until the next such row.
+@derive(Copy)
+priv struct DatedRate { day: i64, rate: decimal.Decimal }
+
+/// The stored rates into one currency, by the currency they convert from, oldest first. Codes
+/// are compared exactly, letter case included, and a rate from a currency to itself is a rate
+/// like any other: the Ruby queries join on the raw text.
+priv struct RateTable { by_source: Map<str, Vec<DatedRate>> }
+
+/// The rates into `target`. When a pair and day are listed twice, the first is used.
+priv fn rates_into(target: str, quotes: [transfer.Quote]) -> RateTable {
+    let by_source: Map<str, Vec<DatedRate>> = Map.new()
+    for q in quotes {
+        if q.to == target { by_source.push_entry(q.from.clone(), DatedRate { day: q.date, rate: q.rate }) }
+    }
+    by_source.for_each_mut { _, rates => rates.sort_by { a, b => a.day.cmp(b.day) } }
+    RateTable { by_source }
+}
+
+/// The rate from `source` on exactly `day`, or 1 when none is stored.
+priv fn rate_on(table: RateTable, source: str, day: i64) -> decimal.Decimal {
+    let .Some(stored) = table.by_source.get_view(source) else { return decimal.Decimal.ONE }
+    let rates = stored.view_of()
+    let at = std.slice.partition_point(rates) { r => r.day < day }
+    if at < rates.len() && rates[at].day == day { rates[at].rate } else { decimal.Decimal.ONE }
+}
+
+/// The latest rate from `source` on or before `day`, or 1 when there is none that old.
+priv fn rate_as_of(table: RateTable, source: str, day: i64) -> decimal.Decimal {
+    let .Some(stored) = table.by_source.get_view(source) else { return decimal.Decimal.ONE }
+    let rates = stored.view_of()
+    let after = std.slice.partition_point(rates) { r => r.day <= day }
+    if after == 0 { return decimal.Decimal.ONE }
+    // Of two rates for one day the first listed counts.
+    let latest = rates[after - 1].day
+    rates[std.slice.partition_point(rates) { r => r.day < latest }].rate
+}
