@@ -14,7 +14,7 @@ Status: eight Blood 0.0.19 packages pass 309 tests: `money/` with `money/laws/` 
 | `fixtures/balance_forward.json` | 14 cases (19 runs with account variants) from `forward_calculator_test.rb` | Compared mechanically against the Ruby test file; an independent BigDecimal port passes all runs. Later reproduced case for case by `tools/oracle/balance_transcribe.rb` while the Ruby tests ran and passed |
 | `fixtures/balance_reverse.json` | 10 cases (13 runs) from `reverse_calculator_test.rb` | Recorded while the Ruby tests ran and passed |
 | `fixtures/balance_forward_oracle.json`, `fixtures/balance_reverse_oracle.json` | 337 ledgers through each calculator | Calculated by Rails, stored and read back from Postgres (`tools/oracle/balance_oracle.rb`) |
-| `fixtures/sheet.json`, `fixtures/sheet_oracle.json` | 14 cases from the balance sheet and chart tests, 452 from Rails, for `sheet/` (balance sheet and balance charts, 30 tests) | Written by `tools/oracle/sheet.rb`, which stops if Rails disagrees with a transcribed value |
+| `fixtures/sheet.json`, `fixtures/sheet_oracle.json` | 14 cases from the balance sheet and chart tests, 644 from Rails, for `sheet/` (balance sheet and balance charts, 32 tests) | Written by `tools/oracle/sheet.rb`, which stops if Rails disagrees with a transcribed value |
 | `spec/money.md` | Behaviour a `Money` port must reproduce | Corrected against the code |
 | `spec/balance_forward.md` | Forward calculator algorithm and the Postgres generated-column formulas | Corrected against the code |
 | `spec/balance_reverse.md` | Reverse calculator algorithm, its undefined cases, how to regenerate the fixtures | Every rule has an oracle case |

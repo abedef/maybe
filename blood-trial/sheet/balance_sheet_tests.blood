@@ -16,6 +16,10 @@ test "every account type is listed once, assets first, each with a name and key 
     assert names.len() == 9
 }
 
+test "an account is not syncing unless its caller says so" {
+    assert !account("a", .Depository, whole(0)).syncing
+}
+
 test "the current sheet uses the rates of the calendar's day" {
     let accounts = [Account { currency: "EUR", ..account("a", .Depository, whole(10)) }]
     let quotes = [rate("EUR", "USD", 5, whole(2)), rate("EUR", "USD", 6, whole(3))]

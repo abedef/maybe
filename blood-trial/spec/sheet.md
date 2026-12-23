@@ -64,7 +64,9 @@ for each day d:
 - **Months step from the day before**, so a short month moves all later ones: January 31, February 28, March 28.
 - **The rounding is not in the SQL.** The aliases `end_balance`, `end_cash_balance`, `start_balance` and `start_cash_balance` are also columns of `Balance` with a scale of 4, so ActiveRecord rounds what it reads. `end_holdings_balance` and `start_holdings_balance` are not columns and keep every digit.
 - A balance's own currency is not looked at.
-- The status of the accounts is not looked at here; callers choose the accounts.
+- The status of the accounts is not looked at here; callers choose the accounts. They are a set: an id given twice counts once.
+- A negative total that rounds to 0 is a negative zero in Ruby. It equals 0 and is formatted as 0, but its JSON amount is `"-0.0"`.
+- The interval is `1 day` unless given; an explicit `nil` means the period's own.
 - With no accounts there are no points at all. With accounts and no balances every point is 0.
 - The series' own trend compares its last point with its first. With no points it raises.
 
@@ -108,7 +110,7 @@ Not reproduced, because the port has no cache and no views. The first two were c
 10. **The dashboard raises for a family whose accounts are all disabled.** `series.trend` on an empty series raises `ActiveModel::ValidationError` (confirmed). The page draws the chart when `accounts.any?`, which counts disabled accounts, and the partial calls `series.trend` before its own check for `nil`, which can never be true (read from the views, not run).
 11. **`Accountable.balance_money(family)`** has no caller, and counts active accounts only where everything else counts drafts too. Not ported.
 
-What the columns allow and the models forbid: a null balance raises `TypeError`, an unknown type `NoMethodError`, a null currency gets a rate of 1.
+What the columns allow and the models forbid: a null balance raises `TypeError`, an unknown type `NoMethodError`, a null currency gets a rate of 1. An account whose status is null or unknown is hidden (checked by hand in Rails; the port cannot hold such a status).
 
 ## Regenerating the fixtures
 

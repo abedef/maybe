@@ -37,6 +37,7 @@ class SheetOracle
     chart_cases
     account_cases
     net_worth_cases
+    audit_cases
     write("sheet", "test", @tests)
     write("sheet_oracle", "oracle", @oracles)
   end
@@ -525,6 +526,191 @@ class SheetOracle
         currency = %w[USD EUR][@random.rand(2)]
         ask.("random #{i + 1}", random_accounts(@random.rand(1..5), from, to), from.iso8601, to.iso8601, currency: currency, rates: random_rates(from, to, currency))
       end
+    end
+
+    # --- oracle layer: cases added by the audit ------------------------------------------------
+    # They come last and have a random stream of their own, so the ids and inputs above stay put.
+
+    def audit_cases
+      @random = Random.new(20_251_223)
+      audit_sheets
+      audit_rounding
+      audit_days
+      audit_rates
+      audit_currencies
+      audit_accounts
+      audit_net_worth
+      40.times { |i| crumb_chart(i + 1) }
+      25.times { |i| mixed_sheet(i + 1) }
+      # 30 decimal places: more than the 28 a 96-bit decimal can have.
+      sheet("a product of 30 decimal places", [ [ "Depository", "0.0001", in_currency("EUR") ] ], rates: [ [ "EUR", "USD", TODAY.iso8601, "0.00000000000000000000000001" ] ])
+      # 900000000000000.0000499999999500: a 96-bit decimal keeps 13 of the places, which makes it a half.
+      chart("a hair under a half, 30 digits long", [ tracked("a1", "Depository", [ simple_row("2025-01-10", "900000000000000") ], currency: "EUR") ], "2025-01-10", "2025-01-10",
+            rates: [ [ "EUR", "USD", "2025-01-10", "1.0000000000000000000555555555" ] ])
+    end
+
+    def in_currency(code, **more) = { "currency" => code }.merge(more.transform_keys(&:to_s))
+
+    def audit_sheets
+      today = TODAY.iso8601
+      sheet("a group that cancels out beside one that does not", [ [ "Depository", "50.5" ], [ "Depository", "-50.5" ], [ "Crypto", "10" ] ])
+      sheet("both sides negative", [ [ "Depository", "-1.5" ], [ "Loan", "-2.25" ], [ "CreditCard", "-0.0001" ] ])
+      sheet("net worth of exactly zero", [ [ "Depository", "77.7777" ], [ "Loan", "77.7777" ] ])
+      sheet("equal totals keep the order of the types", [ [ "OtherAsset", "5" ], [ "Vehicle", "5" ], [ "Crypto", "5" ], [ "Depository", "5" ], [ "OtherLiability", "5" ], [ "CreditCard", "5" ] ])
+      sheet("only liabilities", [ [ "Loan", "1" ], [ "OtherLiability", "2" ] ])
+      sheet("a dozen accounts of two types, interleaved", Array.new(12) { |i| [ %w[Crypto Depository][i % 2], "#{12 - i}.#{i}" ] })
+      sheet("every status of every type, all syncing", Accountable::TYPES.product(%w[pending_deletion draft active disabled]).each_with_index.map { |(t, s), i| [ t, "#{i + 1}.1", { "status" => s, "syncing" => true } ] })
+      sheet("a draft account syncing", [ [ "Depository", "1", { "status" => "draft", "syncing" => true } ], [ "Loan", "2" ] ])
+      sheet("an account pending deletion syncing", [ [ "Depository", "1", { "status" => "pending_deletion", "syncing" => true } ], [ "Loan", "2" ] ])
+      sheet("nine of the largest amounts", Accountable::TYPES.map { |t| [ t, "999999999999999.9999" ] })
+      sheet("the largest negative amount", [ [ "Depository", "-999999999999999.9999" ], [ "Loan", "999999999999999.9999" ] ])
+      sheet("the smallest amount at a rate of ten decimals", [ [ "Depository", "0.0001", in_currency("EUR") ], [ "Crypto", "0.0003", in_currency("EUR") ] ], rates: [ [ "EUR", "USD", today, "0.0000000001" ] ])
+      sheet("a converted total is not rounded to cents", [ [ "Depository", "0.0001", in_currency("EUR") ], [ "Depository", "0.0001" ] ], rates: [ [ "EUR", "USD", today, "0.5" ] ])
+      sheet("groups that cancel out only after conversion", [ [ "Depository", "100", in_currency("EUR") ], [ "Crypto", "-125" ] ], rates: [ [ "EUR", "USD", today, "1.25" ] ])
+      sheet("a rate of zero leaves a side worth nothing", [ [ "Depository", "100", in_currency("EUR") ], [ "Crypto", "5", in_currency("EUR") ] ], rates: [ [ "EUR", "USD", today, "0" ] ])
+      sheet("a rate from a currency to itself on another day is not used", [ [ "Depository", "10" ] ], rates: [ [ "USD", "USD", (TODAY - 1).iso8601, "3" ], [ "USD", "USD", (TODAY + 1).iso8601, "4" ] ])
+      sheet("rates of three days, listed newest first", [ [ "Depository", "10", in_currency("EUR") ] ], rates: [ [ "EUR", "USD", (TODAY + 1).iso8601, "4" ], [ "EUR", "USD", today, "3" ], [ "EUR", "USD", (TODAY - 1).iso8601, "2" ] ])
+      sheet("codes with pattern characters match only themselves", [ [ "Depository", "1", in_currency("E_R") ], [ "Depository", "10", in_currency("E%") ], [ "Depository", "100", in_currency("EUR") ] ],
+            rates: [ [ "EUR", "USD", today, "2" ], [ "E%", "USD", today, "3" ] ])
+      sheet("codes with spaces match only themselves", [ [ "Depository", "1", in_currency("EUR ") ], [ "Depository", "10", in_currency(" EUR") ] ], rates: [ [ "EUR", "USD", today, "2" ], [ "EUR ", "USD", today, "5" ] ])
+      sheet("a target in another letter case is another target", [ [ "Depository", "10", in_currency("EUR") ] ], rates: [ [ "EUR", "usd", today, "2" ] ])
+      [ "Usd", "", " USD", "USD ", "US", "$" ].each { |code| sheet("family currency #{code.inspect}", [ [ "Depository", "10" ] ], currency: code, rates: [ [ "USD", "USD", today, "2" ] ]) }
+      %w[2024-12-31 2025-01-01 2025-02-28 2025-03-01 2100-02-28].each do |day|
+        near = Date.iso8601(day)
+        sheet("the rates around #{day}", [ [ "Depository", "10", in_currency("EUR") ] ], today: day, rates: [ [ "EUR", "USD", (near - 1).iso8601, "7" ], [ "EUR", "USD", day, "1.5" ], [ "EUR", "USD", (near + 1).iso8601, "9" ] ])
+      end
+    end
+
+    # One day whose cash and other balance start and end differently.
+    def moving(cash, other, cash_in, other_in, factor = 1)
+      row("2025-01-10", factor, start_cash_balance: cash, start_non_cash_balance: other, cash_inflows: cash_in, net_market_flows: other_in)
+    end
+
+    def audit_rounding
+      crumbs = lambda do |name, rate, rows, favorable: "up", type: "Investment"|
+        accounts = rows.each_with_index.map { |r, i| tracked("a#{i + 1}", type, [ r ], currency: "EUR") }
+        chart(name, accounts, "2025-01-10", "2025-01-11", favorable: favorable, rates: [ [ "EUR", "USD", "2025-01-01", rate ] ])
+      end
+      %w[up down].each do |favorable|
+        crumbs.("a negative crumb that rounds to zero, favorable #{favorable}", "0.4", [ moving("-0.0001", "0", "0", "0") ], favorable: favorable)
+        crumbs.("a positive crumb that rounds to zero, favorable #{favorable}", "0.4", [ moving("0.0001", "0", "0", "0") ], favorable: favorable)
+        crumbs.("a debt's crumb that rounds to zero, favorable #{favorable}", "0.4", [ moving("0.0001", "0", "0", "0", -1) ], favorable: favorable, type: "Loan")
+        crumbs.("a debt's half, favorable #{favorable}", "0.5", [ moving("0.0001", "0.0002", "0.0002", "0", -1) ], favorable: favorable, type: "Loan")
+        crumbs.("a day from a crumb below zero to one above, favorable #{favorable}", "0.4", [ moving("-0.0001", "0", "0.0002", "0") ], favorable: favorable)
+        crumbs.("a debt of nothing, favorable #{favorable}", "2", [ moving("0", "0", "0", "0", -1) ], favorable: favorable, type: "Loan")
+      end
+      crumbs.("the start rounds and the end does not", "0.5", [ moving("0.0001", "0.0003", "0.0001", "0.0001") ])
+      crumbs.("the end rounds and the start does not", "0.5", [ moving("0.0002", "0.0004", "0.0001", "0.0002") ])
+      crumbs.("a half of cash and a half of holdings make a whole balance", "0.5", [ moving("0.0001", "0.0001", "0", "0") ])
+      crumbs.("three halves", "0.5", [ moving("0.0001", "0", "0", "0"), moving("0.0001", "0", "0", "0"), moving("0.0001", "0", "0", "0") ])
+      crumbs.("halves of both signs cancel out", "0.5", [ moving("0.0001", "0.0001", "0", "0"), moving("-0.0001", "-0.0001", "0", "0") ])
+      crumbs.("an asset's half less a debt's", "0.5", [ moving("0.0003", "0", "0", "0"), moving("0.0002", "0", "0", "0", -1) ])
+      crumbs.("a hair under a half", "0.4999999999999999", [ moving("0.0001", "0.0001", "0", "0") ])
+      crumbs.("a hair over a half", "0.5000000000000001", [ moving("-0.0001", "-0.0001", "0", "0") ])
+      crumbs.("holdings keep twelve places", "0.33333333", [ moving("0", "0.0001", "0", "0.0001") ])
+      crumbs.("a negative rate turns a half around", "-0.5", [ moving("0.0001", "0.0001", "0", "0") ])
+    end
+
+    def audit_days
+      steps = [ tracked("a1", "Depository", [ simple_row("1999-12-31", 1), simple_row("2023-02-28", 2), simple_row("2024-02-28", 3), simple_row("2024-02-29", 4), simple_row("2024-12-31", 5), simple_row("2100-02-28", 6), simple_row("2100-03-01", 7) ]) ]
+      {
+        "1 month" => [ %w[2023-01-29 2023-04-30], %w[2023-01-30 2023-04-28], %w[2024-01-29 2024-04-29], %w[2024-01-30 2024-04-28], %w[2023-12-31 2024-03-29], %w[2024-10-31 2025-03-01], %w[2100-01-31 2100-04-30],
+                       %w[2000-01-31 2000-03-30], %w[2024-05-31 2024-06-29], %w[2024-05-31 2024-06-30], %w[2024-05-31 2024-07-01], %w[2024-12-01 2025-01-01], %w[9999-11-30 9999-12-31] ],
+        "1 week" => [ %w[2024-02-22 2024-02-29], %w[2024-02-23 2024-03-01], %w[2024-12-25 2025-01-01], %w[2100-02-22 2100-03-08], %w[2025-03-29 2025-04-01], %w[2025-10-20 2025-11-03] ],
+        "1 day" => [ %w[2100-02-27 2100-03-02], %w[2023-12-30 2024-01-02], %w[2025-03-29 2025-03-31], %w[2025-11-01 2025-11-03], %w[1999-12-30 2000-01-02] ]
+      }.each do |interval, spans|
+        spans.each { |from, to| chart("#{interval} from #{from} to #{to}, again", steps, from, to, interval: interval) }
+      end
+      chart("a balance between two weekly points", [ tracked("a1", "Depository", [ simple_row("2025-01-05", 5), simple_row("2025-01-09", 9), simple_row("2025-01-10", 10) ]) ], "2025-01-01", "2025-01-17", interval: "1 week")
+    end
+
+    def audit_rates
+      euros = tracked("a1", "Depository", [ simple_row("2025-01-10", 100), simple_row("2025-01-12", 200) ], currency: "EUR")
+      span = %w[2025-01-10 2025-01-13]
+      chart("rates into other targets are newer", [ euros ], *span, rates: [ [ "EUR", "USD", "2025-01-09", "2" ], [ "EUR", "GBP", "2025-01-11", "3" ], [ "GBP", "USD", "2025-01-12", "5" ], [ "USD", "EUR", "2025-01-12", "7" ] ])
+      chart("a rate that starts with the period's last day", [ euros ], *span, rates: [ [ "EUR", "USD", "2025-01-13", "2" ] ])
+      chart("a rate one day after the period", [ euros ], *span, rates: [ [ "EUR", "USD", "2025-01-14", "2" ] ])
+      chart("the rate moves while the balance stands still", [ tracked("a1", "Depository", [ simple_row("2025-01-01", 100) ], currency: "EUR") ], *span, rates: %w[10 11 12 13].map { |d| [ "EUR", "USD", "2025-01-#{d}", "1.#{d}" ] })
+      chart("a rate that drops to zero and comes back", [ euros ], *span, rates: [ [ "EUR", "USD", "2025-01-10", "2" ], [ "EUR", "USD", "2025-01-11", "0" ], [ "EUR", "USD", "2025-01-12", "3" ] ])
+      chart("one of three currencies has no rate", [ euros, tracked("a2", "Crypto", [ simple_row("2025-01-11", 10) ], currency: "GBP"), tracked("a3", "Loan", [ simple_row("2025-01-10", 7, -1) ], currency: "JPY") ], *span,
+            rates: [ [ "EUR", "USD", "2025-01-01", "1.1" ], [ "JPY", "USD", "2025-01-11", "0.0069" ] ])
+      chart("a balance that falls to zero stays there", [ tracked("a1", "Depository", [ simple_row("2025-01-10", 100), simple_row("2025-01-11", 0) ]) ], *span)
+      chart("a debt and an asset of the same size", [ tracked("a1", "Depository", [ simple_row("2025-01-10", 100) ]), tracked("a2", "Loan", [ simple_row("2025-01-10", 100, -1) ]) ], *span)
+      chart("from below zero to above", [ tracked("a1", "Depository", [ simple_row("2025-01-10", -100), simple_row("2025-01-11", 50) ]) ], "2025-01-10", "2025-01-11")
+      chart("from zero down", [ tracked("a1", "Depository", [ simple_row("2025-01-11", -50) ]) ], "2025-01-10", "2025-01-11")
+      chart("accounts whose balances start on different days", [ tracked("a1", "Depository", [ simple_row("2025-01-11", 1) ]), tracked("a2", "Crypto", [ simple_row("2025-01-12", 10) ]), tracked("a3", "Vehicle", [ simple_row("2025-01-20", 100) ]) ], *span)
+      chart("an overpaid card and an overdrawn account", [ tracked("a1", "CreditCard", [ simple_row("2025-01-10", -30, -1) ]), tracked("a2", "Depository", [ simple_row("2025-01-10", -20) ]) ], *span)
+      chart("the largest debt", [ tracked("a1", "Loan", [ simple_row("2025-01-10", "999999999999999.9999", -1) ]) ], "2025-01-10", "2025-01-10")
+      chart("from the smallest amount to a large one", [ tracked("a1", "Depository", [ simple_row("2025-01-10", "0.0001"), simple_row("2025-01-11", "9000") ]) ], "2025-01-10", "2025-01-11")
+      chart("codes with pattern characters match only themselves", [ tracked("a1", "Depository", [ simple_row("2025-01-10", 1) ], currency: "E_R"), tracked("a2", "Depository", [ simple_row("2025-01-10", 10) ], currency: "E%") ], *span,
+            rates: [ [ "EUR", "USD", "2025-01-10", "2" ], [ "E%", "USD", "2025-01-10", "3" ] ])
+    end
+
+    def audit_currencies
+      held = [ tracked("a1", "Investment", [ full_row("2025-01-10") ], currency: "EUR"), tracked("a2", "Loan", [ simple_row("2025-01-10", "2000.5", -1) ], currency: "EUR") ]
+      %w[EUR GBP JPY KWD CLF INR CHF BTC AUD].each do |code|
+        chart("into #{code}", held, "2025-01-10", "2025-01-11", target: code, rates: [ [ "EUR", code, "2025-01-10", "1.23456" ] ])
+      end
+      [ "Usd", "", " USD", "USD ", "US" ].each { |code| chart("target #{code.inspect}", held, "2025-01-10", "2025-01-10", target: code) }
+    end
+
+    def audit_accounts
+      ask = lambda do |name, account, from, to, interval: nil, rates: []|
+        oracle("account_series", name, { "accounts" => [ account ], "rates" => rates, "start_date" => from, "end_date" => to, "interval" => interval })
+      end
+      card = [ simple_row("2025-01-10", 500, -1), simple_row("2025-01-11", 0, -1), simple_row("2025-01-12", -20, -1) ]
+      ask.("a card paid off and overpaid", tracked("a1", "CreditCard", card), "2025-01-10", "2025-01-12")
+      ask.("a liability whose rows kept the default factor", tracked("a1", "Loan", [ simple_row("2025-01-10", 500) ]), "2025-01-09", "2025-01-10")
+      ask.("an asset whose rows are those of a debt", tracked("a1", "Vehicle", [ simple_row("2025-01-10", 500, -1) ]), "2025-01-09", "2025-01-10")
+      ask.("a lower-case account currency", tracked("a1", "Depository", [ simple_row("2025-01-10", 5) ], currency: "eur"), "2025-01-10", "2025-01-11", rates: [ [ "eur", "eur", "2025-01-10", "2" ], [ "EUR", "EUR", "2025-01-10", "3" ] ])
+      ask.("an account in yen", tracked("a1", "Depository", [ simple_row("2025-01-10", "1234567.5") ], currency: "JPY"), "2025-01-09", "2025-01-10")
+      ask.("no balances at all", tracked("a1", "OtherLiability", []), "2025-01-09", "2025-01-11")
+      ask.("366 days ending on a leap day", tracked("a1", "Depository", card.map { |d, _, *n| [ d, 1, *n ] }), "2023-03-01", "2024-02-29")
+      ask.("367 days ending on a leap day", tracked("a1", "Depository", []), "2023-02-28", "2024-02-29")
+      %w[draft disabled pending_deletion].each { |status| ask.("a #{status} account has a chart", tracked("a1", "CreditCard", card, status: status), "2025-01-10", "2025-01-12") }
+    end
+
+    def audit_net_worth
+      ask = lambda do |name, accounts, currency: "USD", rates: []|
+        oracle("net_worth_series", name, { "currency" => currency, "accounts" => accounts, "rates" => rates, "start_date" => "2025-01-09", "end_date" => "2025-01-11" })
+      end
+      types = Accountable::TYPES.each_with_index.map { |t, i| tracked("a#{i + 1}", t, [ simple_row("2025-01-10", 2**i, i < 6 ? 1 : -1) ]) }
+      ask.("one of every type", types)
+      ask.("every type with statuses in turn", types.each_with_index.map { |a, i| a.merge("status" => %w[active disabled draft pending_deletion][i % 4]) })
+      ask.("a currency nobody knows", types.first(1), currency: "XXQ")
+      ask.("a currency nobody knows and only disabled accounts", [ types.first.merge("status" => "disabled") ], currency: "XXQ")
+      ask.("only debts", types.last(3))
+      ask.("into yen at a rate that starts late", types.first(2), currency: "JPY", rates: [ [ "USD", "JPY", "2025-01-11", "150.123456" ] ])
+      ask.("a disabled account's currency has the only rate", [ types[0], types[1].merge("currency" => "EUR", "status" => "disabled") ], rates: [ [ "EUR", "USD", "2025-01-01", "2" ] ])
+    end
+
+    # Amounts of a few ten-thousandths at rates that leave halves: most totals need rounding.
+    def crumb_chart(number)
+      from = Date.new(2025, 1, 30)
+      to = from + @random.rand(3)
+      accounts = Array.new(@random.rand(1..3)) do |i|
+        factor = @random.rand(3).zero? ? -1 : 1
+        rows = (from - 1..to).filter_map do |date|
+          next if @random.rand(3).zero?
+          crumb = -> { (BigDecimal(@random.rand(-9..9)) / 10_000).then { |n| n.zero? ? "0" : n.to_s("F") } }
+          row(date.iso8601, factor, start_cash_balance: crumb.(), start_non_cash_balance: crumb.(), cash_inflows: crumb.().delete("-"), net_market_flows: crumb.(), cash_adjustments: crumb.())
+        end
+        tracked("a#{i + 1}", factor == 1 ? "Investment" : "Loan", rows, currency: %w[EUR GBP][@random.rand(2)])
+      end
+      rates = %w[EUR GBP].product((from - 1..to).to_a).filter_map do |code, date|
+        [ code, "USD", date.iso8601, %w[0.5 0.25 0.05 1.5 0.35 0.499 0.4][@random.rand(7)] ] if @random.rand(3).positive?
+      end
+      chart("crumbs #{number}", accounts, from.iso8601, to.iso8601, favorable: %w[up down][@random.rand(2)], rates: rates)
+    end
+
+    def mixed_sheet(number)
+      codes = %w[USD EUR GBP JPY KWD usd]
+      currency = codes[@random.rand(5)]
+      list = Array.new(@random.rand(2..12)) do
+        [ Accountable::TYPES[@random.rand(9)], random_amount(9), in_currency(codes[@random.rand(6)], syncing: @random.rand(10).zero?, status: %w[active active draft disabled pending_deletion][@random.rand(5)]) ]
+      end
+      rates = codes.product(codes, [ -1, 0, 1 ]).filter_map { |from, to, offset| [ from, to, (TODAY + offset).iso8601, random_rate ] if @random.rand(4).zero? }
+      sheet("mixed #{number}", list, currency: currency, rates: rates)
     end
 
     # --- writing ------------------------------------------------------------------------------

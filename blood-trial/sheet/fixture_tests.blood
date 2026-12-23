@@ -9,7 +9,7 @@ namespace sheet
 priv struct Tally { cases: u64 = 0, skipped: u64 = 0, fields: u64 = 0 }
 
 @derive(Copy, Eq, Show)
-priv enum Refusal { Null, UnknownType, TooPrecise }
+priv enum Refusal { Null, UnknownType, TooPrecise, RoundedTwice }
 
 priv struct Skip { id: str, refusal: Refusal, reason: str }
 
@@ -21,6 +21,8 @@ priv fn skip_list() -> Vec<Skip> {
         Skip { id: "sheet-balance-sheet-053", refusal: .Null, reason: "a null currency, which the Account model forbids: `Account.currency` is not optional" },
         Skip { id: "sheet-balance-sheet-054", refusal: .UnknownType, reason: "an account type that does not exist: Ruby raises NoMethodError, `balance.AccountKind` has no such value" },
         Skip { id: "sheet-balance-sheet-055", refusal: .TooPrecise, reason: "a total of 34 digits: `Decimal` rounds it to 28" },
+        Skip { id: "sheet-balance-sheet-192", refusal: .TooPrecise, reason: "a total of 30 decimal places: `Decimal` has 28, so it is zero" },
+        Skip { id: "sheet-chart-340", refusal: .RoundedTwice, reason: "a total of 30 digits: `Decimal` rounds it to 28, up to a half, which then rounds up once more" },
     ]
 }
 
@@ -134,6 +136,12 @@ priv fn read_interval(input: std.json.Value) -> Option<series.Interval> fails { 
     }
     fail BadFixture { why: "${given.encode()} is not an interval" }
 }
+
+// A negative amount that rounds to zero stays negative in Ruby, which writes "-0.0". A Decimal
+// has no such number. The JSON texts are otherwise the same, and a test counts the ones with it.
+priv const NEGATIVE_ZERO: str = r#""amount":"-0.0""#
+
+priv const PLAIN_ZERO: str = r#""amount":"0.0""#
 
 // --- comparing -------------------------------------------------------------------------------
 
@@ -311,7 +319,11 @@ priv fn check_series(label: str, s: series.Series<money.Money>, want: std.json.V
                 std.test.assert_msg(s.points.is_empty(), here)
                 check_text(here, "ActiveModel::ValidationError", values[i])?
             },
-            "json" => check_text(here, s.to_json()?, values[i])?,
+            "json" => {
+                let expected = as_text(values[i])?.replace(NEGATIVE_ZERO, PLAIN_ZERO)
+                let got = s.to_json()?
+                if got != expected { std.test.fail_msg("$here: got $got, want $expected") }
+            },
             "size" => std.test.assert_msg(values[i].as_u64() == Option.Some(s.points.len()), here),
             "first_value" => check_number(here, s.points[0].value.amount, values[i])?,
             "last_values" => {
@@ -412,23 +424,41 @@ priv fn check_raises(id: str, case: std.json.Value, want: std.json.Value) -> u64
 
 priv fn check_skipped(skip: Skip, case: std.json.Value)
     needs { std.test.Asserts, money.Currencies }
-    fails { BadFixture, Malformed, transfer.UnknownAccountStatus, money.UnknownCurrency, std.Overflow }
+    fails { BadFixture, Malformed, transfer.UnknownAccountStatus, money.UnknownCurrency, series.InvalidPeriod, std.Overflow }
 {
     let refusal: Option<Refusal> = try {
         let input = member(case, "input")?
         let histories = read_histories(input)?
-        let accounts = [h.account.clone() for h in histories]
-        let total = BalanceSheet.on(day(text(input, "today")?)?, accounts, "USD", read_quotes(input)?)?.assets.total.amount
-        let written = text(item(member(member(case, "expected")?, "classification_groups")?, 0)?, "total")?
-        let exact = try { decimal.Decimal.parse_exact(written)?; true } catch { decimal.Inexact { .. } => false, _ => ? }
-        let rounded = decimal.Decimal.parse(written)?
-        if !exact && total == rounded { .Some(.TooPrecise) } else { .None }
+        if text(case, "op")? == "chart" {
+            let s = read_chart(input, read_period(input)?, read_interval(input)?)?.series(.Balance, histories, read_quotes(input)?)?
+            let written = number(first_value(member(member(case, "expected")?, "balance")?)?)?
+            // One unit of the last place too much.
+            let off = s.points[0].value.amount.checked_sub(written)?
+            if off == decimal.Decimal.parse("0.0001")? { .Some(.RoundedTwice) } else { .None }
+        } else {
+            sheet_refusal(case, input, histories)?
+        }
     } catch {
         NullField { .. } => .Some(.Null),
         balance.UnknownAccountKind { .. } => .Some(.UnknownType),
         _ => ?,
     }
     std.test.assert_msg(refusal == Option.Some(skip.refusal), "${skip.id} is no longer refused as listed (${skip.reason})")
+}
+
+priv fn first_value(shown: std.json.Value) -> str fails { BadFixture } { as_text(item(member(shown, "values")?, 0)?)? }
+
+// How a balance sheet differs from the one Rails made, if it does.
+priv fn sheet_refusal(case: std.json.Value, input: std.json.Value, histories: Vec<History>) -> Option<Refusal>
+    needs { money.Currencies }
+    fails { BadFixture, Malformed, money.UnknownCurrency, std.Overflow }
+{
+    let accounts = [h.account.clone() for h in histories]
+    let total = BalanceSheet.on(day(text(input, "today")?)?, accounts, "USD", read_quotes(input)?)?.assets.total.amount
+    let written = text(item(member(member(case, "expected")?, "classification_groups")?, 0)?, "total")?
+    let exact = try { decimal.Decimal.parse_exact(written)?; true } catch { decimal.Inexact { .. } => false, _ => ? }
+    let rounded = decimal.Decimal.parse(written)?
+    if !exact && total == rounded { .Some(.TooPrecise) } else { .None }
 }
 
 priv fn skip_of(id: str) -> Option<Skip> {
@@ -480,24 +510,39 @@ test "fixture: the cases of the Ruby tests" {
 }
 
 test "fixture: every oracle case belongs to one of the tests below" {
-    provide { std.sys.SystemFs } { assert case_count("sheet_oracle.json")? == 135 + 223 + 46 + 7 + 41 }
+    provide { std.sys.SystemFs } { assert case_count("sheet_oracle.json")? == 192 + 340 + 57 + 7 + 48 }
 }
 
 test "fixture: balance sheets from Rails" {
-    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "balance_sheet")? == Tally { cases: 131, skipped: 4, fields: 5703 } }
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "balance_sheet")? == Tally { cases: 187, skipped: 5, fields: 7862 } }
 }
 
 test "fixture: charts from Rails" {
-    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "chart")? == Tally { cases: 223, fields: 5626 } }
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "chart")? == Tally { cases: 339, skipped: 1, fields: 8585 } }
 }
 
 test "fixture: charts of one account from Rails" {
     provide { std.sys.SystemFs } {
-        assert run("sheet_oracle.json", "account_series")? == Tally { cases: 46, fields: 1126 }
+        assert run("sheet_oracle.json", "account_series")? == Tally { cases: 57, fields: 1417 }
         assert run("sheet_oracle.json", "account_view")? == Tally { cases: 7, fields: 31 }
     }
 }
 
 test "fixture: net worth charts from Rails" {
-    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "net_worth_series")? == Tally { cases: 41, fields: 352 } }
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "net_worth_series")? == Tally { cases: 48, fields: 407 } }
+}
+
+test "fixture: Rails writes a negative zero in 20 of the JSON texts" {
+    provide { std.sys.SystemFs } {
+        let cases = member(std.json.Value.parse(std.sys.Fs.read_text(fixture_path("sheet_oracle.json"))?)?, "cases")?.clone()
+        let found: u64 = 0
+        for i in 0..cases.len() {
+            let want = member(item(cases, i)?, "expected")?
+            for name in VIEWS {
+                let .Some(shown) = want.get_view(name) else { continue }
+                if shown.get_view("json") is .Some(json) && as_text(json)?.contains(NEGATIVE_ZERO) { found += 1 }
+            }
+        }
+        assert found == 20
+    }
 }
