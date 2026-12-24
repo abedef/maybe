@@ -37,9 +37,11 @@ priv fn strong(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_c
 
 @derive(Copy, Eq) priv enum Weight { Primary, Danger, Plain, Quiet }
 
+/// What a button's label is set in. A label is one line: a name in it is cut with `fitted`.
+priv const BUTTON_FONT: ui.Font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+
 priv fn button<M>(mut v: ui.View<M>, key: str, label: str, weight: Weight, k: Look, move msg: M) {
-    let font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
-    let base = ui.Style.plain().with_font(font).with_radius(6.0).with_pad_xy(if weight is .Quiet { 8.0 } else { 14.0 }, 6.0)
+    let base = ui.Style.plain().with_font(BUTTON_FONT).with_radius(6.0).with_pad_xy(if weight is .Quiet { 8.0 } else { 14.0 }, 6.0)
     let style = match weight {
         .Primary => base.with_bg(k.accent).with_color(k.on_accent).with_hover_bg(k.accent.with_alpha(0.85)),
         .Danger => base.with_bg(k.warn).with_color(k.on_accent).with_hover_bg(k.warn.with_alpha(0.85)),

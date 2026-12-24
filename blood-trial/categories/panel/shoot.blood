@@ -5,6 +5,7 @@ namespace categories.panel
 
 priv const WIDTH: f32 = 1040.0
 priv const HEIGHT: f32 = 820.0
+priv const NARROW: f32 = 760.0
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -65,7 +66,45 @@ priv fn shoot_all(dir: str) -> bool needs { ui.WindowHost, categories.Categories
         act(mut s, .Category(.Toggle))
         act(mut s, .Tags(.Filter("")))
     }
-    fine
+    s.dark = false
+    shoot_narrow(mut s, dir) && fine
+}
+
+priv const LONG_NAME: str = "Supercalifragilisticexpialidocious-Supercalifragilisticexpialidocious-Supercalifragilisticexpialidocious"
+priv const EMOJI_NAME: str = "🍕🍔🌮 Eating out 🥗🍣🍜 and 👨‍👩‍👧 family treats 🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉"
+priv const ARABIC_NAME: str = "مطاعم ومقاهي ووجبات سريعة ومشتريات البقالة الأسبوعية والشهرية لجميع أفراد الأسرة"
+priv const CAPITAL_NAME: str = "WWWWWWWW MMMMMMMM WWWWWWWW MMMMMMMM WWWWWWWW MMMMMMMM"
+
+/// Long, emoji and right-to-left names in a window 760 points wide: the list, then the question
+/// before a deletion with a long replacement beside both pickers.
+priv fn shoot_narrow(mut s: Demo, dir: str) -> bool needs { ui.WindowHost, categories.Categories } {
+    add_hard_names(mut s)
+    let fine = shoot_at(s, "$dir/narrow-list.png", NARROW)
+    ask_about_hard_names(mut s)
+    shoot_at(s, "$dir/narrow-delete.png", NARROW) && fine
+}
+
+/// Adds categories and tags with names that are hard to fit.
+priv fn add_hard_names(mut s: Demo) needs { categories.Categories } {
+    for name in [LONG_NAME, EMOJI_NAME, ARABIC_NAME, "מסעדות ובתי קפה", CAPITAL_NAME] {
+        let steps: Vec<Msg> = [.New, .Name(name.clone()), .Submit]
+        for msg in move steps { act(mut s, .Panel(move msg)) }
+        act(mut s, .Tags(.Filter(name.clone())))
+        act(mut s, .Tags(.Create))
+    }
+    let steps: Vec<Msg> = [.New, .Name("$ARABIC_NAME تحت"), .Parent(.Choose(named(s, ARABIC_NAME))), .Submit]
+    for msg in move steps { act(mut s, .Panel(move msg)) }
+    let _ = categories.answer(.Categorize { transactions: [1, 2, 3], category: named(s, LONG_NAME) })
+    act(mut s, .Panel(.Refresh))
+}
+
+/// Opens the question about the longest name, with a wide replacement, and types into both pickers.
+priv fn ask_about_hard_names(mut s: Demo) needs { categories.Categories } {
+    act(mut s, .Panel(.Delete(named(s, LONG_NAME) ?? categories.CategoryId { n: 0 })))
+    act(mut s, .Panel(.Replacement(.Choose(named(s, CAPITAL_NAME)))))
+    if !s.category.open { act(mut s, .Category(.Toggle)) }
+    act(mut s, .Category(.Filter("تحت")))
+    act(mut s, .Tags(.Filter("$EMOJI_NAME more")))
 }
 
 priv fn named(s: Demo, name: str) -> Option<categories.CategoryId> {
@@ -76,11 +115,13 @@ priv fn named(s: Demo, name: str) -> Option<categories.CategoryId> {
     .None
 }
 
-priv fn shoot(s: Demo, path: str) -> bool needs { ui.WindowHost } {
-    let window = ui.Window.open(WIDTH, HEIGHT, "Categories", if s.dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
+priv fn shoot(s: Demo, path: str) -> bool needs { ui.WindowHost } { shoot_at(s, path, WIDTH) }
+
+priv fn shoot_at(s: Demo, path: str, width: f32) -> bool needs { ui.WindowHost } {
+    let window = ui.Window.open(width, HEIGHT, "Categories", if s.dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
     defer window.close()
     if !window.is_open() { return false }
-    let scene = ui.Scene.open<DemoMsg>(1024, WIDTH, HEIGHT)
+    let scene = ui.Scene.open<DemoMsg>(1024, width, HEIGHT)
     for _ in 0u64..3 {
         scene.invalidate()
         let kind = scene.step_host_with(s, mut window, draw_demo)

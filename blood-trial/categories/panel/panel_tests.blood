@@ -157,6 +157,34 @@ test "a second press before the answer does nothing" {
     }
 }
 
+test "while an answer is awaited the button says so, and says what it does again after a refusal" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        assert text(d, form_button("save")) == .Some("Create category")
+        type_text(mut d, "Rent")
+        press(mut d, form_button("save"))
+        assert text(d, form_button("save")) == .Some("Saving…") && d.state.panel.form.sent
+        settle(mut d)
+        assert text(d, form_button("save")) == .Some("Create category") && text(d, form_at().child("error")) is .Some(_) && !d.state.panel.form.sent
+        press(mut d, form_button("cancel"))
+        press(mut d, listed(1).child("edit"))
+        assert text(d, form_button("save")) == .Some("Save")
+        press(mut d, form_button("save"))
+        assert text(d, form_button("save")) == .Some("Saving…")
+        settle(mut d)
+        assert !d.state.panel.form.open
+
+        press(mut d, listed(1).child("delete"))
+        let confirm = removal_at().child("buttons").child("confirm")
+        assert text(d, confirm) == .Some("Delete and leave uncategorized")
+        press(mut d, confirm)
+        assert text(d, confirm) == .Some("Deleting…") && text(d, removal_at().child("buttons").child("keep")) == .Some("Cancel")
+        settle(mut d)
+        assert text(d, confirm) is .None && rows(d).len() == 4
+    }
+}
+
 test "deleting asks under the row, and nothing happens until it is confirmed" {
     provide { categories.Categories.Memory(stocked()?) } {
         let d = open_desk()

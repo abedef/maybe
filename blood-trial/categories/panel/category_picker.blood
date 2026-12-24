@@ -60,11 +60,12 @@ pub fn draw_category_picker(p: CategoryPicker, choices: [categories.Category], n
     v.col("picker", ui.Box { gap: 4.0 }) { mut v =>
         let closed = v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_pad_xy(10.0, 0.0).with_hover_border(k.quiet))
         let name = if at is .Some(i) { choices[i].name.clone() } else { none.clone() }
-        v.row("current", ui.Box { h: .Fixed(34.0), gap: 8.0, align: .Center, style: closed }) { mut v =>
+        // Rows are as high as their names need: a long one goes on to a second line, not out of the row.
+        v.row("current", ui.Box { min_h: 34.0, gap: 8.0, align: .Center, style: closed }) { mut v =>
             v.on_click(.Toggle)
             v.describe(if p.open { ui.EXPANDED } else { 0 }, name)
             dot(mut v, if at is .Some(i) { choices[i].color } else { categories.UNCATEGORIZED }, 10.0)
-            v.text_box("name", name, .Fill, .Hug, v.style(ink(k.text, 13.0)))
+            v.text_box("name", short(name, NAME_CELLS), .Fill, .Hug, v.style(ink(k.text, 13.0)))
             v.text_box("arrow", if p.open { "▴" } else { "▾" }, .Hug, .Hug, v.style(ink(k.quiet, 16.0)))
         }
         if !p.open { return }
@@ -81,7 +82,7 @@ pub fn draw_category_picker(p: CategoryPicker, choices: [categories.Category], n
         v.scroll("choices", ui.Box { h: .Fixed(height), style: menu }) { mut v =>
             if all {
                 let chosen = at is .None
-                v.row("none", ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
+                v.row("none", ui.Box { min_h: 28.0, gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
                     v.on_click(.Choose(.None))
                     v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, none)
                     dot(mut v, categories.UNCATEGORIZED, 10.0)
@@ -94,15 +95,15 @@ pub fn draw_category_picker(p: CategoryPicker, choices: [categories.Category], n
                 let x: view categories.Category = choices[found[n]]
                 let above = parent_in(choices, x)
                 let chosen = at == .Some(found[n])
-                v.row_at("choice", n, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
+                v.row_at("choice", n, ui.Box { min_h: 28.0, gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
                     v.on_click(.Choose(.Some(x.id)))
                     let under = if above is .Some(i) { "${x.name}, under ${choices[i].name}" } else { x.name.clone() }
                     v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, under)
                     // Indenting says enough while the parent is right above.
                     if above is .Some(_) && all { v.spacer("indent", .Fixed(12.0), .Fixed(1.0)) }
                     dot(mut v, x.color, 10.0)
-                    v.text_box("name", x.name, .Fill, .Hug, v.style(ink(k.text, 13.0)))
-                    if above is .Some(i) && !all { v.text_box("under", choices[i].name, .Hug, .Hug, v.style(ink(k.quiet, 11.0))) }
+                    v.text_box("name", short(x.name, NAME_CELLS), .Fill, .Hug, v.style(ink(k.text, 13.0)))
+                    if above is .Some(i) && !all { v.text_box("under", short(choices[i].name, 14), .Hug, .Hug, v.style(ink(k.quiet, 11.0))) }
                 }
             }
         }

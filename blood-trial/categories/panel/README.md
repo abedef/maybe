@@ -13,7 +13,7 @@ like `screen/`. A package of its own because `ui` brings in native code, which t
 | `shoot.blood` | `main`, which writes pictures of the demo |
 
 ```sh
-blood build categories.panel.main -o /tmp/shoot && /tmp/shoot DIR   # nine PNGs, light and dark; macOS
+blood build categories.panel.main -o /tmp/shoot && /tmp/shoot DIR   # eleven PNGs; macOS only
 ```
 
 - `update` returns the field that should have the keyboard now, if that changed; `Field.id(at)` turns it into an id
@@ -25,6 +25,21 @@ blood build categories.panel.main -o /tmp/shoot && /tmp/shoot DIR   # nine PNGs,
   but close the list when nothing was typed or nothing matches.
 - `TagPicker.update` returns the request for a tag to create. Call `catch_up` with every new catalog: it
   chooses the tag once it exists and lets go of deleted ones.
-- An answer may come late. A second press is ignored until it arrives, and it does not touch a form opened since.
+- An answer may come late. Until it arrives the button reads "Saving…" or "Deleting…" and a second press is
+  ignored; the answer does not touch a form opened since.
+- **Long names.** A name is shown whole up to 40 cells (`ui.tokens.fit`: a Latin letter is one cell, most
+  emoji and ideographs two) and cut at the end with an ellipsis beyond that, between characters as a person
+  sees them. In the list, the pickers and sentences it may go on to further lines, and rows grow with it.
+  In a button it is one line, cut by its measured width (`fitted`). The budgets are for a panel 440 points
+  wide and a form 230 points wide inside, which is the demo in a window of 760 points; nothing is known
+  about narrower ones. The badge shows the first character as a person sees it, so a whole emoji.
+- Right-to-left names are passed to `ui` as they are: the order of the characters on screen is its doing,
+  and the ellipsis is put at the end of the text as stored.
+
+The last two pictures, `narrow-list.png` and `narrow-delete.png`, are of long, emoji, Arabic and Hebrew names
+in a window 760 points wide. Blood 0.0.19's `ui` has no window host on Linux without the Wayland, XCB and
+xkbcommon headers, so there the program builds and writes nothing. `narrow_tests.blood` checks the same
+scenes without pictures: `ui.lint_layout` reports no text wider than its box, nothing cut off and nothing
+overlapping, and every part of a row is inside its row.
 
 21 tests, by clicks and keys on the demo in `ui`'s headless window (`desk_tests.blood`).
