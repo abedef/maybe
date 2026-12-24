@@ -286,10 +286,9 @@ public enum StatementParser {
         for line in lines where number == nil {
             if let index = line.index(of: ["account", "number"]) { number = lastDigits(line.words.dropFirst(index + 2).map(\.text).joined()) }
         }
-        warnings += check(opening: opening, closing: closing, change: -found.reduce(0) { $0 + $1.amount })
-        return Statement(bank: "RBC", accountNumber: number, accountKind: .depository, currency: currency(lines),
+        return check(Statement(bank: "RBC", accountNumber: number, accountKind: .depository, currency: currency(lines),
                          openingBalance: opening, openingDate: period.start, closingBalance: closing, closingDate: period.end,
-                         lines: found, warnings: warnings)
+                         lines: found, warnings: warnings))
     }
 
     // MARK: Credit cards
@@ -338,21 +337,24 @@ public enum StatementParser {
         for line in lines where number == nil {
             if let match = line.text.firstMatch(of: #/[0-9]{4} ?[0-9]{2}[*xX]{2} ?[*xX]{4} ?([0-9]{4})/#) { number = String(match.1) }
         }
-        return Statement(bank: "RBC", accountNumber: number, accountKind: .creditCard, currency: currency(lines),
+        return check(Statement(bank: "RBC", accountNumber: number, accountKind: .creditCard, currency: currency(lines),
                          openingBalance: opening, openingDate: period.start, closingBalance: closing, closingDate: period.end,
-                         lines: found, warnings: check(opening: opening, closing: closing, change: found.reduce(0) { $0 + $1.amount }))
+                         lines: found))
     }
 
     // MARK: Shared
 
-    /// Compares the rows with the statement's own balances. `change` is how much the rows move the balance.
-    private static func check(opening: Decimal?, closing: Decimal?, change: Decimal) -> [String] {
-        guard let opening, let closing else {
-            return ["The opening or closing balance could not be found, so the rows could not be checked. Compare them with the statement."]
+    /// Says what is wrong when the rows don't lead from the opening balance to the closing one.
+    private static func check(_ statement: Statement) -> Statement {
+        var statement = statement
+        guard let opening = statement.openingBalance, let closing = statement.closingBalance, let change = statement.change else {
+            statement.warnings.append("The opening or closing balance could not be found, so the rows could not be checked. Compare them with the statement.")
+            return statement
         }
-        let expected = closing - opening
-        if expected == change { return [] }
-        return ["The rows don't add up. The balance went from \(opening.plain) to \(closing.plain), a change of \(expected.plain), but the rows add up to \(change.plain). A row may be missing or misread."]
+        if !statement.addsUp {
+            statement.warnings.append("The rows don't add up. The balance went from \(opening.plain) to \(closing.plain), a change of \((closing - opening).plain), but the rows add up to \(change.plain). A row may be missing or misread.")
+        }
+        return statement
     }
 
     private static func lastDigits(_ text: String) -> String? {
@@ -365,5 +367,18 @@ public enum StatementParser {
     private static func currency(_ lines: [Line]) -> String {
         let isUS = lines.prefix { $0.page == lines[0].page }.contains { $0.has("u.s", "personal") || $0.has("us", "personal") || $0.has("u.s", "dollar") && ($0.has("account") || $0.has("visa")) }
         return isUS ? "USD" : "CAD"
+    }
+}
+
+extension Statement {
+    /// How much the rows move the balance: a purchase raises what is owed on a card and lowers a bank account.
+    var change: Decimal? {
+        accountKind.map { kind in lines.reduce(0) { $0 + $1.amount } * (kind.classification == .liability ? 1 : -1) }
+    }
+
+    /// Whether the rows lead from the opening balance to the closing one.
+    public var addsUp: Bool {
+        guard let openingBalance, let closingBalance, let change else { return false }
+        return closingBalance - openingBalance == change
     }
 }

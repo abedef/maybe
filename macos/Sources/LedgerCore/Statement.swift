@@ -83,4 +83,12 @@ extension Account {
         get { details[Account.statementNumbersKey]?.split(separator: ",").map(String.init) ?? [] }
         set { details[Account.statementNumbersKey] = newValue.isEmpty ? nil : newValue.joined(separator: ",") }
     }
+
+    private static let firstStatementKey = "first_statement"
+
+    /// When the earliest imported statement with an opening balance starts.
+    var firstStatement: Day? {
+        get { details[Account.firstStatementKey].flatMap(Day.init(iso:)) }
+        set { details[Account.firstStatementKey] = newValue?.description }
+    }
 }

@@ -141,6 +141,54 @@ final class StatementParserTests: XCTestCase {
         XCTAssertEqual(try statement("RBC U.S. Dollar Visa Example").currency, "USD")
     }
 
+    /// A statement that is imported twice adds nothing the second time, and finds its account by itself.
+    func testStatementGoesThroughTheImport() throws {
+        var page = bankTop()
+        page.line(170, (40, "16 Dec"), (110, "Interac purchase"), (-370, "95.50"), (-570, "904.50"))
+        page.line(182, (40, "2 Jan"), (110, "Payroll Deposit"), (-470, "1,500.00"), (-570, "2,404.50"))
+        page.line(194, (110, "Closing balance"), (-570, "$2,404.50"))
+        let statement = try StatementParser.parse(page.words)
+        XCTAssertTrue(statement.addsUp)
+        var book = Book(currency: "CAD")
+        var draft = try ImportDraft(fileName: "s.pdf", statement: statement, book: book)
+        for key in draft.accountKeys { draft.accountTargets[key] = .create }
+        draft.suggestTargets(book)
+        draft.findDuplicates(in: book)
+        try draft.apply(to: &book, today: today)
+        let account = try XCTUnwrap(book.accounts.all.first)
+        XCTAssertEqual(account.kind, .depository)
+        XCTAssertEqual(Snapshot(book: book, today: today).currentBalance(account.id), d("2404.5"))
+
+        var again = try ImportDraft(fileName: "s.pdf", statement: statement, book: book)
+        XCTAssertEqual(again.accountTargets.values.first, .existing(account.id))
+        again.findDuplicates(in: book)
+        XCTAssertEqual(again.includedRows.count, 0)
+    }
+
+    /// The order in which statements are imported must not change the balance.
+    func testOlderStatementImportedLater() throws {
+        func statement(_ opening: Decimal, _ start: Day, _ closing: Decimal, _ rows: [(Day, Decimal)]) -> Statement {
+            Statement(bank: "RBC", accountNumber: "0199", accountKind: .creditCard, currency: "CAD", openingBalance: opening, openingDate: start,
+                      closingBalance: closing, closingDate: start + 30, lines: rows.map { .init(date: $0.0, amount: $0.1, name: "SHOP \($0.1)") })
+        }
+        // The first row of the later statement is from before its period, and from before the older one's rows.
+        let later = statement(150, Day(2024, 12, 10), 190, [(Day(2024, 11, 5), 30), (Day(2024, 12, 15), 10)])
+        let older = statement(100, Day(2024, 11, 10), 150, [(Day(2024, 11, 20), 70), (Day(2024, 12, 1), -20)])
+        for order in [[later, older], [older, later]] {
+            var book = Book(currency: "CAD")
+            for statement in order {
+                XCTAssertTrue(statement.addsUp)
+                var draft = try ImportDraft(fileName: "s.pdf", statement: statement, book: book)
+                for key in draft.unresolvedAccounts { draft.accountTargets[key] = .create }
+                draft.findDuplicates(in: book)
+                try draft.apply(to: &book, today: today)
+            }
+            let account = try XCTUnwrap(book.accounts.all.first)
+            XCTAssertEqual(book.accounts.all.count, 1)
+            XCTAssertEqual(Snapshot(book: book, today: today).currentBalance(account.id), 190)
+        }
+    }
+
     func testOtherFilesAreRefused() {
         var page = Page()
         page.line(20, (40, "Some other bank"))

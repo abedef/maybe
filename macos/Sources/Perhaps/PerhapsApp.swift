@@ -57,7 +57,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(model.snapshot == nil)
             Divider()
-            Button("Import CSV…") { model.sheet = .importFile }
+            Button("Import File…") { model.sheet = .importFile }
                 .keyboardShortcut("i", modifiers: [.command, .shift])
                 .disabled(model.snapshot == nil)
             Button("Export Data…") { model.exportData() }
