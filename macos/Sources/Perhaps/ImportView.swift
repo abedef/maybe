@@ -22,6 +22,8 @@ struct ImportView: View {
     @State private var isReading = false
     /// The statement's own balances agree with its rows.
     @State private var addsUp = false
+    @State private var isStatement = false
+    @State private var confirmsMismatch = false
     @State private var lockedFile: URL?
     @State private var password = ""
 
@@ -92,7 +94,11 @@ struct ImportView: View {
             Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
             if step != .file { Button("Back") { step = steps[position - 1] } }
             if step == .rows {
-                Button("Import \(draft?.includedRows.count ?? 0) Rows", action: finish).keyboardShortcut(.defaultAction).disabled(problem != nil)
+                Button("Import \(draft?.includedRows.count ?? 0) Rows") {
+                    if isStatement && !addsUp { confirmsMismatch = true } else { finish() }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(problem != nil)
             } else {
                 Button("Continue", action: advance)
                 .keyboardShortcut(.defaultAction)
@@ -100,6 +106,11 @@ struct ImportView: View {
             }
         }
         .padding(16)
+        .confirmationDialog("The rows don't match the statement's balances", isPresented: $confirmsMismatch) {
+            Button("Import Anyway", action: finish)
+        } message: {
+            Text("Transactions may be missing or wrong. Compare the rows with the PDF first.")
+        }
     }
 
     private func advance() {
@@ -133,7 +144,7 @@ struct ImportView: View {
                     VStack(spacing: 6) {
                         Label("Recognized as \(bank)", systemImage: "checkmark.circle").foregroundStyle(Color.gain)
                         if addsUp { Label("The rows add up to the closing balance", systemImage: "checkmark.circle").foregroundStyle(Color.gain) }
-                        ForEach(draft.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+                        ForEach(draft.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                         if !text.isEmpty { Button("Match the Columns Myself") { read(draft.fileName, recognizesBanks: false) }.buttonStyle(.link) }
                     }
                 } else if draft.isRemembered {
@@ -163,7 +174,7 @@ struct ImportView: View {
 
     private var explanation: String {
         switch kind {
-        case .transactions: return "Bank or card transactions. Files from the major Canadian banks need no setup; others need a date and an amount. RBC statements can be PDFs, which are read on this Mac."
+        case .transactions: return "Bank or card transactions. Files from the major Canadian banks need no setup; others need a date and an amount. PDF statements from RBC, CIBC and Scotiabank are read on this Mac."
         case .trades: return "Purchases and sales of securities. Needs a date, ticker, quantity and price."
         case .accounts: return "A list of accounts with their balances. Needs a name and a balance."
         case .mint: return "A transactions export from Mint."
@@ -176,7 +187,7 @@ struct ImportView: View {
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText] + [UTType("com.microsoft.excel.xls")].compactMap { $0 }
         if kind == .transactions { panel.allowedContentTypes.append(.pdf) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        (addsUp, lockedFile, password) = (false, nil, "")
+        (addsUp, isStatement, lockedFile, password) = (false, false, nil, "")
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true { return readStatement(url) }
         do {
             let data = try Data(contentsOf: url)
@@ -201,7 +212,7 @@ struct ImportView: View {
             do {
                 let statement = try await StatementReader.read(url, password: password)
                 draft = try ImportDraft(fileName: url.lastPathComponent, statement: statement, book: book)
-                addsUp = statement.addsUp
+                (addsUp, isStatement) = (statement.addsUp, true)
                 lockedFile = nil
             } catch is StatementReader.LockedPDF {
                 lockedFile = url
