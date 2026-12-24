@@ -1,0 +1,80 @@
+/// The Blood half of the benchmarks. `run.py` starts it; see README.md.
+///
+///   bench calc OUT RUNS SECONDS INPUT.json...
+///   bench materialize OUT RUNS SECONDS CURRENCIES.json INPUT.json    (DATABASE_URL names the database)
+///
+/// Prints one line of JSON per measurement and writes each answer to OUT.
+namespace bench
+
+/// Everything a case can fail with is passed on: Blood then prints the failure and exits with 1.
+pub fn main() -> u8
+    fails {
+        std.Malformed, std.Overflow, budget.NotPlanned, money.UnknownCurrency, money.InvalidTable, rules.Fault, csvimport.Malformed,
+        csvimport.NumberTooLong, sql.Error, pg.Error, store.LedgerError,
+    }
+{
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 5 { return usage() }
+        let runs = std.num.parse_u64(args[2]) ?? 0
+        let seconds = std.num.parse_u64(args[3]) ?? 0
+        if runs == 0 || seconds == 0 { return usage() }
+        let effort = Effort { runs, seconds }
+        try {
+            match args[0] {
+                "calc" => {
+                    for path in args.view_of()[4..] {
+                        let input = Input.parse(std.sys.Fs.read_text(path)?)?
+                        for o in calculate(input, effort)? { publish(input, o, args[1])? }
+                    }
+                },
+                "materialize" => {
+                    if args.len() != 6 { return usage() }
+                    let .Some(url) = std.sys.Env.var("DATABASE_URL") else { return refuse("DATABASE_URL is not set") }
+                    let input = Input.parse(std.sys.Fs.read_text(args[5])?)?
+                    let config = sql.pg.PoolConfig { max_size: 1, ..sql.pg.PoolConfig.from_pg(pg.Config.from_url(url)?) }
+                    provide { sql.pg.Open(config), money.Currencies.File(args[4].clone()) } {
+                        publish(input, materialize_case(input, effort)?, args[1])?
+                    }
+                },
+                _ => return usage(),
+            }
+            0
+        } catch {
+            BadInput { what } => refuse("unusable input: $what"),
+            NotForBenchmarks { name } => refuse("$name is not a database made for benchmarks"),
+            std.sys.IoError { .. } => refuse("a file could not be read or written"),
+            _ => ?,
+        }
+    }
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: bench calc OUT RUNS SECONDS INPUT... | bench materialize OUT RUNS SECONDS CURRENCIES INPUT")
+    2
+}
+
+priv fn refuse(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bench: $why")
+    1
+}
+
+/// The cases of the input's dataset.
+pub fn calculate(i: Input, effort: Effort) -> Vec<Outcome>
+    fails { BadInput, std.Overflow, budget.NotPlanned, money.UnknownCurrency, rules.Fault, csvimport.Malformed, csvimport.NumberTooLong }
+{
+    match i.dataset {
+        "cash" => cash_cases(i, effort)?,
+        "invest" => invest_cases(i, effort)?,
+        "transfer" => transfer_cases(i, effort)?,
+        "book" => book_cases(i, effort)?,
+        "sheet" => sheet_cases(i, effort)?,
+        "csv" => csv_cases(i, effort)?,
+        _ => fail BadInput { what: "dataset ${i.dataset}" },
+    }
+}
+
+priv fn publish(i: Input, o: Outcome, folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.write_text("$folder/${o.file(i)}", o.text())?
+    std.sys.Stdio.write_out("${o.line(i)}\n")?
+}

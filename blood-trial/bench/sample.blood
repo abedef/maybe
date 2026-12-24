@@ -1,0 +1,64 @@
+/// How often a piece of work is timed, and what is said about it.
+namespace bench
+
+/// How much to run: at most `runs` timed runs, and no new one once `seconds` have been spent.
+@derive(Copy, Eq, Show)
+pub struct Effort {
+    pub runs: u64,
+    pub seconds: u64,
+    /// Nanoseconds of runs to throw away first. The tests, which want answers and no times, take 0.
+    pub warm_up: u64 = SECOND,
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// The sampling rule, one step at a time, so that it can be tested without a clock. It is the same
+/// as in rails/bench.rb. The first second goes to warming up and its runs are thrown away; a first run
+/// over 5 s counts at once. Then at most `runs` runs, no new one once `seconds` have passed, but at
+/// least 3. A first run over 60 s is the only one.
+pub struct Sampling {
+    priv effort: Effort,
+    priv first: Option<u64> = .None,
+    priv warm: u64 = 0,
+    priv spent: u64 = 0,
+    /// Nanoseconds of each run that counts, in order.
+    pub samples: Vec<u64> = [],
+}
+
+pub fn Sampling.of(effort: Effort) -> Sampling { Sampling { effort } }
+
+/// Takes note of a run of `ns` nanoseconds.
+pub fn Sampling.add(mut s: Sampling, ns: u64) {
+    let is_first = s.first.is_none()
+    if is_first { s.first = .Some(ns) }
+    if (is_first && ns <= 5 * SECOND) || (!is_first && s.warm < s.effort.warm_up) {
+        s.warm += ns
+        return
+    }
+    if is_first { s.warm = s.effort.warm_up }
+    s.samples.push(ns)
+    s.spent += ns
+}
+
+/// Whether another run is wanted.
+pub fn Sampling.wants_more(s: Sampling) -> bool {
+    let .Some(first) = s.first else { return true }
+    if first > 60 * SECOND { return false }
+    if s.warm < s.effort.warm_up { return true }
+    if s.samples.len() >= s.effort.runs { return false }
+    s.samples.len() < 3 || s.spent <= s.effort.seconds * SECOND
+}
+
+/// The times of one case and its last answer.
+pub struct Timed<T> { pub samples: Vec<u64>, pub answer: T }
+
+/// Times `work` as often as `effort` says. Freeing an answer is not on the clock.
+pub fn timed<T>(effort: Effort, work: () -> T fails E) -> Timed<T> fails E {
+    let sampling = Sampling.of(effort)
+    loop {
+        let from = std.perf.now_ns()
+        let answer = work()?
+        sampling.add(std.perf.now_ns() - from)
+        if !sampling.wants_more() { return Timed { samples: std.mem.take(mut sampling.samples), answer: move answer } }
+    }
+}

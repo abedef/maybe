@@ -1,0 +1,309 @@
+/// The cases of a whole family: income statement, budget, search, rules (`book`), the balance sheet
+/// (`sheet`) and reading a transaction file (`csv`).
+namespace bench
+
+/// The one currency the reports are in; nothing else is looked up.
+priv const USD_TABLE: str = r#"{"currencies": {"usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2}}}"#
+
+priv fn dollar_table() -> money.CurrencyTable fails { BadInput } {
+    money.CurrencyTable.from_json(USD_TABLE) catch { _ => fail BadInput { what: "the built-in currency table" } }
+}
+
+priv fn Input.statement(i: Input) -> income.Statement fails { BadInput } {
+    let s = income.Statement { currency: money.DEFAULT_CURRENCY }
+    for c in i.categories {
+        let classification = income.Classification.from_name(c.classification) catch {
+            income.UnknownClassification { name } => fail BadInput { what: "classification $name" },
+        }
+        s.categories.push(income.Category { id: c.id.clone(), name: c.name.clone(), classification, parent: some_text(c.parent) })
+    }
+    for e in i.entries {
+        s.transactions.push(income.Transaction {
+            date: series.Day.from_days(e.date),
+            amount: amount(e.amount)?,
+            currency: e.currency.clone(),
+            category: some_text(e.category),
+            kind: transaction_kind(e.kind)?,
+            excluded: e.excluded,
+        })
+    }
+    s
+}
+
+priv fn totals_lines(count: u64, earned: money.Money, spent: money.Money) -> Vec<str> { ["$count|${num(earned.amount)}|${num(spent.amount)}"] }
+
+priv fn period_lines(t: income.PeriodTotal) -> Vec<str> fails { std.Overflow } {
+    let side = t.classification.to_str()
+    let rows: Vec<str> = []
+    for ct in t.categories { rows.push("$side|${ct.category ?? "none"}|${num(ct.total.amount)}|${rough(ct.weight)?}") }
+    rows.sort()
+    let lines: Vec<str> = ["$side|${num(t.total.amount)}"]
+    lines.append_move(rows)
+    lines
+}
+
+/// Both sides of one month.
+priv fn month_lines(s: income.Statement, month: budget.Month) -> Vec<str> needs { transfer.ExchangeRates } fails { std.Overflow } {
+    let lines = period_lines(s.period_total(.Expense, month.period())?)?
+    lines.append_move(period_lines(s.period_total(.Income, month.period())?)?)
+    lines
+}
+
+/// The usual month: of the family, and what each category costs.
+priv fn statistics_lines(s: income.Statement) -> Vec<str> needs { transfer.ExchangeRates } fails { std.Overflow } {
+    let found = s.statistics(.Month)?
+    let spent = found.family(.Expense)
+    let rows: Vec<str> = []
+    for c in s.categories {
+        let f = found.category(.Some(c.id.clone()), .Expense)
+        rows.push("${c.id}|${rough(f.median.amount)?}|${rough(f.average.amount)?}")
+    }
+    rows.sort()
+    let lines: Vec<str> = ["family|${rough(spent.median.amount)?}|${rough(spent.average.amount)?}|${rough(found.family(.Income).median.amount)?}"]
+    lines.append_move(rows)
+    lines
+}
+
+priv fn Input.budget(i: Input, month: budget.Month) -> budget.Budget fails { BadInput } {
+    let b = budget.Budget {
+        month,
+        currency: money.DEFAULT_CURRENCY,
+        budgeted_spending: .Some(amount(i.budgeted)?),
+        expected_income: .Some(amount(i.expected_income)?),
+    }
+    for row in i.budget_categories {
+        let .Some(at) = i.categories.find_index({ c => c.id == row.category }) else { fail BadInput { what: "category ${row.category}" } }
+        let c = i.categories[at]
+        let category = budget.Category { id: .Some(c.id.clone()), name: c.name.clone(), color: "#6172F3", parent: some_text(c.parent) }
+        b.categories.push(budget.BudgetCategory { id: row.id.clone(), category, budgeted: dollars(row.budgeted)? })
+    }
+    b
+}
+
+priv fn budget_category(s: income.Statement, id: Option<str>) -> budget.Category {
+    for c in s.categories {
+        if id is .Some(wanted) && c.id == wanted {
+            return budget.Category { id: id.clone(), name: c.name.clone(), color: c.color.clone(), parent: c.parent.clone() }
+        }
+    }
+    budget.Category.uncategorized()
+}
+
+priv fn as_actuals(s: income.Statement, t: income.PeriodTotal) -> budget.PeriodTotal {
+    budget.PeriodTotal {
+        total: t.total.amount,
+        categories: [budget.CategoryTotal { category: budget_category(s, ct.category), total: ct.total.amount, weight: ct.weight } for ct in t.categories],
+    }
+}
+
+/// What a budget reads of the income statement.
+priv fn budget_facts(s: income.Statement, month: budget.Month) -> (budget.Actuals, budget.History) needs { transfer.ExchangeRates } fails { std.Overflow } {
+    let actuals = budget.Actuals {
+        expense: as_actuals(s, s.period_total(.Expense, month.period())?),
+        income: as_actuals(s, s.period_total(.Income, month.period())?),
+    }
+    let found = s.statistics(.Month)?
+    let history = budget.History {
+        median_expense: .Some(found.family(.Expense).median.amount),
+        median_income: .Some(found.family(.Income).median.amount),
+    }
+    for c in s.categories {
+        let f = found.category(.Some(c.id.clone()), .Expense)
+        history.categories.push(budget.CategoryHistory { category: .Some(c.id.clone()), median: f.median.amount, average: f.average.amount })
+    }
+    (actuals, history)
+}
+
+priv fn share(p: budget.Percent) -> str fails { std.Overflow } {
+    match p {
+        .Finite(number) => rough(number)?,
+        .Infinite => "Infinity",
+    }
+}
+
+priv fn budget_lines(b: budget.Budget, actuals: budget.Actuals, history: budget.History) -> Vec<str> fails { budget.NotPlanned, std.Overflow } {
+    let whole: Vec<str> = [
+        num(b.actual_spending(actuals).amount),
+        num(b.available_to_spend(actuals)?.amount),
+        num(b.allocated_spending()?.amount),
+        num(b.available_to_allocate()?.amount),
+        num(b.actual_income(actuals).amount),
+        num(b.remaining_expected_income(actuals)?.amount),
+        share(b.percent_spent(actuals)?)?,
+        share(b.overage_percent(actuals)?)?,
+        share(b.allocated_percent()?)?,
+        share(b.actual_income_percent(actuals)?)?,
+        share(b.surplus_percent(actuals)?)?,
+        rough(b.estimated_spending(history).amount)?,
+        rough(b.estimated_income(history).amount)?,
+    ]
+    let rows: Vec<str> = []
+    for bc in b.categories {
+        let cells: Vec<str> = [
+            bc.id.clone(),
+            num(bc.actual_spending(actuals).amount),
+            num(bc.available_to_spend(actuals)?.amount),
+            share(bc.percent_spent(actuals)?)?,
+            rough(bc.median_monthly_expense(history).amount)?,
+            rough(bc.avg_monthly_expense(history).amount)?,
+        ]
+        rows.push(std.text.join(cells, "|"))
+    }
+    rows.sort()
+    let segments = ["segment|${s.id}|${num(s.amount)}" for s in b.donut(actuals)?]
+    segments.sort()
+    let lines: Vec<str> = [std.text.join(whole, "|")]
+    lines.append_move(rows)
+    lines.append_move(segments)
+    lines
+}
+
+priv fn Input.search_book(i: Input) -> search.Book fails { BadInput } {
+    let b = search.Book {
+        accounts: [search.Account { id: a.id.clone(), family: "home", name: .Some(a.name.clone()) } for a in i.accounts],
+        categories: [search.Category { id: c.id.clone(), name: c.name.clone() } for c in i.categories],
+        merchants: [search.Merchant { id: m.id.clone(), name: m.name.clone() } for m in i.merchants],
+    }
+    let created: i64 = 0
+    for e in i.entries {
+        created += 1
+        b.entries.push(search.Entry {
+            id: e.id.clone(),
+            account: e.account.clone(),
+            name: e.name.clone(),
+            date: .Some(e.date),
+            amount: amount(e.amount)?,
+            currency: .Some(e.currency.clone()),
+            created_at: created,
+            subject: .Transaction(search.Details { kind: transaction_kind(e.kind)?, category: some_text(e.category), merchant: some_text(e.merchant) }),
+        })
+    }
+    b
+}
+
+/// An amount over 60, and a name with a text in it or one merchant.
+priv fn Input.rule(i: Input) -> rules.Rule {
+    let named = rules.Condition { kind: "transaction_name", operator: "like", value: "NUMBER 1" }
+    let theirs = rules.Condition { kind: "transaction_merchant", operator: "=", value: i.merchants[0].id.clone() }
+    rules.Rule {
+        family: std.Uuid.nil(),
+        conditions: [
+            rules.Condition { kind: "transaction_amount", operator: ">", value: "60" },
+            rules.Condition { kind: rules.COMPOUND, operator: "or", parts: [named, theirs] },
+        ],
+        actions: [rules.Action { kind: "set_transaction_name", value: "x" }],
+    }
+}
+
+priv fn Input.rule_transactions(i: Input) -> Vec<rules.Transaction> fails { BadInput } {
+    let list: Vec<rules.Transaction> = Vec.with_capacity(i.entries.len())
+    for e in i.entries {
+        list.push(rules.Transaction {
+            id: uuid(e.id)?,
+            family: std.Uuid.nil(),
+            date: e.date,
+            amount: amount(e.amount)?,
+            name: e.name.clone(),
+            merchant: if e.merchant.is_empty() { .None } else { .Some(uuid(e.merchant)?) },
+        })
+    }
+    list
+}
+
+priv fn in_memory(name: str, move found: Timed<Vec<str>>) -> Outcome {
+    let Timed { samples, answer } = move found
+    Outcome { name: name.clone(), mode: "memory", samples, lines: answer }
+}
+
+/// Income statement, budget, search and rules over one family's transactions, all from memory.
+priv fn book_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { BadInput, std.Overflow, budget.NotPlanned, money.UnknownCurrency, rules.Fault } {
+    let quotes = quotes_of(i)?
+    let table = dollar_table()?
+    let month = budget.Month.of(series.Day.from_days(i.today))
+    let outcomes: Vec<Outcome> = []
+    provide { transfer.ExchangeRates.Memory(quotes), money.Currencies.Memory(move table) } {
+        let s = i.statement()?
+        outcomes.push(in_memory("income.totals", timed(effort) { =>
+            let t = s.totals()?
+            totals_lines(t.count, t.income, t.expense)
+        }?))
+        outcomes.push(in_memory("income.month", timed(effort) { => month_lines(s, month)? }?))
+        outcomes.push(in_memory("income.statistics", timed(effort) { => statistics_lines(s)? }?))
+
+        let b = i.budget(month)?
+        outcomes.push(in_memory("budget.figures", timed(effort) { =>
+            let (actuals, history) = budget_facts(s, month)?
+            budget_lines(b, actuals, history)?
+        }?))
+        let (actuals, history) = budget_facts(s, month)?
+        let known = in_memory("budget.figures", timed(effort) { => budget_lines(b, actuals, history)? }?)
+        known.mode = "totals_known"
+        outcomes.push(move known)
+
+        let found = i.search_book()?
+        let home = search.Family { id: "home", currency: i.currency.clone() }
+        let narrow = search.Filters {
+            entry: search.EntryFilters { text: .Name("store"), amount: .Some(search.AmountFilter { comparison: .Greater, size: search.Size.parse("150") }) },
+            categories: [i.categories[n].name.clone() for n in 0..12],
+        }
+        outcomes.push(in_memory("search.totals", timed(effort) { =>
+            let t = found.totals(home, search.Filters {})?
+            totals_lines(t.count, t.income, t.expense)
+        }?))
+        outcomes.push(in_memory("search.filtered", timed(effort) { =>
+            let t = found.totals(home, narrow)?
+            totals_lines(t.count, t.income, t.expense)
+        }?))
+    }
+    let rule = i.rule()
+    let transactions = i.rule_transactions()?
+    let matched = timed(effort) { => rule.matching(transactions)? }?
+    let ids = [id.text() for id in matched.answer]
+    ids.sort()
+    outcomes.push(Outcome { name: "rules.matching", mode: "memory", samples: matched.samples, lines: ids })
+    outcomes
+}
+
+priv fn side_lines(g: sheet.ClassificationGroup) -> Vec<str> fails { std.Overflow } {
+    let side = if g.classification is .Asset { "asset" } else { "liability" }
+    let lines: Vec<str> = ["$side|${num(g.total.amount)}"]
+    for a in g.account_groups { lines.push("${sheet.presentation(a.kind).key}|${num(a.total.amount)}|${rough(a.weight)?}|${a.accounts.len()}") }
+    lines
+}
+
+/// `sheet.balance`: every group's total and share, conversion included.
+priv fn sheet_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { BadInput, std.Overflow, money.UnknownCurrency } {
+    let accounts: Vec<sheet.Account> = []
+    for a in i.accounts { accounts.push(sheet.Account { id: a.id.clone(), kind: kind_of(a.kind)?, currency: a.currency.clone(), balance: amount(a.balance)? }) }
+    let quotes = quotes_of(i)?
+    provide { money.Currencies.Memory(dollar_table()?) } {
+        let done = timed(effort) { =>
+            let s = sheet.BalanceSheet.on(series.Day.from_days(i.today), accounts, i.currency, quotes)?
+            let lines: Vec<str> = ["net|${num(s.net_worth()?.amount)}"]
+            lines.append_move(side_lines(s.assets)?)
+            lines.append_move(side_lines(s.liabilities)?)
+            lines
+        }?
+        [in_memory("sheet.balance", move done)]
+    }
+}
+
+/// `csv.rows`: parsing a file and mapping its rows to fields.
+priv fn csv_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { csvimport.Malformed, csvimport.NumberTooLong } {
+    let config = csvimport.Config {
+        kind: .Transactions,
+        default_currency: i.currency.clone(),
+        columns: csvimport.Columns {
+            date: .Some("date"), amount: .Some("amount"), name: .Some("name"), category: .Some("category"), tags: .Some("tags"),
+            account: .Some("account"), currency: .Some("currency"), notes: .Some("notes"),
+        },
+    }
+    let done = timed(effort) { => csvimport.read_rows(config, csvimport.Table.parse(i.csv, .Comma)?)? }?
+    let lines: Vec<str> = Vec.with_capacity(done.answer.len())
+    for r in done.answer {
+        let cells: Vec<str> = [r.account.clone(), r.date.clone(), r.qty.clone(), r.ticker.clone(), r.exchange_operating_mic.clone(), r.price.clone(), r.amount.clone(), r.currency.clone(), r.name.clone(), r.category.clone(), r.tags.clone(), r.entity_type.clone(), r.notes.clone()]
+        lines.push(std.text.join(cells, "\t"))
+    }
+    lines.sort()
+    [Outcome { name: "csv.rows", mode: "memory", samples: done.samples, lines }]
+}

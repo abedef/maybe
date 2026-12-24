@@ -1,0 +1,135 @@
+namespace bench
+
+// Every case on a small input, against the answer Rails gave (`bin/dx bench --fixtures`), so that a
+// benchmark never times a wrong calculation; then the sampling rule and the text of numbers.
+
+priv const ONCE: Effort = Effort { runs: 1, seconds: 1, warm_up: 0 }
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let from_root = "bench/fixtures/$name"
+    std.sys.Fs.read_text(if std.sys.Fs.exists(from_root)? { from_root } else { "fixtures/$name" })?
+}
+
+/// How many answers of this input were compared.
+priv fn check_against_rails(name: str) -> u64
+    needs { std.sys.Fs, std.test.Asserts }
+    fails { std.sys.IoError, BadInput, std.Overflow, budget.NotPlanned, money.UnknownCurrency, rules.Fault, csvimport.Malformed, csvimport.NumberTooLong, std.Malformed }
+{
+    let input = Input.parse(fixture("$name.json")?)?
+    let outcomes = calculate(input, ONCE)?
+    for o in outcomes {
+        assert o.samples.len() == 1
+        std.test.assert_eq("$name ${o.name} ${o.mode}", o.text(), fixture("$name-${o.name}.txt")?)
+    }
+    outcomes.len()
+}
+
+test "a cash account's balances are those of Rails" {
+    provide { std.sys.Host } { assert check_against_rails("cash-120")? == 2 }
+}
+
+test "an investment account's holdings are those of Rails" {
+    provide { std.sys.Host } { assert check_against_rails("invest-120")? == 2 }
+}
+
+test "a family's income statement, budget, searches and rule matches are those of Rails" {
+    provide { std.sys.Host } { assert check_against_rails("book-120")? == 8 }
+}
+
+test "transfer matches are those of Rails" {
+    provide { std.sys.Host } { assert check_against_rails("transfer-120")? == 1 }
+}
+
+test "a transaction file reads as in Rails" {
+    provide { std.sys.Host } { assert check_against_rails("csv-60")? == 1 }
+}
+
+test "a balance sheet is that of Rails" {
+    provide { std.sys.Host } { assert check_against_rails("sheet-20")? == 1 }
+}
+
+test "materializing refuses a database that was not made for benchmarks" {
+    provide { std.sys.Host } {
+        let url = std.sys.Env.var("DATABASE_URL")
+        // The gate starts Postgres and sets this; without it there is nothing to refuse.
+        assert url.is_some()
+        let config = sql.pg.PoolConfig { max_size: 1, ..sql.pg.PoolConfig.from_pg(pg.Config.from_url(url ?? "")?) }
+        provide { sql.pg.Open(config) } {
+            let refused = try {
+                check_database()?
+                ""
+            } catch {
+                NotForBenchmarks { name } => name,
+                _ => ?,
+            }
+            assert !refused.is_empty() && refused != "maybe_bench"
+        }
+    }
+}
+
+test "an input that is not one is refused" {
+    let made = try { Input.parse("{}")?.dataset } catch { BadInput { .. } => "refused" }
+    assert made == "refused"
+    let odd = try { num(amount("1.5x")?) } catch { BadInput { what } => what }
+    assert odd == "not an exact amount: 1.5x"
+}
+
+/// Feeds runs of the given length until the rule has enough. Answers how many were needed.
+priv fn runs_of(ns: u64, effort: Effort) -> (u64, u64) {
+    let s = Sampling.of(effort)
+    let runs: u64 = 0
+    while s.wants_more() {
+        s.add(ns)
+        runs += 1
+    }
+    (runs, s.samples.len())
+}
+
+test "the sampling rule" {
+    let usual = Effort { runs: 10, seconds: 20 }
+    // Half a second: two runs to warm up, then ten.
+    assert runs_of(SECOND / 2, usual) == (12, 10)
+    // Five seconds is still a warm-up. Five more runs pass the 20 seconds.
+    assert runs_of(5 * SECOND, usual) == (6, 5)
+    // Longer ones all count.
+    assert runs_of(6 * SECOND, usual) == (4, 4)
+    // At least three, however long they take, unless one takes over a minute.
+    assert runs_of(60 * SECOND, usual) == (3, 3)
+    assert runs_of(60 * SECOND + 1, usual) == (1, 1)
+    assert runs_of(SECOND, Effort { runs: 1, seconds: 1 }) == (2, 1)
+}
+
+test "sampling always ends, and never with more runs than asked for" {
+    verify.property(seed: 71, trials: 300) { mut t =>
+        let effort = Effort { runs: t.uint_span(1, 12), seconds: t.uint_span(1, 30) }
+        let s = Sampling.of(effort)
+        let total: u64 = 0
+        let runs: u64 = 0
+        while s.wants_more() {
+            let ns = t.uint_span(100_000_000, 70 * SECOND)
+            s.add(ns)
+            total += ns
+            runs += 1
+            if runs > 40 { return false }
+        }
+        let kept: u64 = 0
+        for x in s.samples { kept += x }
+        let n = s.samples.len()
+        n >= 1 && n <= effort.runs && kept <= total && runs - n <= 10
+    }
+}
+
+test "numbers are written without zeros at the end and read back equal" {
+    verify.property(seed: 72, trials: 500) { mut t =>
+        let x = decimal.Decimal.from_i64_scale(t.int_span(-99_999_999, 99_999_999), t.uint_span(0, 6).to_u8()) ?? decimal.Decimal.ONE
+        let text = num(x)
+        let back = decimal.Decimal.parse(text) ?? decimal.Decimal.MAX
+        back == x && !(text.contains(".") && text.ends_with("0")) && !text.ends_with(".") && text != "-0"
+    }
+}
+
+test "figures that Rails keeps in floating point are given to six places" {
+    assert rough(decimal.Decimal.parse("33.33333350000")?)? == "33.333334"
+    assert rough(decimal.Decimal.parse("-0.0000001")?)? == "0"
+    assert num(decimal.Decimal.parse("-120.5000")?) == "-120.5"
+}

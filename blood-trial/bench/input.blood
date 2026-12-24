@@ -1,0 +1,100 @@
+/// One benchmark input: the JSON that `generate.py` writes and `rails/bench.rb` also reads.
+namespace bench
+
+@derive(std.Json)
+pub struct Input {
+    /// Which cases it is for: `cash`, `invest`, `book`, `transfer`, `csv` or `sheet`.
+    dataset: str,
+    size: u64,
+    /// A day number from 1970-01-01, like every date here.
+    today: i64,
+    currency: str,
+    accounts: Vec<AccountIn>,
+    categories: Vec<CategoryIn>,
+    merchants: Vec<MerchantIn>,
+    securities: Vec<str>,
+    entries: Vec<EntryIn>,
+    trades: Vec<TradeIn>,
+    prices: Vec<PriceIn>,
+    held: Vec<HeldIn>,
+    rates: Vec<RateIn>,
+    budget_categories: Vec<BudgetCategoryIn>,
+    budgeted: str,
+    expected_income: str,
+    csv: str,
+}
+
+@derive(std.Json)
+priv struct AccountIn { id: str, name: str, kind: str, currency: str, balance: str }
+
+/// `parent` is empty for a category at the top.
+@derive(std.Json)
+priv struct CategoryIn { id: str, name: str, parent: str, classification: str }
+
+@derive(std.Json)
+priv struct MerchantIn { id: str, name: str }
+
+/// `r#type` is `transaction` or a kind of valuation; `category` and `merchant` are empty for none.
+@derive(std.Json)
+priv struct EntryIn {
+    id: str,
+    account: str,
+    r#type: str,
+    date: i64,
+    amount: str,
+    currency: str,
+    name: str,
+    category: str,
+    merchant: str,
+    kind: str,
+    excluded: bool,
+}
+
+@derive(std.Json)
+priv struct TradeIn { id: str, security: str, date: i64, qty: str, price: str, amount: str }
+
+@derive(std.Json)
+priv struct PriceIn { security: str, date: i64, price: str }
+
+/// What the account holds today.
+@derive(std.Json)
+priv struct HeldIn { security: str, qty: str, price: str, amount: str }
+
+@derive(std.Json)
+priv struct RateIn { from: str, to: str, date: i64, rate: str }
+
+@derive(std.Json)
+priv struct BudgetCategoryIn { id: str, category: str, budgeted: str }
+
+/// Why an input cannot be used. `what` says where it is wrong.
+@derive(Eq, Show)
+pub struct BadInput { pub what: str }
+
+pub fn Input.parse(text: str) -> Input fails { BadInput } {
+    std.json.decode<Input>(text) catch { b => fail BadInput { what: b.format() } }
+}
+
+priv fn amount(text: str) -> decimal.Decimal fails { BadInput } {
+    decimal.Decimal.parse_exact(text) catch { _ => fail BadInput { what: "not an exact amount: $text" } }
+}
+
+priv fn some_text(text: str) -> Option<str> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+priv fn kind_of(name: str) -> balance.AccountKind fails { BadInput } {
+    balance.AccountKind.from_name(name) catch { balance.UnknownAccountKind { .. } => fail BadInput { what: "account type $name" } }
+}
+
+priv fn transaction_kind(name: str) -> transfer.Kind fails { BadInput } {
+    transfer.Kind.from_name(name) catch { transfer.UnknownKind { .. } => fail BadInput { what: "transaction kind $name" } }
+}
+
+priv fn uuid(text: str) -> std.Uuid fails { BadInput } {
+    std.Uuid.parse(text) catch { std.Malformed { .. } => fail BadInput { what: "id $text" } }
+}
+
+/// The rates as `transfer` reads them; `income`, `search` and `sheet` use the same type.
+priv fn quotes_of(i: Input) -> Vec<transfer.Quote> fails { BadInput } {
+    let quotes: Vec<transfer.Quote> = Vec.with_capacity(i.rates.len())
+    for q in i.rates { quotes.push(transfer.Quote { from: q.from.clone(), to: q.to.clone(), date: q.date, rate: amount(q.rate)? }) }
+    quotes
+}

@@ -42,6 +42,9 @@ Blood
   linux-build ENTRY -o PATH
                    build a Linux executable there and put it at PATH on this machine,
                    e.g. bin/dx linux-build serverproof.server.main -o tmp/linux-out/server
+  bench [--quick] [--only PARTS]
+                   time Rails and Blood on the same ledgers and write blood-trial/bench/RESULTS.md
+                   (see blood-trial/bench/README.md; wants an idle machine)
   skill            copy the agent skill shipped with the installed Blood toolchain into
                    .claude/skills/blood (rerun after upgrading Blood)
 
@@ -318,6 +321,7 @@ main() {
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
     test) cmd_test "$@" ;;
     mutate) services_up; exec python3 "$ROOT/blood-trial/tools/mutate.py" "$@" ;;
+    bench) services_up; exec python3 "$ROOT/blood-trial/bench/run.py" "$@" ;;
     linux) cmd_linux ;;
     linux-sh) cmd_linux_sh "$@" ;;
     linux-build) cmd_linux_build "$@" ;;

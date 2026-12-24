@@ -1,0 +1,39 @@
+/// `materialize`: calculating an account's holdings and balances and saving them in PostgreSQL, in
+/// the tables of the Rails app, where run.py has Rails do the same.
+namespace bench
+
+/// The database a URL names is not the one made for benchmarks. Everything in it may be deleted.
+@derive(Eq, Show)
+pub struct NotForBenchmarks { pub name: str }
+
+/// Fails unless the database is the one made for benchmarks.
+priv fn check_database() needs { sql.Db } fails { NotForBenchmarks, sql.Error } {
+    let name = sql"SELECT current_database()::text".scalar<str>()?
+    if name != "maybe_bench" { fail NotForBenchmarks { name } }
+}
+
+priv fn empty(account: store.Uuid) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM balances WHERE account_id = $account".exec()?
+    let _ = sql"DELETE FROM holdings WHERE account_id = $account".exec()?
+}
+
+/// Syncs the input's first account into empty tables, as often as `effort` says. Emptying them is not
+/// on the clock. The rows of the last run stay.
+pub fn materialize_case(i: Input, effort: Effort) -> Outcome
+    needs { sql.Db, money.Currencies }
+    fails { NotForBenchmarks, sql.Error, std.Overflow, store.LedgerError, money.UnknownCurrency }
+{
+    check_database()?
+    let account = store.Uuid.parse(i.accounts[0].id)?
+    let now = store.Timestamp.parse("2026-06-15 12:00:00")?
+    let sampling = Sampling.of(effort)
+    provide { balance.Calendar.Fixed(i.today) } {
+        while sampling.wants_more() {
+            empty(account)?
+            let from = std.perf.now_ns()
+            let _ = store.sync_account(account, now)?
+            sampling.add(std.perf.now_ns() - from)
+        }
+    }
+    Outcome { name: "materialize", mode: "postgres", samples: std.mem.take(mut sampling.samples), lines: [] }
+}

@@ -1,0 +1,351 @@
+{
+ "machine": {
+  "host": "Apple M2 Max",
+  "cores": 12,
+  "memory_gb": 64,
+  "system": "Darwin 27.3.0 arm64",
+  "docker": "12 CPUs, 8214585344 bytes of memory, Docker Desktop, aarch64",
+  "blood": "blood 0.0.19 (#54f5e63e, store vintage #c0ae8ad1)",
+  "commit": "3251bf72"
+ },
+ "versions": {
+  "ruby": "ruby 3.4.13 (2026-11-19 revision 48857d6f2e) +YJIT +PRISM [aarch64-linux]",
+  "rails": "7.2.2.1",
+  "postgres": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "yjit": true,
+  "env": "production"
+ },
+ "calc": [
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.forward",
+   "mode": "preloaded",
+   "lines": 67,
+   "samples_ns": [
+    16034458,
+    16559000,
+    16021834
+   ],
+   "vm_load": 6.87,
+   "load": [
+    218.6,
+    211.0
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.forward",
+   "mode": "queries",
+   "lines": 67,
+   "samples_ns": [
+    24834166,
+    34217000,
+    22960209
+   ],
+   "vm_load": 6.87,
+   "load": [
+    211.0,
+    208.4
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.reverse",
+   "mode": "preloaded",
+   "lines": 67,
+   "samples_ns": [
+    18427208,
+    34747209,
+    14243709
+   ],
+   "vm_load": 7.17,
+   "load": [
+    208.4,
+    204.3
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.reverse",
+   "mode": "queries",
+   "lines": 67,
+   "samples_ns": [
+    21126459,
+    31523459,
+    31505417
+   ],
+   "vm_load": 7.15,
+   "load": [
+    204.3,
+    202.7
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.forward",
+   "mode": "memory",
+   "lines": 67,
+   "samples_ns": [
+    12625,
+    13250,
+    12625
+   ],
+   "load": [
+    202.7,
+    199.1
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.reverse",
+   "mode": "memory",
+   "lines": 67,
+   "samples_ns": [
+    18292,
+    11583,
+    10417
+   ],
+   "load": [
+    199.1,
+    199.1
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.forward",
+   "mode": "memory",
+   "lines": 67,
+   "samples_ns": [
+    47584,
+    4075166,
+    9708
+   ],
+   "load": [
+    199.1,
+    197.6
+   ],
+   "where": "host",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "cash",
+   "size": 200,
+   "name": "balance.reverse",
+   "mode": "memory",
+   "lines": 67,
+   "samples_ns": [
+    26542,
+    17500,
+    17375
+   ],
+   "load": [
+    197.6,
+    197.6
+   ],
+   "where": "host",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.forward",
+   "mode": "preloaded",
+   "lines": 201,
+   "samples_ns": [
+    39733208,
+    12812458,
+    19993166
+   ],
+   "vm_load": 8.66,
+   "load": [
+    197.7,
+    198.7
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.forward",
+   "mode": "queries",
+   "lines": 201,
+   "samples_ns": [
+    22444750,
+    14025125,
+    13981750
+   ],
+   "vm_load": 8.2,
+   "load": [
+    198.7,
+    199.3
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.reverse",
+   "mode": "preloaded",
+   "lines": 201,
+   "samples_ns": [
+    16604500,
+    13129291,
+    20868250
+   ],
+   "vm_load": 7.71,
+   "load": [
+    199.3,
+    198.6
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "rails",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.reverse",
+   "mode": "queries",
+   "lines": 201,
+   "samples_ns": [
+    36873000,
+    17880042,
+    15583917
+   ],
+   "vm_load": 7.33,
+   "load": [
+    198.6,
+    197.3
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.forward",
+   "mode": "memory",
+   "lines": 201,
+   "samples_ns": [
+    49250,
+    48000,
+    60208
+   ],
+   "load": [
+    197.3,
+    193.7
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.reverse",
+   "mode": "memory",
+   "lines": 201,
+   "samples_ns": [
+    84792,
+    55542,
+    73125
+   ],
+   "load": [
+    193.7,
+    193.7
+   ],
+   "where": "linux",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.forward",
+   "mode": "memory",
+   "lines": 201,
+   "samples_ns": [
+    83167,
+    71167,
+    55209
+   ],
+   "load": [
+    193.7,
+    192.0
+   ],
+   "where": "host",
+   "compared": true
+  },
+  {
+   "bench": 1,
+   "side": "blood",
+   "dataset": "invest",
+   "size": 200,
+   "name": "holding.reverse",
+   "mode": "memory",
+   "lines": 201,
+   "samples_ns": [
+    741625,
+    31083,
+    27250
+   ],
+   "load": [
+    192.0,
+    192.0
+   ],
+   "where": "host",
+   "compared": true
+  }
+ ],
+ "when": {
+  "calc": "2026-12-24 02:59 -0500"
+ }
+}

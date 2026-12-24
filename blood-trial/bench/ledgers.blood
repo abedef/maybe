@@ -1,0 +1,120 @@
+/// The cases of one account (`cash`, `invest`) and of transfer matching.
+namespace bench
+
+@derive(Eq, Hash)
+priv struct RateKey { from: str, to: str, date: i64 }
+
+/// Rates by pair and day, as `store` serves them during a sync. `balance.ExchangeRates.Memory` looks
+/// through a list on every call, which is meant for tests.
+priv layer Indexed(rates: Map<RateKey, balance.Rate>): balance.ExchangeRates {
+    fn find(from: str, to: str, date: i64) -> Option<balance.Rate> {
+        rates.lookup(RateKey { from: from.clone(), to: to.clone(), date })
+    }
+}
+
+priv fn Input.day_rates(i: Input) -> Map<RateKey, balance.Rate> fails { BadInput } {
+    let rates: Map<RateKey, balance.Rate> = Map.new()
+    for q in i.rates {
+        let value = amount(q.rate)?
+        let rate = balance.Rate.new(value) catch { balance.NonPositiveRate { .. } => fail BadInput { what: "rate ${q.rate}" } }
+        rates.insert(RateKey { from: q.from.clone(), to: q.to.clone(), date: q.date }, rate)
+    }
+    rates
+}
+
+priv fn Input.balance_entries(i: Input) -> Vec<balance.Entry> fails { BadInput } {
+    let entries: Vec<balance.Entry> = Vec.with_capacity(i.entries.len())
+    for e in i.entries {
+        let kind = balance.EntryKind.from_name(e.r#type) catch { balance.UnknownEntryKind { name } => fail BadInput { what: "entry type $name" } }
+        entries.push(balance.Entry { kind, date: e.date, amount: amount(e.amount)?, currency: e.currency.clone() })
+    }
+    entries
+}
+
+priv fn balance_lines(rows: [balance.Row]) -> Vec<str> {
+    let lines: Vec<str> = Vec.with_capacity(rows.len())
+    for r in rows {
+        let cells = [
+            r.balance, r.cash_balance, r.start_cash_balance, r.start_non_cash_balance, r.cash_inflows, r.cash_outflows,
+            r.non_cash_inflows, r.non_cash_outflows, r.net_market_flows, r.cash_adjustments, r.non_cash_adjustments,
+        ]
+        let line = "${r.date}"
+        for c in cells {
+            line.push("|")
+            line.push(num(c))
+        }
+        let factor: i64 = r.flows_factor
+        line.push("|$factor")
+        lines.push(line)
+    }
+    lines
+}
+
+/// `balance.forward` and `balance.reverse` of a cash account. Converting the foreign amounts is on
+/// the clock.
+priv fn cash_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { BadInput, std.Overflow } {
+    let a = i.accounts[0]
+    let account = balance.Account { kind: kind_of(a.kind)?, currency: a.currency.clone() }
+    let cached = amount(a.balance)?
+    let entries = i.balance_entries()?
+    provide { balance.Calendar.Fixed(i.today), Indexed(i.day_rates()?) } {
+        let forward = timed(effort) { => balance.forward(account, entries, [])? }?
+        let reverse = timed(effort) { => balance.reverse(account, cached, entries, [])? }?
+        [
+            Outcome { name: "balance.forward", mode: "memory", samples: forward.samples, lines: balance_lines(forward.answer) },
+            Outcome { name: "balance.reverse", mode: "memory", samples: reverse.samples, lines: balance_lines(reverse.answer) },
+        ]
+    }
+}
+
+priv fn dollars(text: str) -> money.Money fails { BadInput } { money.Money.new(amount(text)?, money.DEFAULT_CURRENCY) }
+
+priv fn holding_lines(rows: [holding.Row]) -> Vec<str> {
+    let lines = ["${r.security}|${r.date}|${num(r.qty)}|${num(r.price)}|${num(r.amount)}|${r.currency.to_str()}" for r in rows]
+    lines.sort()
+    lines
+}
+
+/// `holding.forward` and `holding.reverse`. Sorting the prices into the days is on the clock.
+priv fn invest_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { BadInput, std.Overflow } {
+    let trades: Vec<holding.Trade> = Vec.with_capacity(i.trades.len())
+    for t in i.trades { trades.push(holding.Trade { security: t.security.clone(), date: t.date, qty: amount(t.qty)?, price: dollars(t.price)? }) }
+    let quotes: Vec<holding.Quote> = Vec.with_capacity(i.prices.len())
+    for p in i.prices { quotes.push(holding.Quote { security: p.security.clone(), date: p.date, price: dollars(p.price)? }) }
+    let held: Vec<holding.Row> = []
+    for h in i.held {
+        held.push(holding.Row {
+            security: h.security.clone(),
+            date: i.today,
+            qty: amount(h.qty)?,
+            price: amount(h.price)?,
+            amount: amount(h.amount)?,
+            currency: money.DEFAULT_CURRENCY,
+        })
+    }
+    let account = holding.Account { currency: money.DEFAULT_CURRENCY, first_entry: .Some(i.entries[0].date) }
+    let forward = timed(effort) { => holding.forward_at(account, trades, quotes, [], i.today)? }?
+    let reverse = timed(effort) { => holding.reverse_at(account, trades, held, quotes, [], i.today)? }?
+    [
+        Outcome { name: "holding.forward", mode: "memory", samples: forward.samples, lines: holding_lines(forward.answer) },
+        Outcome { name: "holding.reverse", mode: "memory", samples: reverse.samples, lines: holding_lines(reverse.answer) },
+    ]
+}
+
+/// `transfer.match`: choosing the pairs, without writing them anywhere.
+priv fn transfer_cases(i: Input, effort: Effort) -> Vec<Outcome> fails { BadInput } {
+    let ledger = transfer.Ledger {}
+    for a in i.accounts {
+        ledger.accounts.push(transfer.Account { id: a.id.clone(), family: "home", name: a.name.clone(), kind: kind_of(a.kind)?, status: .Active, currency: a.currency.clone() })
+    }
+    for e in i.entries {
+        ledger.transactions.push(transfer.Transaction { id: e.id.clone(), account: e.account.clone(), date: e.date, amount: amount(e.amount)?, currency: e.currency.clone() })
+    }
+    let quotes = quotes_of(i)?
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        let found = timed(effort) { => ledger.auto_match("home") }
+        let lines = ["${m.pair.inflow}|${m.pair.outflow}" for m in found.answer]
+        lines.sort()
+        [Outcome { name: "transfer.match", mode: "memory", samples: found.samples, lines }]
+    }
+}

@@ -1,0 +1,52 @@
+/// The text of answers and of result lines. An answer is written the same way by rails/bench.rb.
+namespace bench
+
+/// Exact decimal text without zeros at the end.
+pub fn num(x: decimal.Decimal) -> str {
+    if x.is_zero() { return "0" }
+    x.normalize().to_str()
+}
+
+/// Six places, half away from zero: for the figures Rails works out in floating point.
+pub fn rough(x: decimal.Decimal) -> str fails { std.Overflow } { num(x.round_dp_with(6, .HalfAwayFromZero)?) }
+
+/// What one case gave: its name, its times and the lines of its answer.
+pub struct Outcome { pub name: str, pub mode: str, pub samples: Vec<u64>, pub lines: Vec<str> }
+
+/// The result line `run.py` reads.
+@derive(std.Json)
+pub struct Line {
+    bench: u64,
+    side: str,
+    dataset: str,
+    size: u64,
+    name: str,
+    mode: str,
+    lines: u64,
+    samples_ns: Vec<u64>,
+}
+
+pub fn Outcome.line(o: Outcome, input: Input) -> str {
+    std.json.encode(Line {
+        bench: 1,
+        side: "blood",
+        dataset: input.dataset.clone(),
+        size: input.size,
+        name: o.name.clone(),
+        mode: o.mode.clone(),
+        lines: o.lines.len(),
+        samples_ns: o.samples.clone(),
+    })
+}
+
+/// The file its answer goes to, without the folder.
+pub fn Outcome.file(o: Outcome, input: Input) -> str { "${input.dataset}-${input.size}-${o.name}-${o.mode}.txt" }
+
+pub fn Outcome.text(o: Outcome) -> str {
+    let out = std.bytes.Bytes.new()
+    for l in o.lines {
+        out.push_str(l)
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
