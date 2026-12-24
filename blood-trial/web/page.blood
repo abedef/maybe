@@ -1,0 +1,119 @@
+/// One open page: `screen`'s window over the ledger the page keeps. The browser owns the clock, the
+/// storage and the loop, and hands their results in; nothing here reaches out.
+namespace web
+
+pub struct Page {
+    pub state: screen.State
+    pub surface: ui.web.Surface<screen.Msg>
+    pub shelf: Shelf = Shelf {}
+    /// None until `begin`: a page does not know the date by itself.
+    pub today: Option<ledger.Day> = .None
+    /// The revision the browser has stored.
+    pub stored: u64 = 0
+    priv packed: Vec<u8> = []
+}
+
+pub fn Page.open(width: f32, height: f32, reduced: bool) -> Page {
+    Page { state: screen.State.start(), surface: ui.web.Surface.open<screen.Msg>(width, height, reduced) }
+}
+
+/// One user action and its consequences. The one place a request meets the ledger: with a ledger on a
+/// server, this would leave the requests queued for the page to `fetch` (see README, "Integration notes").
+priv fn react(mut s: screen.State, move msg: screen.Msg, today: Option<ledger.Day>, move cmds: ui.Cmds<screen.Msg>) -> ui.Cmds<screen.Msg> needs { ledger.Ledger } {
+    screen.update(mut s, move msg, mut cmds)
+    let .Some(day) = today else { return cmds }
+    for request in move std.mem.take(mut s.outbox) {
+        screen.update(mut s, .Answered(ledger.answer(request, day)), mut cmds)
+    }
+    cmds
+}
+
+/// Puts the shelf where `Kept` finds it, until `give_back`.
+priv fn lend(mut p: Page) -> u64 { std.hot.box_new(std.mem.replace(mut p.shelf, Shelf {})) }
+
+priv fn give_back(mut p: Page, lent: u64) { p.shelf = std.hot.box_into_inner<Shelf>(lent) }
+
+pub fn Page.step(mut p: Page, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32) -> ui.web.FrameHeader {
+    let today = p.today
+    let lent = lend(mut p)
+    let h = provide { Kept(lent) } {
+        p.surface.step_with(mut p.state, now_ns, kind, mods, a, b, screen.draw) { mut s, move msg, move cmds => react(mut s, move msg, today, move cmds) }
+    }
+    give_back(mut p, lent)
+    h
+}
+
+pub fn Page.edit(mut p: Page, id: u64, now_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, text: [u8]) -> bool {
+    let today = p.today
+    let lent = lend(mut p)
+    let ok = provide { Kept(lent) } {
+        p.surface.edit_with(mut p.state, id, now_ns, basis, command, anchor, caret, text, screen.draw) { mut s, move msg, move cmds => react(mut s, move msg, today, move cmds) }
+    }
+    give_back(mut p, lent)
+    ok
+}
+
+/// Does what `msg` says as if the user had asked for it; the next step draws it.
+pub fn Page.send(mut p: Page, move msg: screen.Msg) {
+    let today = p.today
+    let lent = lend(mut p)
+    provide { Kept(lent) } {
+        ui.dispatch_with(mut p.surface.win, mut p.state, move msg, screen.draw) { mut s, move msg, move cmds => react(mut s, move msg, today, move cmds) }
+    }
+    give_back(mut p, lent)
+}
+
+/// Shows `book` from now on, as stored under the current revision.
+priv fn Page.begin(mut p: Page, move book: ledger.Book, today: ledger.Day) {
+    p.shelf.book = move book
+    p.stored = p.shelf.revision
+    p.today = .Some(today)
+    // The account on screen may not be in this ledger.
+    if p.state.selected is .Some(id) && (try p.shelf.book.account(id)).is_err() {
+        p.state.selected = .None
+        p.state.statement = .None
+    }
+    p.send(.Refresh)
+}
+
+/// Starts on the stored ledger in `text`, or on the demo ledger with `extra` more transactions when there
+/// is none. False, and nothing changes, when `text` is no ledger or `today` no day.
+pub fn Page.begin_text(mut p: Page, today: i64, extra: u64, text: [u8]) -> bool {
+    let day = ledger.Day.from_number(today) catch { ledger.NotADay { .. } => return false }
+    let book = if text.is_empty() { demo(day, extra) } else {
+        try { read_book(std.text.from_utf8_slice(text)?)? } catch { Unreadable { .. } => return false, std.Malformed => return false }
+    }
+    p.begin(move book, day)
+    true
+}
+
+/// Starts on a ledger with nothing in it.
+pub fn Page.begin_empty(mut p: Page, today: i64) -> bool {
+    let day = ledger.Day.from_number(today) catch { ledger.NotADay { .. } => return false }
+    p.begin(ledger.Book {}, day)
+    true
+}
+
+/// Moves "today" on; the chart ends on it.
+pub fn Page.set_today(mut p: Page, today: i64) {
+    let day = ledger.Day.from_number(today) catch { ledger.NotADay { .. } => return }
+    if p.today is .None || p.today == .Some(day) { return }
+    p.today = .Some(day)
+    p.send(.Refresh)
+}
+
+/// Writes the ledger out if it changed since the last time, and returns the length, else 0.
+pub fn Page.pack(mut p: Page) -> u64 {
+    if p.stored == p.shelf.revision { return 0 }
+    p.stored = p.shelf.revision
+    p.packed = std.bytes.of_str(write_book(p.shelf.book))
+    p.packed.len()
+}
+
+/// Hands over what `pack` wrote, once; 0 if it does not fit.
+pub fn Page.copy_packed(mut p: Page, mut out: [u8]) -> u64 {
+    if p.packed.len() > out.len() { return 0 }
+    let n = std.slice.copy_from<u8>(mut out, p.packed)
+    p.packed = []
+    n
+}

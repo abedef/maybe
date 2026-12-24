@@ -1,0 +1,158 @@
+/// The C exports the page's JavaScript calls: what `ui.web`'s `js/window.js` needs to run a window, and
+/// after them the ones `page/app.js` uses to hand in the date and the stored ledger. A module may import
+/// nothing, so everything from outside comes in as an argument.
+namespace web
+
+/// Lends the page behind `at` to `body`.
+priv fn on_page<R: ?Discard>(at: u64, body: |mut Page| -> R from { body }) -> R { std.hot.with_box_mut<Page, R>(at, body) }
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 { std.hot.box_new(Page.open(width, height, reduced != 0)) }
+
+@export("close_surface")
+pub fn close_surface(page: u64) { std.hot.box_drop<Page>(page) }
+
+@export("step_surface")
+pub fn step_surface(page: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let h = on_page(page) { mut p => p.step(now_ns, kind, mods, a, b) }
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(page: u64, id: u64, now_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, text: [u8]) -> u32 {
+    let taken = on_page(page) { mut p => p.edit(id, now_ns, basis, command, anchor, caret, text) }
+    if taken { 1 } else { 0 }
+}
+
+/// `Page.begin_text`: 1 when the page now shows a ledger, 0 when it could not and nothing changed.
+@export("begin_ledger")
+pub fn begin_ledger(page: u64, today: i32, extra: u32, text: [u8]) -> u32 {
+    let begun = on_page(page) { mut p => p.begin_text(today.to_i64(), extra.to_u64(), text) }
+    if begun { 1 } else { 0 }
+}
+
+@export("begin_empty")
+pub fn begin_empty(page: u64, today: i32) -> u32 {
+    let begun = on_page(page) { mut p => p.begin_empty(today.to_i64()) }
+    if begun { 1 } else { 0 }
+}
+
+/// The date on the user's clock, as days since 1970-01-01.
+@export("set_today")
+pub fn set_today(page: u64, today: i32) { on_page(page) { mut p => p.set_today(today.to_i64()) } }
+
+/// What Cmd+F does on the desktop. The browser's own keys do not reach `ui.web`.
+@export("find_transaction")
+pub fn find_transaction(page: u64) { on_page(page) { mut p => p.send(.FindTransaction) } }
+
+/// 1 when the window is dark, for what the page itself colours.
+@export("is_dark")
+pub fn is_dark(page: u64) -> u32 { on_page(page) { mut p => if p.state.dark { 1 } else { 0 } } }
+
+/// The length of the ledger's text if it changed since the last call, else 0. `read_ledger` copies it out.
+@export("pack_ledger")
+pub fn pack_ledger(page: u64) -> u32 { on_page(page) { mut p => p.pack().to_u32() } }
+
+@export("read_ledger")
+pub fn read_ledger(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.copy_packed(mut out)
+    std.hot.box_put(page, move p)
+    n.to_u32()
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(page: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_quads(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(page: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_tris(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(page: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_icons(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(page: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_runs(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(page: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_glyphs(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(page: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_strokes(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(page: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_images(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(page: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_clips(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_text(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(page: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_controls(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_names(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(page: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_surfaces(mut out)
+    std.hot.box_put(page, move p)
+    n
+}

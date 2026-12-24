@@ -1,0 +1,153 @@
+/// The page driven as a browser drives it: pointer events in sixteenths of a pixel, edits to the inputs
+/// laid over the fields, the date and the stored text handed in. All natively; `exports.blood` only unwraps the page and calls the same functions.
+namespace web
+
+priv const TODAY: i64 = 20_811
+
+priv fn day() -> ledger.Day { ledger.Day.from_number(TODAY) ?? ledger.Day.EPOCH }
+
+priv struct Tab { page: Page, now: u64 = 1_000_000 }
+
+priv fn Tab.open() -> Tab { Tab { page: Page.open(1120.0, 760.0, true) } }
+
+/// One event and the frame that shows its result, as the header the JavaScript reads.
+priv fn Tab.event(mut t: Tab, kind: u32, a: i32, b: i32) -> [u32; 32] needs { std.test.Asserts } {
+    let header: [u32; 32] = [0; 32]
+    t.now += 16_000_000
+    assert ui.web.write_header(t.page.step(t.now, kind, 0, a, b), mut header) == 1
+    assert header[0] == ui.web.ABI_VERSION
+    header
+}
+
+priv fn Tab.frame(mut t: Tab) needs { std.test.Asserts } { let _ = t.event(ui.engine.EV_TICK, 0, 0) }
+
+priv fn Tab.click(mut t: Tab, id: ui.Id) needs { std.test.Asserts } {
+    t.frame()
+    let .Some(r) = t.page.surface.win.rect_of(id) else { assert false; return }
+    let x = ((r.x + r.w * 0.5) * 16.0).to_i32()
+    let y = ((r.y + r.h * 0.5) * 16.0).to_i32()
+    let _ = t.event(ui.engine.EV_MOVE, x, y)
+    let _ = t.event(ui.engine.EV_DOWN, x, y)
+    let _ = t.event(ui.engine.EV_UP, x, y)
+}
+
+/// Replaces what a field holds, as selecting it all and pasting does.
+priv fn Tab.fill(mut t: Tab, id: ui.Id, text: str) needs { std.test.Asserts } {
+    t.click(id)
+    t.now += 16_000_000
+    let h = t.page.step(t.now, ui.engine.EV_TICK, 0, 0, 0)
+    let held: u32 = 0
+    for f in t.page.surface.win.slab.v.fields { if f.id == id { held = f.value_len } }
+    assert t.page.edit(id.bits, t.now, h.focus_rev, ui.web.EDIT_PASTE, 0, held, std.bytes.of_str(text))
+    t.frame()
+}
+
+/// Every figure and row on screen.
+priv fn Tab.seen(t: Tab) -> Vec<str> {
+    let s: view screen.State = t.page.state
+    let out: Vec<str> = []
+    if s.overview is .Some(o) {
+        out.push(screen.money_text(o.net_worth))
+        for a in o.accounts { out.push("${a.account.name} ${screen.money_text(a.balance)}") }
+    }
+    if s.statement is .Some(shown) {
+        for i in s.matching() { out.push("${shown.transactions[i].name} ${screen.money_text(shown.transactions[i].amount)}") }
+    }
+    out
+}
+
+/// What the page would put in the browser's storage now, empty when nothing changed.
+priv fn Tab.stored(mut t: Tab) -> str needs { std.test.Asserts } {
+    let n = t.page.pack()
+    if n == 0 { return "" }
+    let out: Vec<u8> = [0u8 for _ in 0..n]
+    assert t.page.copy_packed(mut out) == n
+    std.text.from_utf8_lossy(out)
+}
+
+test "a page shows the demo ledger once it is told the date" {
+    let t = Tab.open()
+    t.frame()
+    assert t.seen().is_empty()
+    assert t.page.begin_text(TODAY, 0, [])
+    let header = t.event(ui.engine.EV_TICK, 0, 0)
+    // Three grid lines and 89 strokes of balance, which `page/strokes.js` draws.
+    assert header[7] == 92
+    // Worked out by hand from the list in demo.blood.
+    let seen = t.seen()
+    assert [seen[i].clone() for i in 0..5] == ["$$232,571.51", "Everyday checking $$8,791.00", "Rainy day savings $$9,165.61", "Credit card $$385.10", "Flat $$215,000.00"]
+    assert seen.len() == 5 + 26
+    // Nothing is stored until the user changes something.
+    assert t.stored() == ""
+}
+
+test "a session by pointer and keys is stored, and a reload brings it back" {
+    let t = Tab.open()
+    assert t.page.begin_empty(TODAY)
+    t.fill(screen.account_field("name"), "Travel card")
+    t.click(screen.kind_id(.CreditCard))
+    t.fill(screen.account_field("opening"), "250.00")
+    t.fill(screen.account_field("opened"), "2026-12-01")
+    assert t.stored() == ""
+    // Enter in a field, which `page/app.js` passes on.
+    let _ = t.event(ui.engine.EV_KEY, 13, 0)
+    let first = t.stored()
+    assert first.contains("Travel card") && t.stored() == ""
+    t.fill(screen.entry_field("name"), "Train tickets")
+    t.fill(screen.entry_field("amount"), "120.40")
+    t.click(screen.add_id())
+    t.fill(screen.entry_field("name"), "Repayment")
+    t.fill(screen.entry_field("amount"), "100")
+    t.click(screen.flow_id(.Inflow))
+    t.click(screen.add_id())
+    assert t.seen() == ["-$$270.40", "Travel card $$270.40", "Repayment $$100.00", "Train tickets -$$120.40"]
+    // A refusal changes nothing, so there is nothing to store after it.
+    let last = t.stored()
+    t.fill(screen.entry_field("name"), "Too early")
+    t.fill(screen.entry_field("amount"), "1")
+    t.fill(screen.entry_field("day"), "2026-11-30")
+    t.click(screen.add_id())
+    assert !t.page.state.entry_form.error.is_empty() && t.stored() == ""
+
+    let again = Tab.open()
+    assert again.page.begin_text(TODAY, 0, std.bytes.of_str(last))
+    assert again.seen() == t.seen() && again.stored() == ""
+    // The filter, reached as Ctrl+F reaches it.
+    again.page.send(.FindTransaction)
+    again.frame()
+    assert again.page.surface.win.focused() == screen.filter_id()
+    again.fill(screen.filter_id(), "120.4")
+    assert again.seen() == ["-$$270.40", "Travel card $$270.40", "Train tickets -$$120.40"]
+}
+
+test "text that is no ledger, or a date that is none, changes nothing" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 0, [])
+    let before = t.seen()
+    assert !t.page.begin_text(TODAY, 0, std.bytes.of_str("{}"))
+    assert !t.page.begin_text(TODAY, 0, [0xffu8, 0xfe])
+    assert !t.page.begin_text(9_000_000, 0, [])
+    assert !t.page.begin_empty(9_000_000)
+    t.page.set_today(9_000_000)
+    assert t.seen() == before
+}
+
+test "a ledger from another tab replaces this one, and an account it lacks is left" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 0, [])
+    t.click(screen.account_id(3))
+    assert t.page.state.selected == .Some(ledger.AccountId { n: 4 })
+    let other = ledger.Book {}
+    let _ = other.create_account(ledger.NewAccount { name: "Only", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })?
+    assert t.page.begin_text(TODAY, 0, std.bytes.of_str(write_book(other)))
+    assert t.seen() == ["$$0.00", "Only $$0.00"] && t.stored() == ""
+    assert t.page.state.selected == .Some(ledger.AccountId { n: 1 })
+}
+
+test "midnight moves the chart on" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 0, [])
+    t.page.set_today(TODAY + 1)
+    let .Some(shown) = t.page.state.statement else { assert false; return }
+    assert shown.history[shown.history.len() - 1].day == day().plus(1) && t.page.state.today == .Some(day().plus(1))
+}

@@ -1,0 +1,55 @@
+/// The ledger a first visit shows: four accounts and three months of ordinary life, ending today.
+namespace web
+
+/// Every so many days, from `first` days ago, the same thing happens again.
+priv struct Habit { account: i64, first: i64, every: i64, name: str, units: i64 }
+
+/// `extra` transactions of small change are added to the first account, to try the window with a long list.
+pub fn demo(today: ledger.Day, extra: u64) -> ledger.Book {
+    let opened = today.plus(-100)
+    let b = ledger.Book {}
+    for (name, kind, units) in [
+        ("Everyday checking", ledger.Kind.Checking, 24_500_000i64),
+        ("Rainy day savings", .Savings, 82_000_000),
+        ("Credit card", .CreditCard, 3_127_500),
+        ("Flat", .Property, 2_150_000_000),
+    ] {
+        b.accounts.push(ledger.Account {
+            id: ledger.AccountId { n: b.accounts.len().to_i64() + 1 }, name: name.clone(), kind
+            currency: ledger.CURRENCY.clone(), opening: units_of(units), opened
+        })
+    }
+    for h in [
+        Habit { account: 1, first: 90, every: 14, name: "Payroll", units: 18_255_000 },
+        Habit { account: 1, first: 86, every: 30, name: "Rent", units: -14_100_000 },
+        Habit { account: 1, first: 80, every: 30, name: "To savings", units: -3_000_000 },
+        Habit { account: 1, first: 75, every: 30, name: "Card payment", units: -4_200_000 },
+        Habit { account: 1, first: 88, every: 9, name: "Corner Coffee", units: -47_500 },
+        Habit { account: 2, first: 80, every: 30, name: "From checking", units: 3_000_000 },
+        Habit { account: 2, first: 60, every: 30, name: "Interest", units: 218_700 },
+        Habit { account: 3, first: 89, every: 7, name: "Green Grocer", units: -864_300 },
+        Habit { account: 3, first: 70, every: 21, name: "Fuel", units: -521_900 },
+        Habit { account: 3, first: 75, every: 30, name: "Payment, thank you", units: 4_200_000 },
+    ] {
+        loop (ago: i64 = h.first) {
+            if ago < 0 { break }
+            record(mut b, h.account, today.plus(-ago), h.name, h.units)
+            continue(ago - h.every)
+        }
+    }
+    for i in 0..extra {
+        let n = i.to_i64()
+        let size = (n * 7919 % 49_900 + 100) * 100
+        record(mut b, 1, today.plus(-(n % 100)), "Small change ${n + 1}", if n / 100 % 2 == 0 { size } else { -size })
+    }
+    b
+}
+
+priv fn record(mut b: ledger.Book, account: i64, day: ledger.Day, name: str, units: i64) {
+    b.transactions.push(ledger.Transaction {
+        id: b.transactions.len().to_i64() + 1, account: ledger.AccountId { n: account }, day, name: name.clone(), amount: units_of(units)
+    })
+}
+
+/// Every number above fits, so the fallback is never taken.
+priv fn units_of(n: i64) -> ledger.Amount { ledger.Amount.from_units(n) ?? ledger.Amount.ZERO }

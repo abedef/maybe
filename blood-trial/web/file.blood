@@ -1,0 +1,82 @@
+/// A whole ledger as text, for the browser to store: JSON, with amounts and dates written out.
+namespace web
+
+priv const VERSION: u64 = 1
+
+@derive(std.Json) priv struct File { version: u64, accounts: Vec<FileAccount>, transactions: Vec<FileTransaction> }
+@derive(std.Json) priv struct FileAccount { id: i64, name: str, kind: str, currency: str, opening: str, opened: str }
+@derive(std.Json) priv struct FileTransaction { id: i64, account: i64, day: str, name: str, amount: str }
+
+/// Text that is not a ledger this version can hold.
+@derive(Eq, Show)
+pub struct Unreadable { pub why: str }
+
+pub fn write_book(b: ledger.Book) -> str {
+    std.json.encode(File {
+        version: VERSION
+        accounts: [FileAccount { id: a.id.n, name: a.name.clone(), kind: kind_name(a.kind), currency: a.currency.clone(), opening: a.opening.to_decimal().to_str(), opened: a.opened.to_text() } for a in b.accounts]
+        transactions: [FileTransaction { id: t.id, account: t.account.n, day: t.day.to_text(), name: t.name.clone(), amount: t.amount.to_decimal().to_str() } for t in b.transactions]
+    })
+}
+
+/// Reads what `write_book` wrote. The user, or another program, can change what a browser stores, so
+/// everything a `Book` would have refused is refused here.
+pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
+    let file = try { std.json.decode<File>(text)? } catch { std.json.Bad { at, .. } => fail Unreadable { why: "not a ledger, at byte $at" } }
+    if file.version != VERSION { fail Unreadable { why: "version ${file.version} of the format" } }
+    let b = ledger.Book {}
+    for a in file.accounts {
+        let where = "account ${a.id}"
+        // A `Book` numbers what it keeps from 1 without gaps, and numbers the next one by counting.
+        if a.id != b.accounts.len().to_i64() + 1 { fail Unreadable { why: "$where is out of order" } }
+        if a.name.is_empty() || a.name.trim() != a.name || a.currency != ledger.CURRENCY { fail Unreadable { why: where } }
+        b.accounts.push(ledger.Account {
+            id: ledger.AccountId { n: a.id }
+            name: a.name.clone()
+            kind: kind_named(a.kind) ?? fail Unreadable { why: where }
+            currency: a.currency.clone()
+            opening: amount_in(a.opening, where)?
+            opened: day_in(a.opened, where)?
+        })
+    }
+    for t in file.transactions {
+        let where = "transaction ${t.id}"
+        if t.id != b.transactions.len().to_i64() + 1 { fail Unreadable { why: "$where is out of order" } }
+        if t.account < 1 || t.account > b.accounts.len().to_i64() { fail Unreadable { why: where } }
+        let account: view ledger.Account = b.accounts[(t.account - 1).to_u64()]
+        let day = day_in(t.day, where)?
+        let amount = amount_in(t.amount, where)?
+        let fits = account.kind.takes_transactions() && day >= account.opened && amount != ledger.Amount.ZERO
+        if !fits || t.name.is_empty() || t.name.trim() != t.name { fail Unreadable { why: where } }
+        b.transactions.push(ledger.Transaction { id: t.id, account: ledger.AccountId { n: t.account }, day, name: t.name.clone(), amount })
+    }
+    let _ = b.overview() catch { _ => fail Unreadable { why: "its balances do not fit" } }
+    b
+}
+
+/// Names of the file format's own, so that renaming a `Kind` cannot make a stored ledger unreadable.
+priv fn kind_name(k: ledger.Kind) -> str {
+    match k {
+        .Checking => "checking",
+        .Savings => "savings",
+        .CreditCard => "credit_card",
+        .Investment => "investment",
+        .Loan => "loan",
+        .Property => "property",
+    }
+}
+
+priv fn kind_named(text: str) -> Option<ledger.Kind> {
+    for k in ledger.KINDS {
+        if kind_name(k) == text { return .Some(k) }
+    }
+    .None
+}
+
+priv fn amount_in(text: str, where: str) -> ledger.Amount fails { Unreadable } {
+    ledger.Amount.parse(text) catch { _ => fail Unreadable { why: where.clone() } }
+}
+
+priv fn day_in(text: str, where: str) -> ledger.Day fails { Unreadable } {
+    ledger.Day.parse(text) catch { _ => fail Unreadable { why: where.clone() } }
+}

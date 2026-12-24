@@ -30,6 +30,7 @@ transactions, and see balances, net worth and a 90-day chart. Nothing can be edi
 | [`db/`](db/README.md) | the same service in a SQLite file |
 | [`screen/`](screen/README.md) | state, messages, `update` and `draw`; no I/O |
 | [`app/`](app/README.md) | the program: window, clock, file |
+| [`web/`](web/README.md) | the same window in a browser (`bin/dx web`), on a ledger the browser stores |
 
 **On Linux.** All four packages are ordinary workspace members, and `bin/dx linux` and CI check, lint
 and test them like the rest. Nothing had to be kept out: tests use `ui`'s headless window, which needs
