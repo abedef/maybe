@@ -48,6 +48,12 @@ pub fn Book.prices_of(b: Book, id: SecurityId) -> Vec<Price> fails { Refusal } {
     out
 }
 
+/// Drops the trades of accounts that are not among `living`, as the file does when an account is
+/// deleted (`ON DELETE CASCADE`). Securities and prices belong to no account and stay.
+pub fn Book.keep_accounts(mut b: Book, living: Vec<ledger.AccountId>) {
+    b.trades.retain { t => living.contains(t.account) }
+}
+
 /// Adds a security, or changes nothing.
 pub fn Book.add_security(mut b: Book, new: NewSecurity) -> Security fails { Refusal } {
     let ticker = std.text.upper(new.ticker.trim())

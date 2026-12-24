@@ -1,6 +1,8 @@
 /// Exact sums and products. `Book` admits a change only while every share count times the highest
 /// price ever seen, summed over an account, stays within `LIMIT`; below it a product has at most
-/// 15 digits before the point and 8 behind, well inside the 28 a `Decimal` holds exactly.
+/// 15 digits before the point and 8 behind, well inside the 28 a `Decimal` holds exactly. A product
+/// too long for a `Decimal` is rounded by `saturating_mul`, but it is then at least 7.9 * 10^20, far
+/// past `LIMIT`, and `Book.check` refuses it before anything is made of it.
 namespace portfolio
 
 /// Decimal places of a product of `Shares` and a price.
@@ -17,12 +19,20 @@ priv fn times(shares: Shares, price: ledger.Amount) -> decimal.Decimal {
 priv fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
 priv fn minus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_sub(b) }
 
+/// Below this, cost times shares sold has at most 28 digits and a `Decimal` holds it exactly: 7 * 10^16,
+/// which at the twelve decimal places of such a product is under the 7.9 * 10^28 a `Decimal` counts to.
+/// From here on `checked_mul` would round without a word, so `cost_left` refuses instead.
+priv const EXACT: decimal.Decimal = decimal.Decimal.from_i64(70_000_000_000_000_000)
+
 /// What `held` shares that cost `cost` still cost once `sold` of them are gone: the rest of an even
-/// split, to eight places, halves away from zero. Nothing is left over when all are sold.
+/// split, to eight places, halves away from zero. Nothing is left over when all are sold. Refused
+/// (`TooLarge`) when cost times `sold` reaches `EXACT`: a rounded product is never divided.
 priv fn cost_left(cost: decimal.Decimal, held: Shares, sold: Shares) -> decimal.Decimal fails { Refusal } {
     if sold == held { return decimal.Decimal.ZERO }
     try {
-        let gone = cost.checked_mul(sold.to_decimal())?.div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)?
-        cost.checked_sub(gone)?
+        // A product past `EXACT` may be rounded, but never to less than `EXACT`, which has one digit.
+        let product = cost.checked_mul(sold.to_decimal())?
+        if product.ge(EXACT) { fail Refusal.TooLarge }
+        cost.checked_sub(product.div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)?)?
     } catch { _ => fail .TooLarge }
 }

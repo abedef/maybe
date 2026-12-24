@@ -11,9 +11,9 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
         provide { http.Client.Host } {
             provide { http.Client.Retry(retry_policy()), http.Client.Redirects(http.RedirectConfig {}), Web.Live, Yahoo } {
-                for p in portfolio.Prices.between(security, from, to)? {
-                    std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")?
-                }
+                let closes = portfolio.Prices.between(security, from, to)?
+                for p in closes.prices { std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")? }
+                for s in closes.splits { std.sys.Stdio.write_out("${s.day.to_text()} split ${s.numerator.normalize().to_str()} for ${s.denominator.normalize().to_str()}\n")? }
             }
         }
         0

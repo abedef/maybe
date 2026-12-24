@@ -2,14 +2,22 @@ namespace portfolio
 
 priv fn shelve(move b: Book) -> Shared<Mutex<Book>> { Shared.new_mutex<Book>(move b) }
 
+priv fn accounts() -> Vec<ledger.Account> needs { ledger.Ledger } fails { Refusal } {
+    let overview = ledger.Ledger.overview() catch { why => fail .Unavailable { detail: "The ledger could not be read: ${std.text.show(why)}" } }
+    [s.account.clone() for s in overview.accounts]
+}
+
 /// The account as the ledger has it.
 pub fn account_of(id: ledger.AccountId) -> ledger.Account needs { ledger.Ledger } fails { Refusal } {
-    let overview = ledger.Ledger.overview() catch { why => fail .Unavailable { detail: "The ledger could not be read: ${std.text.show(why)}" } }
-    for s in overview.accounts {
-        if s.account.id == id { return s.account.clone() }
+    for a in accounts()? {
+        if a.id == id { return a.clone() }
     }
     fail .UnknownAccount { account: id }
 }
+
+/// The ids of the accounts the ledger has now. The `Memory` layer asks before anything that reads or
+/// weighs trades, and forgets those of an account that is gone: the file's tables do the same.
+priv fn living() -> Vec<ledger.AccountId> needs { ledger.Ledger } fails { Refusal } { [a.id for a in accounts()?] }
 
 /// A portfolio that lasts as long as its `provide` block.
 pub layer Portfolio.Memory(move start: Book): Portfolio needs { ledger.Ledger } {
@@ -19,29 +27,59 @@ pub layer Portfolio.Memory(move start: Book): Portfolio needs { ledger.Ledger } 
     fn add_security(security: NewSecurity) -> Security fails { Refusal } { book.with_mutex { b => b.add_security(security)? } }
     fn trades(account: ledger.AccountId) -> Vec<Trade> fails { Refusal } {
         let _ = account_of(account)?
-        book.with_mutex { b => b.trades_of(account) }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.trades_of(account)
+        }
     }
     fn add_trade(trade: NewTrade) -> Trade fails { Refusal } {
         let account = account_of(trade.account)?
-        book.with_mutex { b => b.add_trade(account, trade)?.trade }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.add_trade(account, trade)?.trade
+        }
     }
     fn edit_trade(id: TradeId, trade: NewTrade) -> Trade fails { Refusal } {
         let account = account_of(trade.account)?
-        book.with_mutex { b => b.edit_trade(id, account, trade)?.trade }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.edit_trade(id, account, trade)?.trade
+        }
     }
-    fn delete_trade(id: TradeId) -> Trade fails { Refusal } { book.with_mutex { b => b.delete_trade(id)? } }
+    fn delete_trade(id: TradeId) -> Trade fails { Refusal } {
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.delete_trade(id)?
+        }
+    }
     fn prices(security: SecurityId) -> Vec<Price> fails { Refusal } { book.with_mutex { b => b.prices_of(security)? } }
     fn set_price(security: SecurityId, day: ledger.Day, price: ledger.Amount) -> Price fails { Refusal } {
-        book.with_mutex { b => b.set_price(security, day, price)? }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.set_price(security, day, price)?
+        }
     }
     fn delete_price(security: SecurityId, day: ledger.Day) -> Price fails { Refusal } {
         book.with_mutex { b => b.delete_price(security, day)? }
     }
     fn keep_fetched(security: SecurityId, prices: Vec<DayPrice>) -> u64 fails { Refusal } {
-        book.with_mutex { b => b.keep_fetched(security, prices)?.len() }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.keep_fetched(security, prices)?.len()
+        }
     }
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> History fails { Refusal } {
         let owner = account_of(account)?
-        book.with_mutex { b => b.history(owner, until, days)? }
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.history(owner, until, days)?
+        }
     }
 }

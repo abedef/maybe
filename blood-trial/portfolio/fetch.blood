@@ -14,23 +14,45 @@ pub enum FetchError {
     WrongCurrency { quoted: str }
 }
 
+/// A split a source reports: from `day` on, `numerator` shares stand where `denominator` stood, and a
+/// share trades for that much less.
+@derive(Copy, Eq, Show)
+pub struct Split {
+    pub day: ledger.Day
+    pub numerator: decimal.Decimal
+    pub denominator: decimal.Decimal
+}
+
+/// What a source knows of some days. `prices` are as traded on each day: a source that rewrites its
+/// history after a split (Yahoo) has that undone before it answers. `splits` are those from the
+/// first day asked for up to now, in order of day; trades here are recorded in the shares of their
+/// day, so `refresh` has to know of them.
+@derive(Eq, Show)
+pub struct Closes {
+    pub prices: Vec<DayPrice>
+    pub splits: Vec<Split> = []
+}
+
 /// Where daily closing prices come from. A day the source has no close for is left out.
 pub service Prices {
-    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> fails { FetchError };
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes fails { FetchError };
 }
 
 /// The prices typed into the portfolio itself.
 pub layer Prices.Typed: Prices needs { Portfolio } {
-    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> fails { FetchError } {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes fails { FetchError } {
         let known = Portfolio.prices(security.id) catch { why => fail .Unreadable { reason: std.text.show(why) } }
-        [DayPrice { day: p.day, price: p.price } for p in known if p.origin is .Typed && p.day >= from && p.day <= to]
+        Closes { prices: [DayPrice { day: p.day, price: p.price } for p in known if p.origin is .Typed && p.day >= from && p.day <= to] }
     }
 }
 
-/// Exactly these closes, by ticker.
-pub layer Prices.Memory(move known: Vec<(str, DayPrice)>): Prices {
-    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> {
-        [k.1 for k in known if k.0 == security.ticker && k.1.day >= from && k.1.day <= to]
+/// Exactly these closes and splits, by ticker.
+pub layer Prices.Memory(move known: Vec<(str, DayPrice)>, move splits: Vec<(str, Split)>): Prices {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes {
+        Closes {
+            prices: [k.1 for k in known if k.0 == security.ticker && k.1.day >= from && k.1.day <= to]
+            splits: [k.1 for k in splits if k.0 == security.ticker && k.1.day >= from]
+        }
     }
 }
 
@@ -38,6 +60,10 @@ pub layer Prices.Memory(move known: Vec<(str, DayPrice)>): Prices {
 pub enum Outcome {
     /// How many days' prices were kept.
     Kept(u64)
+    /// Shares were held when the security split, and they are still counted as before it: nothing
+    /// here records a split. `kept` days before it were kept; no price from `split.day` on is, since
+    /// it would be multiplied by shares it does not belong to.
+    Split { kept: u64, split: Split }
     Failed(FetchError)
     /// The prices came but could not be kept.
     NotKept(Refusal)
@@ -49,17 +75,22 @@ pub struct Refreshed { pub security: SecurityId, pub ticker: str, pub outcome: O
 /// Fetches the closes `account` lacks, up to `until`, for each security it holds or held, and keeps
 /// them. It asks from the last fetched day on, which may have been revised, or from the first trade
 /// when that is older than anything fetched. One security's trouble does not stop the others.
+///
+/// A day between two closes that has none of its own (a weekend, a holiday) is kept at the close
+/// before it: the market was shut and that was its last word. Days after the last close are left
+/// without a price until a later close shows that they were such days.
 pub fn refresh(account: ledger.AccountId, until: ledger.Day) -> Vec<Refreshed> needs { Portfolio, Prices } fails { Refusal } {
     let trades = Portfolio.trades(account)?
     let out: Vec<Refreshed> = []
     for s in Portfolio.securities()? {
+        let own = [t for t in trades if t.security == s.id && t.day <= until]
         let first: Option<ledger.Day> = .None
-        for t in trades { if t.security == s.id && t.day <= until && (first ?? t.day) >= t.day { first = .Some(t.day) } }
+        for t in own { if (first ?? t.day) >= t.day { first = .Some(t.day) } }
         let .Some(start) = first else { continue }
         let fetched = [p.day for p in Portfolio.prices(s.id)? if p.origin is .Fetched]
         let from = start
         if !fetched.is_empty() && fetched[0] <= start.plus(SLACK) { from = std.num.max(start, fetched[fetched.len() - 1]) }
-        let outcome = fetch(s, from, until)
+        let outcome = fetch(s, own, from, until)
         out.push(Refreshed { security: s.id, ticker: s.ticker.clone(), outcome })
     }
     out
@@ -68,8 +99,43 @@ pub fn refresh(account: ledger.AccountId, until: ledger.Day) -> Vec<Refreshed> n
 /// A first trade at the start of a long weekend has its first close this many days later at most.
 priv const SLACK: i64 = 5
 
-priv fn fetch(s: Security, from: ledger.Day, until: ledger.Day) -> Outcome needs { Portfolio, Prices } {
+priv fn fetch(s: Security, own: [Trade], from: ledger.Day, until: ledger.Day) -> Outcome needs { Portfolio, Prices } {
     let closes = Prices.between(s, from, until) catch { why => return .Failed(why) }
-    let kept = Portfolio.keep_fetched(s.id, closes) catch { why => return .NotKept(why) }
+    let prices = filled(closes.prices)
+    let stop = held_through(own, closes.splits)
+    if stop is .Some(split) { prices = [p for p in prices if p.day < split.day] }
+    let kept = Portfolio.keep_fetched(s.id, prices) catch { why => return .NotKept(why) }
+    if stop is .Some(split) { return .Split { kept, split } }
     .Kept(kept)
+}
+
+/// The closes in order of day, with every day between two of them that has none given the close
+/// before it.
+priv fn filled(closes: [DayPrice]) -> Vec<DayPrice> {
+    let sorted = [c for c in closes]
+    sorted.sort_by { x, y => x.day.cmp(y.day) }
+    let out: Vec<DayPrice> = []
+    for c in sorted {
+        if out.len() > 0 {
+            let last = out[out.len() - 1]
+            for n in last.day.to_number() + 1..c.day.to_number() { out.push(DayPrice { day: last.day.plus(n - last.day.to_number()), price: last.price }) }
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// The first split that found shares in the account: more bought than sold by the end of the day
+/// before it.
+priv fn held_through(own: [Trade], splits: [Split]) -> Option<Split> {
+    let found: Option<Split> = .None
+    for split in splits {
+        let held = decimal.Decimal.ZERO
+        for t in own {
+            if t.day < split.day { held = match t.side { .Buy => plus(held, t.shares.to_decimal()), .Sell => minus(held, t.shares.to_decimal()) } }
+        }
+        let earlier = match found { .Some(f) => split.day < f.day, .None => true }
+        if held.is_positive() && earlier { found = .Some(split) }
+    }
+    found
 }

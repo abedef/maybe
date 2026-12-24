@@ -97,12 +97,52 @@ test "the largest numbers are counted or refused, never bent" {
     }
 }
 
+test "the largest product there can be is counted to the last place, and a ten-thousandth more is refused" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // 922,337,203,685,477 is the most an account may hold or have traded. Just under it, with every
+        // digit in use: 92,233,720,368.5477 shares at 9,999.9999, 23 digits of product, none rounded.
+        let full = Portfolio.add_trade(buying("FULL", "2026-12-02", "92233720368.5477", "9999.9999"))?
+        let held = Portfolio.history(ME, date("2026-12-02"), 1)?.days[0].holdings[0].clone()
+        assert held.value().to_str() == "922337194462104.96314523" && held.cost.to_str() == "922337194462104.96314523"
+        let _ = Portfolio.delete_trade(full.id)?
+        // Exactly the limit is allowed, and is exact.
+        let most = Portfolio.add_trade(buying("MOST", "2026-12-02", "922337203685477", "1"))?
+        assert Portfolio.history(ME, date("2026-12-02"), 1)?.days[0].value() == .Known { total: number("922337203685477.00000000") }
+        // One ten-thousandth more, in shares or in price, is not.
+        assert (try Portfolio.edit_trade(most.id, buying("MOST", "2026-12-02", "922337203685477.0001", "1"))).err() == .Some(Refusal.TooLarge)
+        assert (try Portfolio.edit_trade(most.id, buying("MOST", "2026-12-02", "922337203685477", "1.0001"))).err() == .Some(Refusal.TooLarge)
+        assert (try Portfolio.set_price(most.security, date("2026-12-03"), cash("1.0001"))).err() == .Some(Refusal.TooLarge)
+        assert (try Portfolio.add_trade(buying("MORE", "2026-12-02", "0.0001", "1"))).err() == .Some(Refusal.TooLarge)
+        assert Portfolio.trades(ME)?.len() == 1 && Portfolio.prices(most.security)?.is_empty()
+    }
+}
+
+test "a sale is refused before its share of the cost would be rounded" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // A hundred million shares that cost 700 billion. Cost times the shares sold must stay under
+        // 7 * 10^16, past which a `Decimal` has no room for all twelve decimal places of the product.
+        let big = buying("BIG", "2026-12-02", "100000000", "7000")
+        let _ = Portfolio.add_trade(big)?
+        let sale = NewTrade { side: .Sell, day: date("2026-12-03"), ..big.clone() }
+        assert (try Portfolio.add_trade(NewTrade { shares: Shares.parse("100000")?, ..sale.clone() })).err() == .Some(Refusal.TooLarge)
+        assert Portfolio.trades(ME)?.len() == 1
+        // A ten-thousandth of a share less, and the cost left is exact: 700,000,000,000 less 699,999,999.3.
+        let sold = Portfolio.add_trade(NewTrade { shares: Shares.parse("99999.9999")?, ..sale.clone() })?
+        let left = Portfolio.history(ME, date("2026-12-03"), 1)?.days[0].holdings[0].clone()
+        assert left.cost.to_str() == "699300000000.70000000" && left.shares == Shares.parse("99900000.0001")?
+        // Selling everything needs no product at all.
+        let _ = Portfolio.delete_trade(sold.id)?
+        let _ = Portfolio.add_trade(sale)?
+        assert Portfolio.history(ME, date("2026-12-03"), 1)?.days[0].holdings.is_empty()
+    }
+}
+
 /// Closes that remember what was asked on standard error, and know nothing of `LOST`.
 priv layer Prices.Asked: Prices needs { std.sys.Stdio } {
-    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> fails { FetchError } {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes fails { FetchError } {
         std.sys.Stdio.eprintln("${security.ticker} ${from.to_text()} ${to.to_text()}")
         if security.ticker == "LOST" { fail .Refused { status: 404 } }
-        [DayPrice { day: d, price: cash("50") } for d in [from, to]]
+        Closes { prices: [DayPrice { day: to, price: cash("50") }] }
     }
 }
 
@@ -134,7 +174,7 @@ test "a price that cannot be kept is reported, and typed prices can be read as a
     provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
         let _ = Portfolio.add_trade(buying("ACME", "2026-12-02", "1000", "1"))?
         let closes: Vec<(str, DayPrice)> = [("ACME", DayPrice { day: date("2026-12-03"), price: cash("900000000000000") }), ("OTHER", DayPrice { day: date("2026-12-03"), price: cash("2") })]
-        provide { Prices.Memory(move closes) } {
+        provide { Prices.Memory(move closes, []) } {
             assert refresh(ME, date("2026-12-05"))?[0].outcome == .NotKept(.TooLarge)
             assert Portfolio.prices(SecurityId { n: 1 })?.is_empty()
         }
@@ -142,7 +182,61 @@ test "a price that cannot be kept is reported, and typed prices can be read as a
         for (on, price) in [("2026-12-03", "2"), ("2026-12-05", "3"), ("2026-12-08", "4")] { let _ = Portfolio.set_price(acme.id, date(on), cash(price))? }
         let _ = Portfolio.keep_fetched(acme.id, [DayPrice { day: date("2026-12-04"), price: cash("9") }])?
         provide { Prices.Typed } {
-            assert Prices.between(acme, date("2026-12-03"), date("2026-12-05"))? == [DayPrice { day: date("2026-12-03"), price: cash("2") }, DayPrice { day: date("2026-12-05"), price: cash("3") }]
+            assert Prices.between(acme, date("2026-12-03"), date("2026-12-05"))? == Closes { prices: [DayPrice { day: date("2026-12-03"), price: cash("2") }, DayPrice { day: date("2026-12-05"), price: cash("3") }] }
         }
+    }
+}
+
+priv fn closes_of(ticker: str, days: [(str, str)]) -> Vec<(str, DayPrice)> { [(ticker.clone(), DayPrice { day: date(d.0), price: cash(d.1) }) for d in days] }
+
+test "a day the market was shut is kept at the close before it, and the days after the last close are not" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let acme = Portfolio.add_trade(buying("ACME", "2026-12-02", "1", "9"))?.security
+        // Somebody typed a price for the Saturday: it stays.
+        let _ = Portfolio.set_price(acme, date("2026-12-05"), cash("99"))?
+        // Out of order on purpose; Thursday the 3rd was a holiday, the 5th and 6th a weekend.
+        let closes = closes_of("ACME", [("2026-12-07", "13"), ("2026-12-02", "10"), ("2026-12-04", "12")])
+        provide { Prices.Memory(move closes, []) } {
+            assert refresh(ME, date("2026-12-09"))? == [Refreshed { security: acme, ticker: "ACME", outcome: .Kept(5) }]
+        }
+        assert [(p.day.to_text(), p.price, p.origin) for p in Portfolio.prices(acme)?] == [
+            ("2026-12-02", cash("10"), Origin.Fetched), ("2026-12-03", cash("10"), .Fetched), ("2026-12-04", cash("12"), .Fetched),
+            ("2026-12-05", cash("99"), .Typed), ("2026-12-06", cash("12"), .Fetched), ("2026-12-07", cash("13"), .Fetched),
+        ]
+        // Nothing says yet whether the 8th and 9th were holidays or are only not fetched.
+        let h = Portfolio.history(ME, date("2026-12-09"), 90)?
+        assert [(m.day.to_text(), m.last.to_text()) for m in h.missing()] == [("2026-12-08", "2026-12-07"), ("2026-12-09", "2026-12-07")]
+    }
+}
+
+test "a split that found shares in the account stops its prices there, and says so" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // SPLT is held through the split of the 7th. GONE was sold before it and bought again after;
+        // LATE was first bought after it. Their shares are all in today's terms.
+        for t in [buying("SPLT", "2026-12-02", "10", "100"), buying("GONE", "2026-12-02", "1", "8"), buying("GONE", "2026-12-08", "2", "4"), buying("LATE", "2026-12-08", "1", "50")] { let _ = Portfolio.add_trade(t)? }
+        let _ = Portfolio.add_trade(NewTrade { side: .Sell, ..buying("GONE", "2026-12-04", "1", "8") })?
+        let two_for_one = Split { day: date("2026-12-07"), numerator: number("2"), denominator: number("1") }
+        let week = [("2026-12-02", "100"), ("2026-12-03", "101"), ("2026-12-04", "102"), ("2026-12-07", "51"), ("2026-12-08", "52"), ("2026-12-09", "53")]
+        let closes: Vec<(str, DayPrice)> = []
+        let splits: Vec<(str, Split)> = []
+        for ticker in ["SPLT", "GONE", "LATE"] {
+            closes.append_move(closes_of(ticker, week))
+            splits.push((ticker.clone(), two_for_one))
+        }
+        let ids = [s.id for s in Portfolio.securities()?]
+        provide { Prices.Memory(move closes, move splits) } {
+            assert refresh(ME, date("2026-12-09"))? == [
+                Refreshed { security: ids[0], ticker: "GONE", outcome: .Kept(8) },
+                Refreshed { security: ids[1], ticker: "LATE", outcome: .Kept(2) },
+                // The 2nd to the 4th and the weekend at Friday's close; nothing from the 7th on.
+                Refreshed { security: ids[2], ticker: "SPLT", outcome: .Split { kept: 5, split: two_for_one } },
+            ]
+            assert [p.day.to_text() for p in Portfolio.prices(ids[2])?] == ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]
+            // Asked again, it stops again: nothing has recorded the split.
+            assert refresh(ME, date("2026-12-09"))?[2].outcome == .Split { kept: 0, split: two_for_one }
+        }
+        // Ten shares at 102, an estimate that names the day it rests on: never ten at 53.
+        let last = Portfolio.history(ME, date("2026-12-09"), 1)?.days[0].clone()
+        assert last.holdings[2].price == cash("102") && last.holdings[2].priced_on == date("2026-12-06") && last.value() is .Estimate { .. }
     }
 }
