@@ -66,8 +66,107 @@ priv fn check_ledger() needs { ledger.Ledger, std.test.Asserts } fails { ledger.
     assert ledger.Ledger.overview()? == before
 }
 
+priv fn changed(id: i64, on: str, name: str, flow: ledger.Flow, size: str) -> ledger.EditedTransaction {
+    ledger.EditedTransaction { id, day: day(on), name: name.clone(), flow, amount: amount(size) }
+}
+
+priv fn became(id: i64, name: str, kind: ledger.Kind, balance: str, opened: str) -> ledger.EditedAccount {
+    ledger.EditedAccount { id: ledger.AccountId { n: id }, name: name.clone(), kind, opening: amount(balance), opened: day(opened) }
+}
+
+/// Everything the ledger tells about its accounts.
+priv fn all_of() -> (ledger.Overview, Vec<ledger.Statement>) needs { ledger.Ledger } fails { ledger.Refusal } {
+    let o = ledger.Ledger.overview()?
+    let statements: Vec<ledger.Statement> = []
+    for s in o.accounts { statements.push(ledger.Ledger.statement(s.account.id, day("2026-12-23"), 90)?) }
+    (o, statements)
+}
+
+priv fn check_changes() needs { ledger.Ledger, std.test.Asserts } fails { ledger.Refusal } {
+    let first = ledger.AccountId { n: 1 }
+    let card = ledger.AccountId { n: 2 }
+    ledger.Ledger.create_account(opening("Checking", .Checking, "100", "2026-12-01"))?
+    ledger.Ledger.create_account(opening("Card", .CreditCard, "30", "2026-12-05"))?
+    ledger.Ledger.create_account(opening("House", .Property, "500", "2026-12-01"))?
+    ledger.Ledger.add_transaction(moving(1, "2026-12-10", "Pay", .Inflow, "50"))?
+    ledger.Ledger.add_transaction(moving(2, "2026-12-11", "Shoes", .Outflow, "20"))?
+    ledger.Ledger.add_transaction(moving(1, "2026-12-08", "Rent", .Outflow, "70"))?
+
+    // A transaction takes on every field asked for, and moves in the order of days.
+    let now = ledger.Ledger.edit_transaction(changed(3, "2026-12-12", " It's a \"refund\"; ünï ", .Inflow, "5.0001"))?
+    assert now == ledger.Transaction { id: 3, account: first, day: day("2026-12-12"), name: "It's a \"refund\"; ünï", amount: amount("5.0001") }
+    let s = ledger.Ledger.statement(first, day("2026-12-12"), 3)?
+    assert [t.id for t in s.transactions] == [3, 1] && s.transactions[0] == now
+    assert [h.balance for h in s.history] == [amount("150"), amount("150"), amount("155.0001")]
+    assert ledger.Ledger.statement(card, day("2026-12-12"), 1)?.standing.balance == amount("50")
+
+    // An account takes on every field asked for, and its transactions follow its new kind.
+    let visa = ledger.Ledger.edit_account(became(1, " Visa ", .CreditCard, "200", "2026-12-10"))?
+    assert visa == ledger.Account { id: first, name: "Visa", kind: .CreditCard, currency: "USD", opening: amount("200"), opened: day("2026-12-10") }
+    let o = ledger.Ledger.overview()?
+    assert o.accounts[0] == ledger.Standing { account: visa, balance: amount("144.9999") }
+    assert o.assets == amount("500") && o.liabilities == amount("194.9999")
+
+    // Refusals, none of which changes anything.
+    let before = all_of()?
+    let nobody = ledger.AccountId { n: 99 }
+    for (edit, why) in [
+        (changed(99, "2026-12-10", "x", .Inflow, "1"), ledger.Refusal.UnknownTransaction { transaction: 99 }),
+        (changed(1, "2026-12-10", "  ", .Inflow, "1"), .BlankName),
+        (changed(1, "2026-12-10", "x", .Inflow, "0"), .NoAmount),
+        (changed(1, "2026-12-10", "x", .Outflow, "-5"), .NoAmount),
+        (changed(1, "2026-12-09", "x", .Inflow, "1"), .BeforeOpening { opened: day("2026-12-10") }),
+        (changed(1, "2026-12-10", "x", .Outflow, "922337203685477.5807"), .TooLarge),
+    ] {
+        assert (try ledger.Ledger.edit_transaction(edit)).err() == .Some(why.clone())
+    }
+    for (edit, why) in [
+        (became(99, "x", .Checking, "1", "2026-12-01"), ledger.Refusal.UnknownAccount { account: nobody }),
+        (became(1, " ", .Checking, "1", "2026-12-01"), .BlankName),
+        (became(1, "x", .Property, "1", "2026-12-01"), .HasTransactions { kind: .Property, count: 2 }),
+        (became(1, "x", .Checking, "1", "2026-12-11"), .OpenedTooLate { first: day("2026-12-10") }),
+        (became(1, "x", .Checking, "922337203685477.5807", "2026-12-01"), .TooLarge),
+    ] {
+        assert (try ledger.Ledger.edit_account(edit)).err() == .Some(why.clone())
+    }
+    assert (try ledger.Ledger.delete_transaction(99)).err() == .Some(ledger.Refusal.UnknownTransaction { transaction: 99 })
+    assert (try ledger.Ledger.delete_account(nobody)).err() == .Some(ledger.Refusal.UnknownAccount { account: nobody })
+    assert all_of()? == before
+
+    // Deleting the newest rows does not free their ids, and nor does a refusal use one up.
+    assert ledger.Ledger.delete_transaction(3)? == now
+    assert (try ledger.Ledger.delete_transaction(3)).is_err()
+    assert (try ledger.Ledger.add_transaction(moving(1, "2026-12-10", " ", .Inflow, "1"))).is_err()
+    assert ledger.Ledger.add_transaction(moving(1, "2026-12-10", "After", .Inflow, "1"))?.id == 4
+    assert ledger.Ledger.delete_account(ledger.AccountId { n: 3 })? == 0
+    assert ledger.Ledger.create_account(opening("Next", .Savings, "7", "2026-12-01"))?.id == ledger.AccountId { n: 4 }
+
+    // An account goes with its transactions, and only its own.
+    assert ledger.Ledger.delete_account(first)? == 2
+    let left = all_of()?
+    assert [s.account.name.clone() for s in left.0.accounts] == ["Card", "Next"] && left.0.net_worth == amount("-43")
+    assert [t.id for t in left.1[0].transactions] == [2]
+    assert (try ledger.Ledger.statement(first, day("2026-12-12"), 90)).err() == .Some(ledger.Refusal.UnknownAccount { account: first })
+    assert ledger.Ledger.add_transaction(moving(4, "2026-12-10", "x", .Inflow, "1"))?.id == 5
+    assert ledger.Ledger.delete_account(card)? == 1 && ledger.Ledger.delete_account(ledger.AccountId { n: 4 })? == 1
+    assert ledger.Ledger.overview()?.accounts.is_empty()
+    assert ledger.Ledger.create_account(opening("Fresh", .Savings, "0", "2026-12-01"))?.id == ledger.AccountId { n: 5 }
+    assert ledger.Ledger.add_transaction(moving(5, "2026-12-10", "x", .Inflow, "1"))?.id == 6
+}
+
 test "contract: the ledger in memory" {
     provide { ledger.Ledger.Memory(ledger.Book {}) } { check_ledger()? }
+}
+
+test "contract: editing and deleting in memory" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } { check_changes()? }
+}
+
+test "contract: editing and deleting in SQLite" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        prepare()?
+        check_changes()?
+    }
 }
 
 test "contract: the ledger in SQLite" {
@@ -108,5 +207,67 @@ test "contract: both ledgers answer generated work alike, and the balance is the
         assert last is .Created(_) | .Added(_)
         if last is .Created(s) { assert s.overview.accounts[0].balance.to_units() == memory.1 }
         if last is .Added(s) { assert s.overview.accounts[0].balance.to_units() == memory.1 }
+    }
+}
+
+/// Generated work of every kind, some of it against the rules or about things that are gone, with
+/// everything the ledger tells after each step.
+priv fn mixed_replies(seed: u64) -> Vec<ledger.Reply> needs { ledger.Ledger } {
+    let t = std.tape.fresh(seed)
+    let today = day("2026-12-23")
+    let out: Vec<ledger.Reply> = []
+    // How many of each were ever made: the ids asked about are among the latest, and may be gone.
+    let accounts: i64 = 0
+    let transactions: i64 = 0
+    for _ in 0..30u64 {
+        let name = if t.pick(15) == 0 { " " } else { "n${t.pick(100)}" }
+        let units = ledger.Amount.from_units(t.int_span(-200_000, 5_000_000)) ?? ledger.Amount.ZERO
+        let on = today.plus(t.int_span(-70, 3))
+        let flow: ledger.Flow = if t.pick(2) == 0 { .Inflow } else { .Outflow }
+        let account = ledger.AccountId { n: accounts - t.int_span(0, 2) }
+        let kind = ledger.KINDS[t.pick(6)]
+        let transaction = transactions - t.int_span(0, 3)
+        let request: ledger.Request = match if accounts == 0 { 0 } else { t.pick(16) } {
+            0 | 1 => .CreateAccount(ledger.NewAccount { name, kind, opening: units, opened: today.plus(-60) }),
+            2 | 3 | 4 | 5 | 6 | 7 => .AddTransaction(ledger.NewTransaction { account, day: on, name, flow, amount: units }),
+            8 | 9 | 10 => .EditTransaction(ledger.EditedTransaction { id: transaction, day: on, name, flow, amount: units }),
+            11 | 12 => .EditAccount(ledger.EditedAccount { id: account, name, kind, opening: units, opened: on.plus(-40) }),
+            13 | 14 => .DeleteTransaction { transaction },
+            _ => .DeleteAccount { account, next: .None },
+        }
+        let reply = ledger.answer(request, today)
+        if reply is .Created(_) { accounts += 1 }
+        if reply is .Added(_) { transactions += 1 }
+        out.push(move reply)
+    }
+    out
+}
+
+test "contract: both ledgers answer generated edits and deletes alike" {
+    let seen: Map<str, u64> = Map.new()
+    for seed in 0u64..60 {
+        let memory = provide { ledger.Ledger.Memory(ledger.Book {}) } { mixed_replies(seed) }
+        let file = provide { sql.sqlite.Memory, Sqlite } {
+            prepare()?
+            mixed_replies(seed)
+        }
+        assert (seed, memory == file) == (seed, true)
+        for reply in memory {
+            let what = match reply {
+                .Changed { request, .. } => match request {
+                    .EditAccount(_) => "edit account",
+                    .DeleteAccount { .. } => "delete account",
+                    .EditTransaction(_) => "edit transaction",
+                    _ => "delete transaction",
+                },
+                .Refused { .. } => "refused",
+                _ => "other",
+            }
+            seen.insert("$what", (seen.lookup(what) ?? 0) + 1)
+        }
+    }
+    // The work was of every kind, and much of it succeeded.
+    for what in ["edit account", "delete account", "edit transaction", "delete transaction", "refused"] {
+        assert (seen.lookup(what) ?? 0) > 20
     }
 }

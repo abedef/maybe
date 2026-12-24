@@ -63,6 +63,26 @@ pub struct NewTransaction {
     pub amount: Amount
 }
 
+/// Asks for an account to become this. Its currency and its transactions stay as they are.
+@derive(Eq, Show)
+pub struct EditedAccount {
+    pub id: AccountId
+    pub name: str
+    pub kind: Kind
+    pub opening: Amount
+    pub opened: Day
+}
+
+/// Asks for a transaction to become this, in the same account. `amount` is its size, more than zero.
+@derive(Eq, Show)
+pub struct EditedTransaction {
+    pub id: i64
+    pub day: Day
+    pub name: str
+    pub flow: Flow
+    pub amount: Amount
+}
+
 /// An account and its balance after everything recorded in it.
 @derive(Eq, Show)
 pub struct Standing {
@@ -99,6 +119,7 @@ pub struct Statement {
 @derive(Eq, Show)
 pub enum Refusal {
     UnknownAccount { account: AccountId }
+    UnknownTransaction { transaction: i64 }
     BlankName
     /// A transaction's size has to be more than zero; `Flow` says which way it went.
     NoAmount
@@ -106,17 +127,28 @@ pub enum Refusal {
     BeforeOpening { opened: Day }
     /// The account's kind does not take transactions.
     FixedBalance { kind: Kind }
+    /// The account has transactions, and the kind asked for does not take any.
+    HasTransactions { kind: Kind, count: u64 }
+    /// The account would open after its first transaction.
+    OpenedTooLate { first: Day }
     /// A balance or the net worth would no longer fit an `Amount`.
     TooLarge
     /// The ledger could not be read or written.
     Unavailable { detail: str }
 }
 
-/// The seam between the ledger and everything that uses it.
+/// The seam between the ledger and everything that uses it. A refused change changes nothing, and
+/// the id of something deleted is never given out again.
 pub service Ledger {
     fn overview() -> Overview fails { Refusal };
     /// `days` balances ending on `until`.
     fn statement(account: AccountId, until: Day, days: u64) -> Statement fails { Refusal };
     fn create_account(account: NewAccount) -> Account fails { Refusal };
+    fn edit_account(account: EditedAccount) -> Account fails { Refusal };
+    /// Deletes an account and its transactions, and returns how many of those there were.
+    fn delete_account(account: AccountId) -> u64 fails { Refusal };
     fn add_transaction(transaction: NewTransaction) -> Transaction fails { Refusal };
+    fn edit_transaction(transaction: EditedTransaction) -> Transaction fails { Refusal };
+    /// Deletes a transaction, and returns what it was.
+    fn delete_transaction(transaction: i64) -> Transaction fails { Refusal };
 }

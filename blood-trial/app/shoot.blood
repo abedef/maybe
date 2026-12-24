@@ -4,7 +4,8 @@ namespace app
 priv const WIDTH: f32 = 1120.0
 priv const HEIGHT: f32 = 760.0
 
-/// A short session, typed as a user would: open an account, then three transactions.
+/// A short session, typed as a user would: open an account, then three transactions, the last of
+/// them mistyped and put right, and one too many that is deleted.
 pub fn session(today: ledger.Day) -> Vec<screen.Msg> {
     let out: Vec<screen.Msg> = [
         .Refresh, .OpenAccountForm, .AccountName("Everyday checking"), .AccountOpening("2450.00"),
@@ -13,6 +14,7 @@ pub fn session(today: ledger.Day) -> Vec<screen.Msg> {
     for (ago, name, amount, flow) in [
         (48i64, "Payroll", "1825.50", ledger.Flow.Inflow),
         (30, "Rent", "1410", .Outflow),
+        (6, "Corner Cofee", "47.50", .Outflow),
         (6, "Corner Coffee", "4.75", .Outflow),
     ] {
         out.push(.EntryDay(today.plus(-ago).to_text()))
@@ -21,8 +23,17 @@ pub fn session(today: ledger.Day) -> Vec<screen.Msg> {
         out.push(.EntryFlow(flow))
         out.push(.SubmitEntry)
     }
+    let put_right: Vec<screen.Msg> = [
+        .EditRow(COFFEE), .RowName("Corner Coffee"), .RowAmount("4.75"), .SubmitRow,
+        .EditRow(COFFEE + 1), .AskDeleteRow, .DeleteRow,
+    ]
+    out.append_move(move put_right)
     out
 }
+
+/// The ids the session's transactions get: they count up from one.
+priv const RENT: i64 = 2
+priv const COFFEE: i64 = 3
 
 /// Draws `s` off-screen and writes it as a PNG at twice the size in points.
 pub fn shoot(s: screen.State, path: str) -> bool needs { ui.WindowHost } {

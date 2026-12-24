@@ -79,7 +79,7 @@ pub fn Desk.spoken(d: Desk, id: ui.Id) -> str { d.scene.a11y.speak(id) }
 pub fn Desk.rows(d: Desk) -> Vec<str> {
     let out: Vec<str> = []
     loop (n: u64 = 0) {
-        let row = main_id().child("list").child("row").index(n)
+        let row = row_id(n)
         let .Some(date) = d.text(row.child("date")) else { break }
         out.push("$date | ${d.text(row.child("name")) ?? ""} | ${d.text(row.child("amount")) ?? ""}")
         continue(n + 1)

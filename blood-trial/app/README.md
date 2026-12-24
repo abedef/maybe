@@ -9,7 +9,8 @@ The desktop program, `maybe`: provides the window, the clock and `db`'s ledger, 
 maybe [FILE]        open FILE, creating it if missing
                     (default ~/Library/Application Support/Maybe/ledger.db)
 maybe --shoot DIR   type a short session into a new ledger, DIR/shoot.db, close it, open it again and
-                    draw it to DIR/light.png, dark.png and form.png; needs no display
+                    draw it to DIR/light.png, dark.png, form.png, edit.png, delete.png, account.png and
+                    delete-account.png; needs no display
 ```
 
 | File | Holds |
@@ -17,8 +18,10 @@ maybe --shoot DIR   type a short session into a new ledger, DIR/shoot.db, close 
 | `main.blood` | arguments, layers, the `ui.app.Runner` loop. Only this `main` may provide `ui.WindowHost` |
 | `host.blood` | `carry_out`, `act`, `today` (local date) |
 | `shoot.blood` | the scripted session and the off-screen pictures |
-| `session_tests.blood` | a whole session by clicks and keys on a real file, then the file opened again |
-| `model_tests.blood` | generated sessions over several accounts; every figure shown is compared with a count of cents |
+| `session_tests.blood` | whole sessions by clicks and keys on a real file, one of them editing and deleting, then the file opened again |
+| `model_tests.blood` | generated sessions over several accounts; every figure shown is compared with a count of cents. A second test edits and deletes as well |
+
+7 tests.
 
 - Requests are answered between two frames, on the window's thread. That suits a local file. A ledger
   over a network would need a worker, as in `../spikes/api`.

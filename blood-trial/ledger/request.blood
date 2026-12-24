@@ -11,6 +11,11 @@ pub enum Request {
     Show { account: Option<AccountId> }
     CreateAccount(NewAccount)
     AddTransaction(NewTransaction)
+    EditAccount(EditedAccount)
+    /// `next` is the account to show afterwards: the first when none is named.
+    DeleteAccount { account: AccountId, next: Option<AccountId> }
+    EditTransaction(EditedTransaction)
+    DeleteTransaction { transaction: i64 }
 }
 
 /// What a window shows, all read after the request was carried out.
@@ -28,10 +33,12 @@ pub enum Reply {
     /// The snapshot is of the new account.
     Created(Snapshot)
     Added(Snapshot)
+    /// An edit or a delete was made; `request` says which.
+    Changed { request: Request, snapshot: Snapshot }
     /// Nothing changed.
     Refused { request: Request, why: Refusal }
     /// The change was saved, but reading the ledger back failed.
-    SavedUnread { why: Refusal }
+    SavedUnread { request: Request, why: Refusal }
 }
 
 /// Carries out one request. `today` is where the history ends.
@@ -40,13 +47,14 @@ pub fn answer(move request: Request, today: Day) -> Reply needs { Ledger } {
     try {
         let account = write(request)?
         let snapshot = snapshot(account, today) catch { why => {
-            if changes { return Reply.SavedUnread { why } }
+            if changes { return Reply.SavedUnread { request, why } }
             fail why
         } }
         match request {
             .Show { .. } => Reply.Shown(snapshot),
             .CreateAccount(_) => Reply.Created(snapshot),
             .AddTransaction(_) => Reply.Added(snapshot),
+            .EditAccount(_) | .DeleteAccount { .. } | .EditTransaction(_) | .DeleteTransaction { .. } => Reply.Changed { request, snapshot },
         }
     } catch { why => Reply.Refused { request, why } }
 }
@@ -57,6 +65,13 @@ priv fn write(request: Request) -> Option<AccountId> needs { Ledger } fails { Re
         .Show { account } => account,
         .CreateAccount(new) => .Some(Ledger.create_account(new)?.id),
         .AddTransaction(new) => .Some(Ledger.add_transaction(new)?.account),
+        .EditAccount(edited) => .Some(Ledger.edit_account(edited)?.id),
+        .DeleteAccount { account, next } => {
+            let _ = Ledger.delete_account(account)?
+            next
+        },
+        .EditTransaction(edited) => .Some(Ledger.edit_transaction(edited)?.account),
+        .DeleteTransaction { transaction } => .Some(Ledger.delete_transaction(transaction)?.account),
     }
 }
 

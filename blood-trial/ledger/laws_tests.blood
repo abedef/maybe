@@ -68,3 +68,122 @@ test "law: each day of history is the same sum up to that day, with no day missi
         }
     }
 }
+
+/// What a ledger should hold after any work, kept as plain numbers.
+priv struct Kept { id: i64, kind: Kind, opening: i64, opened: i64, lines: Vec<Signed> }
+/// `units` is positive for money in.
+@derive(Copy) priv struct Signed { id: i64, day: i64, units: i64 }
+
+priv fn Kept.balance_on(k: Kept, day: i64) -> i64 {
+    let total = k.opening
+    for l in k.lines {
+        if l.day <= day { total += if owed(k.kind) { -l.units } else { l.units } }
+    }
+    total
+}
+
+priv fn agree(seed: u64, b: Book, kept: [Kept]) needs { std.test.Asserts } fails { Refusal } {
+    let o = b.overview()?
+    assert (seed, [(s.account.id.n, s.balance.units) for s in o.accounts]) == (seed, [(k.id, k.balance_on(std.i64.MAX)) for k in kept])
+    let net: i64 = 0
+    let count: u64 = 0
+    for k in kept {
+        let all = k.balance_on(std.i64.MAX)
+        net += if owed(k.kind) { -all } else { all }
+        count += k.lines.len()
+        let s = b.statement(AccountId { n: k.id }, Day { n: TODAY }, HISTORY_DAYS)?
+        assert (seed, s.standing.balance.units, s.transactions.len()) == (seed, all, k.lines.len())
+        for t in s.transactions { assert (seed, k.lines.view_of().any { l => l.id == t.id && l.day == t.day.n && l.units == t.amount.units }) == (seed, true) }
+        let first = std.num.max(k.opened, TODAY - 89)
+        assert (seed, [(h.day.n, h.balance.units) for h in s.history]) == (seed, [(n, k.balance_on(n)) for n in first..=TODAY])
+    }
+    assert (seed, o.net_worth.units, b.transactions.len()) == (seed, net, count)
+}
+
+test "law: after any creating, adding, editing and deleting, every day is the opening plus what remains, ids are new, and a refusal changes nothing" {
+    let changed: u64 = 0
+    let refused: u64 = 0
+    for seed in 0..SEEDS {
+        let t = std.tape.fresh(seed)
+        let b = Book {}
+        let kept: Vec<Kept> = []
+        // The highest ids seen, kept apart from the book's own count.
+        let accounts: i64 = 0
+        let lines: i64 = 0
+        for _ in 0..t.pick(25) + 5 {
+            let before = b.clone()
+            let op = if kept.is_empty() { 0 } else { t.pick(12) }
+            let name = if t.pick(12) == 0 { " " } else { "x" }
+            let units = if t.pick(12) == 0 { 0i64 } else { t.int_span(1, 50_000_000) }
+            let flow: Flow = if t.pick(2) == 0 { .Inflow } else { .Outflow }
+            let signed = if flow is .Inflow { units } else { -units }
+            let opening = t.int_span(-90_000_000, 90_000_000)
+            let kind = KINDS[t.pick(6)]
+            let opened = TODAY - t.int_span(0, 120)
+            let at = if kept.is_empty() { 0 } else { t.pick(kept.len()) }
+            // Whether the change should be made, by the rules as the README states them.
+            let fine = name == "x"
+            let made = false
+            if op < 2 {
+                let r = try b.create_account(NewAccount { name, kind, opening: Amount { units: opening }, opened: Day { n: opened } })
+                made = r.is_ok()
+                if r is .Ok(a) {
+                    assert (seed, a.id.n) == (seed, accounts + 1)
+                    accounts += 1
+                    kept.push(Kept { id: a.id.n, kind, opening, opened, lines: [] })
+                }
+            } else if op < 6 {
+                let day = kept[at].opened + t.int_span(-5, 100)
+                fine = fine && units > 0 && day >= kept[at].opened && !(kept[at].kind is .Property)
+                let r = try b.add_transaction(NewTransaction { account: AccountId { n: kept[at].id }, day: Day { n: day }, name, flow, amount: Amount { units } })
+                made = r.is_ok()
+                if r is .Ok(added) {
+                    assert (seed, added.id) == (seed, lines + 1)
+                    lines += 1
+                    kept[at].lines.push(Signed { id: added.id, day, units: signed })
+                }
+            } else if op < 8 {
+                let first = std.i64.MAX
+                for l in kept[at].lines { first = std.num.min(first, l.day) }
+                fine = fine && opened <= first && (kept[at].lines.is_empty() || !(kind is .Property))
+                made = (try b.edit_account(EditedAccount { id: AccountId { n: kept[at].id }, name, kind, opening: Amount { units: opening }, opened: Day { n: opened } })).is_ok()
+                if made {
+                    kept[at].kind = kind
+                    kept[at].opening = opening
+                    kept[at].opened = opened
+                }
+            } else if op == 8 {
+                fine = true
+                let r = try b.delete_account(AccountId { n: kept[at].id })
+                made = r.is_ok()
+                if r is .Ok(count) {
+                    assert (seed, count) == (seed, kept[at].lines.len())
+                    let _ = kept.remove(at)?
+                }
+            } else {
+                // One past the lines of this account stands for a transaction that is not there.
+                let n = t.pick(kept[at].lines.len() + 1)
+                let there = n < kept[at].lines.len()
+                let id = if there { kept[at].lines[n].id } else { lines + 1 }
+                if op < 11 {
+                    let day = kept[at].opened + t.int_span(-5, 100)
+                    fine = fine && there && units > 0 && day >= kept[at].opened
+                    made = (try b.edit_transaction(EditedTransaction { id, day: Day { n: day }, name, flow, amount: Amount { units } })).is_ok()
+                    if made && there { kept[at].lines[n] = Signed { id, day, units: signed } }
+                } else {
+                    fine = there
+                    made = (try b.delete_transaction(id)).is_ok()
+                    if made && there { let _ = kept[at].lines.remove(n)? }
+                }
+            }
+            assert (seed, op, made) == (seed, op, fine)
+            if made { changed += 1 } else {
+                refused += 1
+                assert (seed, b == before) == (seed, true)
+            }
+        }
+        agree(seed, b, kept)?
+    }
+    // Both kinds of outcome are common, or the law says little.
+    assert changed > 5 * SEEDS && refused > SEEDS
+}

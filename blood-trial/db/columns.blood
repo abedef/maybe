@@ -61,3 +61,9 @@ pub struct EntryRow {
     pub name: str
     pub amount: AmountColumn
 }
+
+@derive(Copy, sql.Row)
+pub struct LastIdsRow {
+    pub account: i64
+    pub entry: i64
+}

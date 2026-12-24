@@ -10,6 +10,10 @@ pub const PAGE: u64 = 100
 /// while the ledger has not answered, so a second press cannot do it twice.
 pub struct AccountForm {
     pub open: bool = false
+    /// The account being edited; none for a new one.
+    pub was: Option<ledger.Account> = .None
+    /// Whether the form is asking if the account should go.
+    pub deleting: bool = false
     pub name: str = ""
     pub kind: ledger.Kind = .Checking
     pub opening: str = ""
@@ -27,6 +31,17 @@ pub struct EntryForm {
     pub sent: bool = false
 }
 
+/// The transaction being edited. Its fields are apart from those of the next new transaction, which
+/// are still there when this one is done with.
+pub struct RowForm {
+    /// As it was when the form opened; none while nothing is edited.
+    pub was: Option<ledger.Transaction> = .None
+    pub fields: EntryForm = EntryForm {}
+    /// Whether the form is asking if the transaction should go.
+    pub deleting: bool = false
+}
+
+/// While a row or an account is edited, the account on screen is the selected one.
 pub struct State {
     /// None until the ledger first answers.
     pub today: Option<ledger.Day> = .None
@@ -38,8 +53,12 @@ pub struct State {
     pub limit: u64 = PAGE
     pub account_form: AccountForm = AccountForm {}
     pub entry_form: EntryForm = EntryForm {}
+    pub row_form: RowForm = RowForm {}
     /// Trouble that belongs to no form.
     pub notice: str = ""
+    /// News that the next answer does not make old, such as a refusal of a form the user has left.
+    /// Shown until they turn to something else.
+    pub warning: str = ""
     pub dark: bool = false
     pub outbox: Vec<ledger.Request> = []
 }
@@ -54,17 +73,33 @@ pub enum Msg {
     ShowMore
     ToggleTheme
     OpenAccountForm
+    EditAccount
     CloseAccountForm
     AccountName(str)
     AccountKind(ledger.Kind)
     AccountOpening(str)
     AccountOpened(str)
     SubmitAccount
+    AskDeleteAccount
+    KeepAccount
+    DeleteAccount
     EntryDay(str)
     EntryName(str)
     EntryAmount(str)
     EntryFlow(ledger.Flow)
     SubmitEntry
+    EditRow(i64)
+    CloseRow
+    RowDay(str)
+    RowName(str)
+    RowAmount(str)
+    RowFlow(ledger.Flow)
+    SubmitRow
+    AskDeleteRow
+    KeepRow
+    DeleteRow
+    /// One step back: out of a question, then out of the form that asked it.
+    Escape
 }
 
 /// A window that has asked for the ledger and is waiting to be told what is in it.
@@ -94,8 +129,11 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Refresh => s.outbox.push(.Show { account: s.selected }),
         .Answered(reply) => answered(mut s, reply, mut cmds),
         .Select(id) => {
+            // Clicking the account already on screen is no reason to lose an edit.
+            if s.selected != .Some(id) { s.row_form = RowForm {} }
             s.selected = .Some(id)
             s.account_form.open = false
+            s.warning = ""
             s.entry_form.error = ""
             s.limit = PAGE
             s.outbox.push(.Show { account: .Some(id) })
@@ -109,21 +147,169 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToggleTheme => s.dark = !s.dark,
         .OpenAccountForm => {
             s.account_form = blank_account(s.today)
+            s.warning = ""
             cmds.focus(account_field("name"))
         },
+        .EditAccount => edit_account(mut s, mut cmds),
         .CloseAccountForm => s.account_form.open = false,
         .AccountName(text) => s.account_form.name = text.clone(),
         .AccountKind(kind) => s.account_form.kind = kind,
         .AccountOpening(text) => s.account_form.opening = text.clone(),
         .AccountOpened(text) => s.account_form.opened = text.clone(),
         .SubmitAccount => submit_account(mut s),
+        .AskDeleteAccount => {
+            s.account_form.deleting = true
+            s.account_form.error = ""
+            cmds.focus(account_button("keep"))
+        },
+        .KeepAccount => keep_account(mut s, mut cmds),
+        .DeleteAccount => delete_account(mut s),
         .EntryDay(text) => s.entry_form.day = text.clone(),
         .EntryName(text) => s.entry_form.name = text.clone(),
         .EntryAmount(text) => s.entry_form.amount = text.clone(),
         .EntryFlow(flow) => s.entry_form.flow = flow,
         .SubmitEntry => submit_entry(mut s),
+        .EditRow(id) => edit_row(mut s, id, mut cmds),
+        .CloseRow => close_row(mut s, mut cmds),
+        .RowDay(text) => s.row_form.fields.day = text.clone(),
+        .RowName(text) => s.row_form.fields.name = text.clone(),
+        .RowAmount(text) => s.row_form.fields.amount = text.clone(),
+        .RowFlow(flow) => s.row_form.fields.flow = flow,
+        .SubmitRow => submit_row(mut s),
+        .AskDeleteRow => {
+            s.row_form.deleting = true
+            s.row_form.fields.error = ""
+            cmds.focus(row_button("keep"))
+        },
+        .KeepRow => keep_row(mut s, mut cmds),
+        .DeleteRow => delete_row(mut s),
+        .Escape => {
+            if s.account_form.open {
+                if s.account_form.deleting { keep_account(mut s, mut cmds) } else if s.has_accounts() { s.account_form.open = false }
+            } else if s.row_form.was is .Some(_) {
+                if s.row_form.deleting { keep_row(mut s, mut cmds) } else { close_row(mut s, mut cmds) }
+            }
+        },
     }
 }
+
+/// Whether there is anything to go back to from the account form.
+pub fn State.has_accounts(s: State) -> bool { s.overview is .Some(o) && !o.accounts.is_empty() }
+
+/// Opens the form on the account on screen, which it makes the selected one: an answer about an
+/// account clicked a moment ago then leaves the page alone.
+priv fn edit_account(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(shown) = s.statement else { return }
+    let a: view ledger.Account = shown.standing.account
+    s.account_form = AccountForm {
+        open: true
+        was: .Some(a.to_owned())
+        name: a.name.clone()
+        kind: a.kind
+        opening: typed_money(a.opening)
+        opened: a.opened.to_text()
+    }
+    s.selected = .Some(a.id)
+    s.warning = ""
+    cmds.focus(account_field("name"))
+}
+
+priv fn keep_account(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.account_form.deleting = false
+    s.account_form.error = ""
+    cmds.focus(account_field("name"))
+}
+
+priv fn delete_account(mut s: State) {
+    if s.account_form.sent { return }
+    let .Some(was) = s.account_form.was else { return }
+    s.outbox.push(.DeleteAccount { account: was.id, next: s.neighbour(was.id) })
+    s.account_form.sent = true
+    s.account_form.error = ""
+}
+
+/// The account to show when `id` is gone: the one below it in the sidebar, or else the one above.
+priv fn State.neighbour(s: State, id: ledger.AccountId) -> Option<ledger.AccountId> {
+    let .Some(o) = s.overview else { return .None }
+    let ids = [a.account.id for a in o.accounts]
+    for i in 0..ids.len() {
+        if ids[i] == id { return if i + 1 < ids.len() { .Some(ids[i + 1]) } else if i > 0 { .Some(ids[i - 1]) } else { .None } }
+    }
+    .None
+}
+
+/// Opens the form on a transaction of the account on screen; see `edit_account`.
+priv fn edit_row(mut s: State, id: i64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(shown) = s.statement else { return }
+    for t in shown.transactions {
+        if t.id == id {
+            s.row_form = RowForm { was: .Some(t.clone()), fields: typed_row(t) }
+            s.selected = .Some(t.account)
+            s.warning = ""
+            cmds.focus(row_field("name"))
+            return
+        }
+    }
+}
+
+/// A transaction as someone would type it into the form.
+priv fn typed_row(t: ledger.Transaction) -> EntryForm {
+    let into = t.amount.is_positive()
+    EntryForm {
+        day: t.day.to_text()
+        name: t.name.clone()
+        amount: typed_money(size_of(t))
+        flow: if into { .Inflow } else { .Outflow }
+    }
+}
+
+priv fn size_of(t: ledger.Transaction) -> ledger.Amount { if t.amount.is_negative() { t.amount.neg() } else { t.amount } }
+
+priv fn close_row(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.row_form = RowForm {}
+    cmds.focus(entry_field("name"))
+}
+
+priv fn keep_row(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.row_form.deleting = false
+    s.row_form.fields.error = ""
+    cmds.focus(row_field("name"))
+}
+
+priv fn submit_row(mut s: State) {
+    if s.row_form.fields.sent { return }
+    let .Some(was) = s.row_form.was else { return }
+    try {
+        let form: view EntryForm = s.row_form.fields
+        let edited = ledger.EditedTransaction {
+            id: was.id
+            day: parse_day(form.day)?
+            name: form.name.clone()
+            flow: form.flow
+            amount: parse_edited(form.amount, size_of(was))?
+        }
+        s.outbox.push(.EditTransaction(edited))
+        s.row_form.fields.sent = true
+        s.row_form.fields.error = ""
+    } catch { Mistyped { message } => s.row_form.fields.error = message.clone() }
+}
+
+priv fn delete_row(mut s: State) {
+    if s.row_form.fields.sent { return }
+    let .Some(was) = s.row_form.was else { return }
+    s.outbox.push(.DeleteTransaction { transaction: was.id })
+    s.row_form.fields.sent = true
+    s.row_form.fields.error = ""
+}
+
+/// Whether the account form is waiting to hear about `id`, or about a new account if none.
+priv fn State.awaits_account(s: State, id: Option<ledger.AccountId>) -> bool {
+    let was: Option<ledger.AccountId> = if s.account_form.was is .Some(a) { .Some(a.id) } else { .None }
+    s.account_form.open && s.account_form.sent && was == id
+}
+
+/// Whether the row form is waiting to hear about transaction `id`.
+priv fn State.awaits_row(s: State, id: i64) -> bool { s.row_form.fields.sent && s.row_form.was is .Some(t) && t.id == id }
 
 priv fn blank_account(today: Option<ledger.Day>) -> AccountForm {
     AccountForm { open: true, opened: if today is .Some(d) { d.to_text() } else { "" } }
@@ -133,13 +319,17 @@ priv fn submit_account(mut s: State) {
     if s.account_form.sent { return }
     try {
         let form: view AccountForm = s.account_form
-        let new = ledger.NewAccount {
-            name: form.name.clone()
-            kind: form.kind
-            opening: if form.opening.trim().is_empty() { ledger.Amount.ZERO } else { parse_money(form.opening)? }
-            opened: parse_day(form.opened)?
+        let name = form.name.clone()
+        let kind = form.kind
+        let empty = form.opening.trim().is_empty()
+        let request: ledger.Request = if form.was is .Some(was) {
+            let opening = if empty { ledger.Amount.ZERO } else { parse_edited(form.opening, was.opening)? }
+            .EditAccount(ledger.EditedAccount { id: was.id, name, kind, opening, opened: parse_day(form.opened)? })
+        } else {
+            let opening = if empty { ledger.Amount.ZERO } else { parse_money(form.opening)? }
+            .CreateAccount(ledger.NewAccount { name, kind, opening, opened: parse_day(form.opened)? })
         }
-        s.outbox.push(.CreateAccount(new))
+        s.outbox.push(move request)
         s.account_form.sent = true
         s.account_form.error = ""
     } catch { Mistyped { message } => s.account_form.error = message.clone() }
@@ -167,46 +357,103 @@ priv fn submit_entry(mut s: State) {
 
 priv fn answered(mut s: State, reply: ledger.Reply, mut cmds: ui.Cmds<Msg>) {
     match reply {
-        .Shown(snapshot) => {
-            // A ledger with nothing in it has one thing to do.
-            if s.overview is .None && snapshot.overview.accounts.is_empty() {
-                s.account_form = blank_account(.Some(snapshot.today))
-                cmds.focus(account_field("name"))
-            }
-            show(mut s, snapshot)
-        },
+        .Shown(snapshot) => show(mut s, snapshot, mut cmds),
         .Created(snapshot) => {
-            s.account_form = AccountForm {}
-            s.filter = ""
-            s.limit = PAGE
-            s.selected = .None
-            show(mut s, snapshot)
-            cmds.focus(entry_field("name"))
+            // Someone who has left the form stays where they are; the sidebar has the new account.
+            if s.awaits_account(.None) {
+                s.account_form = AccountForm {}
+                s.row_form = RowForm {}
+                s.filter = ""
+                s.limit = PAGE
+                s.selected = .None
+                cmds.focus(entry_field("name"))
+            }
+            show(mut s, snapshot, mut cmds)
         },
         .Added(snapshot) => {
             clear_entry(mut s)
-            show(mut s, snapshot)
+            show(mut s, snapshot, mut cmds)
             cmds.focus(entry_field("name"))
         },
-        .Refused { request, why } => {
-            match request {
-                .Show { .. } => s.notice = refusal_text(why),
-                .CreateAccount(_) => {
-                    s.account_form.sent = false
-                    s.account_form.error = refusal_text(why)
-                },
-                .AddTransaction(_) => {
-                    s.entry_form.sent = false
-                    s.entry_form.error = refusal_text(why)
-                },
-            }
+        .Changed { request, snapshot } => {
+            changed(mut s, request, mut cmds)
+            show(mut s, snapshot, mut cmds)
         },
-        .SavedUnread { why } => {
-            if s.account_form.sent { s.account_form = AccountForm {} }
-            if s.entry_form.sent { clear_entry(mut s) }
+        .Refused { request, why } => refused(mut s, request, why),
+        .SavedUnread { request, why } => {
+            match request {
+                .CreateAccount(_) => { if s.awaits_account(.None) { s.account_form = AccountForm {} } },
+                .AddTransaction(_) => clear_entry(mut s),
+                _ => changed(mut s, request, mut cmds),
+            }
             s.notice = "Your change was saved. ${refusal_text(why)}"
         },
     }
+}
+
+/// Closes the form an edit or a delete came from, unless the user has moved on to another one.
+priv fn changed(mut s: State, request: ledger.Request, mut cmds: ui.Cmds<Msg>) {
+    match request {
+        .EditAccount(edited) => { if s.awaits_account(.Some(edited.id)) { s.account_form = AccountForm {} } },
+        .DeleteAccount { account, next } => leave(mut s, account, next),
+        .EditTransaction(ledger.EditedTransaction { id, .. }) | .DeleteTransaction { transaction: id } => {
+            if s.awaits_row(id) { close_row(mut s, mut cmds) }
+        },
+        _ => {},
+    }
+}
+
+/// Forgets an account that is no longer in the ledger, and turns to `next` if it was on screen.
+priv fn leave(mut s: State, account: ledger.AccountId, next: Option<ledger.AccountId>) {
+    if s.account_form.was is .Some(was) && was.id == account { s.account_form = AccountForm {} }
+    if s.selected != .Some(account) { return }
+    s.selected = next
+    s.statement = .None
+    s.row_form = RowForm {}
+    s.limit = PAGE
+}
+
+/// Says why, in the form that asked or, if the user has left it, above whatever they are doing now.
+priv fn refused(mut s: State, request: ledger.Request, why: ledger.Refusal) {
+    match request {
+        .Show { .. } => {
+            let .UnknownAccount { account } = why else {
+                s.notice = refusal_text(why)
+                return
+            }
+            // Deleted since the window last heard. There is nothing left to ask about.
+            if s.selected != .Some(account) { return }
+            leave(mut s, account, .None)
+            s.warning = refusal_text(why)
+            s.outbox.push(.Show { account: .None })
+            return
+        },
+        .AddTransaction(_) => {
+            s.entry_form.sent = false
+            s.entry_form.error = refusal_text(why)
+        },
+        .CreateAccount(_) => account_refused(mut s, .None, refusal_text(why)),
+        .EditAccount(edited) => account_refused(mut s, .Some(edited.id), refusal_text(why)),
+        .DeleteAccount { account, .. } => account_refused(mut s, .Some(account), undeleted_text(why)),
+        .EditTransaction(edited) => row_refused(mut s, edited.id, refusal_text(why)),
+        .DeleteTransaction { transaction } => row_refused(mut s, transaction, undeleted_text(why)),
+    }
+    // What is on screen is out of date, so look again.
+    if why is .UnknownAccount { .. } | .UnknownTransaction { .. } { s.outbox.push(.Show { account: s.selected }) }
+}
+
+priv fn account_refused(mut s: State, id: Option<ledger.AccountId>, text: str) {
+    if s.awaits_account(id) {
+        s.account_form.sent = false
+        s.account_form.error = text.clone()
+    } else { s.warning = "Your change was not made. $text" }
+}
+
+priv fn row_refused(mut s: State, id: i64, text: str) {
+    if s.awaits_row(id) {
+        s.row_form.fields.sent = false
+        s.row_form.fields.error = text.clone()
+    } else { s.warning = "Your change was not made. $text" }
 }
 
 /// Keeps the date and direction: transactions are often typed in from one statement.
@@ -217,12 +464,20 @@ priv fn clear_entry(mut s: State) {
     s.entry_form.sent = false
 }
 
-priv fn show(mut s: State, snapshot: ledger.Snapshot) {
+/// Takes in what the ledger holds now. What is being typed stays as it is.
+priv fn show(mut s: State, snapshot: ledger.Snapshot, mut cmds: ui.Cmds<Msg>) {
     s.notice = ""
     s.today = .Some(snapshot.today)
     s.overview = .Some(snapshot.overview.clone())
     if s.entry_form.day.is_empty() { s.entry_form.day = snapshot.today.to_text() }
-    let .Some(statement) = snapshot.statement else { return }
+    let .Some(statement) = snapshot.statement else {
+        // A ledger with nothing in it has one thing to do.
+        if !s.account_form.open {
+            s.account_form = blank_account(s.today)
+            cmds.focus(account_field("name"))
+        }
+        return
+    }
     let id = statement.standing.account.id
     if s.selected is .None { s.selected = .Some(id) }
     // The user may have moved on to another account since asking.
