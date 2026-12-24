@@ -117,9 +117,3 @@ pub struct LastIdsRow {
 
 @derive(Copy, sql.Row)
 pub struct IdRow { pub id: i64 }
-
-@derive(Copy, sql.Row)
-pub struct UseRow {
-    pub category_id: i64
-    pub uses: i64
-}

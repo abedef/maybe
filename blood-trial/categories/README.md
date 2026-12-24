@@ -57,8 +57,21 @@ change is one write transaction that also reads what it decides on. Deleting a r
 `entries` deletes what is recorded about it here (`ON DELETE CASCADE`). Clearing everything about a
 transaction leaves a row that says nothing, and `details` cannot tell it from no row.
 
-Every call reads all of these tables, as `db` does with the ledger. The two-level rule and the shared
-colour and side are kept by `Book`, not by the tables.
+What a call reads does not grow with the ledger. Every call reads the categories, tags and merchants,
+which are as many as a person made. Of what is recorded about transactions it reads only the rows it is
+about: those of the transactions asked for, of one category, one tag or one merchant. `Book` still makes
+every decision, on that part. More than 200 transactions in one call are read in one go, with everything
+between the lowest and highest of their ids. The two-level rule and the shared colour and side are kept by
+`Book`, not by the tables.
+
+Blood's SQLite (`bsqlite`, 0.0.19) finds rows by `=` on a key or index, by a range of keys and by a join on
+one, but walks the whole table for `IN (...)`, for `OR`, for an indexed column with `ORDER BY`, and to
+delete from `assignment_tags` by the transaction alone. The statements avoid all four and rows are put in
+order in Blood. Measured on Linux with 20,000 categorised and tagged transactions: `details` of three
+went from about 31 ms a call to under 0.1 ms, `assign` from about 33 ms to about 1 ms. Two costs still
+grow with the ledger: `catalog` counts each category's transactions from the index (2 to 8 ms at
+20,000), and deleting a category, tag or merchant makes the engine check its foreign keys by walking
+the child table (40 to 70 ms at 20,000).
 
 ## Differences from Rails
 

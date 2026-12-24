@@ -1,37 +1,168 @@
 namespace categories
 
-/// Reads everything into a `Book`, which then does the deciding, as `db` does for the ledger. Of
-/// the ledger's transactions only those in `asked` are looked up.
-priv fn load(tx: sql.Tx, asked: [i64]) -> Book needs { sql.Db } fails { Refusal } {
+/// Which of what is recorded about transactions a call needs. Never all of it: a ledger has far
+/// more transactions than any one call is about.
+priv enum Which {
+    Nothing
+    /// About these transactions.
+    Of(Vec<i64>)
+    /// With this category, or with one of its subcategories as well.
+    Under { category: CategoryId, reach: Reach }
+    Tagged(TagId)
+    From(MerchantId)
+}
+
+/// Up to this many transactions are looked up one by one. More are read in one go, with everything
+/// between the lowest and the highest of their ids.
+priv const ONE_BY_ONE: u64 = 200
+
+/// The same numbers in ascending order, each once.
+priv fn ascending(ids: [i64]) -> Vec<i64> {
+    let sorted: Vec<i64> = [n for n in ids]
+    sorted.sort()
+    let out: Vec<i64> = []
+    for n in sorted {
+        if out.is_empty() || out[out.len() - 1] != n { out.push(n) }
+    }
+    out
+}
+
+/// Every category, tag and merchant and the highest ids, with nothing recorded about any
+/// transaction. There are as many of these as a person made, however long the ledger is.
+priv fn shelf(tx: sql.Tx) -> Book needs { sql.Db } fails { sql.Error } {
+    let last = tx.query_one<LastIdsRow>(sql"SELECT category, tag, merchant FROM category_last_ids")?
+    let book = Book { last_category: last.category, last_tag: last.tag, last_merchant: last.merchant }
+    for r in tx.query_as<CategoryRow>(sql"SELECT id, name, color, icon, side, parent_id FROM categories ORDER BY id")? {
+        let parent: Option<CategoryId> = if r.parent_id is .Some(n) { .Some(CategoryId { n }) } else { .None }
+        book.categories.push(Category { id: CategoryId { n: r.id }, name: r.name.clone(), color: r.color.value, icon: r.icon.clone(), side: r.side.value, parent })
+    }
+    for r in tx.query_as<TagRow>(sql"SELECT id, name, color FROM tags ORDER BY id")? {
+        book.tags.push(Tag { id: TagId { n: r.id }, name: r.name.clone(), color: r.color.value })
+    }
+    for r in tx.query_as<MerchantRow>(sql"SELECT id, name FROM merchants ORDER BY id")? {
+        book.merchants.push(Merchant { id: MerchantId { n: r.id }, name: r.name.clone() })
+    }
+    book
+}
+
+/// Rows of `assignments` and of `assignment_tags`, in any order.
+priv struct Found {
+    rows: Vec<AssignmentRow> = []
+    tags: Vec<AssignmentTagRow> = []
+}
+
+/// Puts what was found into the book, in the order of the transactions' ids, which `Book` relies on.
+priv fn record_found(mut book: Book, move found: Found) {
+    found.rows.sort_by { x, y => x.entry_id.cmp(y.entry_id) }
+    found.tags.sort_by { x, y => x.entry_id.cmp(y.entry_id).then(x.tag_id.cmp(y.tag_id)) }
+    let next: u64 = 0
+    for r in found.rows {
+        let details = Details { note: r.note.clone() }
+        if r.category_id is .Some(n) { details.category = .Some(CategoryId { n }) }
+        if r.merchant_id is .Some(n) { details.merchant = .Some(MerchantId { n }) }
+        while next < found.tags.len() && found.tags[next].entry_id < r.entry_id { next += 1 }
+        while next < found.tags.len() && found.tags[next].entry_id == r.entry_id {
+            details.tags.push(TagId { n: found.tags[next].tag_id })
+            next += 1
+        }
+        book.assignments.push(Assignment { transaction: r.entry_id, details })
+    }
+}
+
+// Blood's SQLite finds rows by `=` on a key or an index, by a range of keys and by a join on one,
+// but walks the whole table for `IN (...)`, for `OR`, and for an indexed column with `ORDER BY`. So
+// the statements below only use the first three, and the rows are put in order here.
+
+/// What is recorded about these transactions, and possibly about others between them.
+priv fn find_of(tx: sql.Tx, transactions: [i64]) -> Found needs { sql.Db } fails { sql.Error } {
+    let ids = ascending(transactions)
+    let found = Found {}
+    if ids.len() > ONE_BY_ONE {
+        let lo = ids[0]
+        let hi = ids[ids.len() - 1]
+        found.rows = tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE entry_id >= $lo AND entry_id <= $hi")?
+        found.tags = tx.query_as<AssignmentTagRow>(sql"SELECT entry_id, tag_id FROM assignment_tags WHERE entry_id >= $lo AND entry_id <= $hi")?
+        return found
+    }
+    for id in ids {
+        found.rows.append_move(tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE entry_id = $id")?)
+        found.tags.append_move(tx.query_as<AssignmentTagRow>(sql"SELECT entry_id, tag_id FROM assignment_tags WHERE entry_id = $id")?)
+    }
+    found
+}
+
+priv fn find_in(tx: sql.Tx, category: i64, mut found: Found) needs { sql.Db } fails { sql.Error } {
+    found.rows.append_move(tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE category_id = $category")?)
+    found.tags.append_move(tx.query_as<AssignmentTagRow>(sql"SELECT t.entry_id, t.tag_id FROM assignments a JOIN assignment_tags t ON t.entry_id = a.entry_id WHERE a.category_id = $category")?)
+}
+
+priv fn find_tagged(tx: sql.Tx, tag: i64) -> Found needs { sql.Db } fails { sql.Error } {
+    Found {
+        rows: tx.query_as<AssignmentRow>(sql"SELECT a.entry_id, a.category_id, a.merchant_id, a.note FROM assignment_tags t JOIN assignments a ON a.entry_id = t.entry_id WHERE t.tag_id = $tag")?
+        // By way of `assignments`: joined to itself, `assignment_tags` is walked whole.
+        tags: tx.query_as<AssignmentTagRow>(sql"SELECT o.entry_id, o.tag_id FROM assignment_tags t JOIN assignments a ON a.entry_id = t.entry_id JOIN assignment_tags o ON o.entry_id = a.entry_id WHERE t.tag_id = $tag")?
+    }
+}
+
+priv fn find_from(tx: sql.Tx, merchant: i64) -> Found needs { sql.Db } fails { sql.Error } {
+    Found {
+        rows: tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE merchant_id = $merchant")?
+        tags: tx.query_as<AssignmentTagRow>(sql"SELECT t.entry_id, t.tag_id FROM assignments a JOIN assignment_tags t ON t.entry_id = a.entry_id WHERE a.merchant_id = $merchant")?
+    }
+}
+
+/// Which of these transactions the ledger has.
+priv fn existing(tx: sql.Tx, asked: [i64]) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let ids = ascending(asked)
+    if ids.len() > ONE_BY_ONE {
+        let lo = ids[0]
+        let hi = ids[ids.len() - 1]
+        return [r.id for r in tx.query_as<IdRow>(sql"SELECT id FROM entries WHERE id >= $lo AND id <= $hi")?]
+    }
+    let out: Vec<i64> = []
+    for id in ids {
+        if tx.scalar<i64>(sql"SELECT count(*) FROM entries WHERE id = $id")? == 1 { out.push(id) }
+    }
+    out
+}
+
+/// Reads into a `Book`, which then does the deciding, what one call needs: the categories, tags and
+/// merchants, of what is recorded about transactions only `which`, and of the ledger's
+/// transactions only whether those in `asked` exist.
+priv fn load(tx: sql.Tx, which: Which, asked: [i64]) -> Book needs { sql.Db } fails { Refusal } {
     try {
-        let last = tx.query_one<LastIdsRow>(sql"SELECT category, tag, merchant FROM category_last_ids")?
-        let book = Book { last_category: last.category, last_tag: last.tag, last_merchant: last.merchant }
-        for r in tx.query_as<CategoryRow>(sql"SELECT id, name, color, icon, side, parent_id FROM categories ORDER BY id")? {
-            let parent: Option<CategoryId> = if r.parent_id is .Some(n) { .Some(CategoryId { n }) } else { .None }
-            book.categories.push(Category { id: CategoryId { n: r.id }, name: r.name.clone(), color: r.color.value, icon: r.icon.clone(), side: r.side.value, parent })
+        let book = shelf(tx)?
+        let found = match which {
+            .Nothing => Found {},
+            .Of(transactions) => find_of(tx, transactions)?,
+            .Under { category, reach } => {
+                let found = Found {}
+                find_in(tx, category.n, mut found)?
+                if reach is .WithSubcategories {
+                    for c in book.categories {
+                        if c.parent == .Some(category) { find_in(tx, c.id.n, mut found)? }
+                    }
+                }
+                found
+            },
+            .Tagged(tag) => find_tagged(tx, tag.n)?,
+            .From(merchant) => find_from(tx, merchant.n)?,
         }
-        for r in tx.query_as<TagRow>(sql"SELECT id, name, color FROM tags ORDER BY id")? {
-            book.tags.push(Tag { id: TagId { n: r.id }, name: r.name.clone(), color: r.color.value })
-        }
-        for r in tx.query_as<MerchantRow>(sql"SELECT id, name FROM merchants ORDER BY id")? {
-            book.merchants.push(Merchant { id: MerchantId { n: r.id }, name: r.name.clone() })
-        }
-        let tags = tx.query_as<AssignmentTagRow>(sql"SELECT entry_id, tag_id FROM assignment_tags ORDER BY entry_id, tag_id")?
-        let next: u64 = 0
-        for r in tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments ORDER BY entry_id")? {
-            let details = Details { note: r.note.clone() }
-            if r.category_id is .Some(n) { details.category = .Some(CategoryId { n }) }
-            if r.merchant_id is .Some(n) { details.merchant = .Some(MerchantId { n }) }
-            while next < tags.len() && tags[next].entry_id == r.entry_id {
-                details.tags.push(TagId { n: tags[next].tag_id })
-                next += 1
-            }
-            book.assignments.push(Assignment { transaction: r.entry_id, details })
-        }
-        for id in asked {
-            if tx.scalar<i64>(sql"SELECT count(*) FROM entries WHERE id = $id")? == 1 { book.transactions.push(id) }
-        }
+        record_found(mut book, move found)
+        book.transactions = existing(tx, asked)?
         book
+    } catch { e => fail unread(e) }
+}
+
+/// The catalog, with the transactions of each category counted by the database from its index.
+priv fn shown(tx: sql.Tx) -> Catalog needs { sql.Db } fails { Refusal } {
+    try {
+        let all = shelf(tx)?.catalog()
+        for i in 0..all.categories.len() {
+            let id = all.categories[i].id.n
+            all.uses[i] = tx.scalar<i64>(sql"SELECT count(*) FROM assignments WHERE category_id = $id")?.to_u64()
+        }
+        all
     } catch { e => fail unread(e) }
 }
 
@@ -43,9 +174,9 @@ priv fn unwritten(e: sql.Error) -> Refusal {
     .Unavailable { detail: "The categories could not be written: ${std.text.show(e)}" }
 }
 
-/// Everything as it is at one moment.
-priv fn book() -> Book needs { sql.Db } fails { Refusal } {
-    settled(sql.tx { tx => try load(tx, []) } catch { e => fail unread(e) })?
+/// What `which` asks for, as it is at one moment.
+priv fn read(which: Which) -> Book needs { sql.Db } fails { Refusal } {
+    settled(sql.tx { tx => try load(tx, which, []) } catch { e => fail unread(e) })?
 }
 
 priv fn settled<T>(move r: Result<T, Refusal>) -> T fails { Refusal } {
@@ -62,25 +193,32 @@ priv fn insert_category(tx: sql.Tx, c: Category) needs { sql.Db } fails { sql.Er
 priv fn write_details(tx: sql.Tx, transaction: i64, d: Details) needs { sql.Db } fails { sql.Error } {
     let merchant: Option<i64> = if d.merchant is .Some(m) { .Some(m.n) } else { .None }
     let _ = tx.exec(sql"INSERT INTO assignments (entry_id, category_id, merchant_id, note) VALUES ($transaction, ${number(d.category)}, $merchant, ${d.note}) ON CONFLICT (entry_id) DO UPDATE SET category_id = excluded.category_id, merchant_id = excluded.merchant_id, note = excluded.note")?
-    let _ = tx.exec(sql"DELETE FROM assignment_tags WHERE entry_id = $transaction")?
-    for t in d.tags { let _ = tx.exec(sql"INSERT INTO assignment_tags (entry_id, tag_id) VALUES ($transaction, ${t.n})")? }
+    // A tag is taken off by its whole key: to delete by the transaction alone, the table is walked.
+    let had = tx.query_as<AssignmentTagRow>(sql"SELECT entry_id, tag_id FROM assignment_tags WHERE entry_id = $transaction")?
+    for r in had {
+        if !d.tags.contains(TagId { n: r.tag_id }) { let _ = tx.exec(sql"DELETE FROM assignment_tags WHERE entry_id = $transaction AND tag_id = ${r.tag_id}")? }
+    }
+    for t in d.tags {
+        if !(had.any { r => r.tag_id == t.n }) { let _ = tx.exec(sql"INSERT INTO assignment_tags (entry_id, tag_id) VALUES ($transaction, ${t.n})")? }
+    }
 }
 
 /// Categories in the ledger's database, which `migrations` must have been run on after the
-/// ledger's own. A change is one transaction that holds the file's write lock from before it reads:
+/// ledger's own. A call reads the categories, tags and merchants and, of what is recorded about
+/// transactions, only the rows it is about: what it costs does not grow with the ledger. A change is one transaction that holds the file's write lock from before it reads:
 /// what was decided is still true when it is written, and it is in the file in full or not at all.
 /// A refusal comes out of the transaction as a value, before anything was written.
 pub layer Categories.Sqlite: Categories needs { sql.Db } {
-    fn catalog() -> Catalog fails { Refusal } { book()?.catalog() }
-    fn details(transactions: Vec<i64>) -> Vec<Details> fails { Refusal } { book()?.details(transactions) }
-    fn transactions_in(category: CategoryId, reach: Reach) -> Vec<i64> fails { Refusal } { book()?.transactions_in(category, reach)? }
-    fn transactions_tagged(tag: TagId) -> Vec<i64> fails { Refusal } { book()?.transactions_tagged(tag)? }
-    fn transactions_from(merchant: MerchantId) -> Vec<i64> fails { Refusal } { book()?.transactions_from(merchant)? }
+    fn catalog() -> Catalog fails { Refusal } { settled(sql.tx { tx => try shown(tx) } catch { e => fail unread(e) })? }
+    fn details(transactions: Vec<i64>) -> Vec<Details> fails { Refusal } { read(.Of(transactions.clone()))?.details(transactions) }
+    fn transactions_in(category: CategoryId, reach: Reach) -> Vec<i64> fails { Refusal } { read(.Under { category, reach })?.transactions_in(category, reach)? }
+    fn transactions_tagged(tag: TagId) -> Vec<i64> fails { Refusal } { read(.Tagged(tag))?.transactions_tagged(tag)? }
+    fn transactions_from(merchant: MerchantId) -> Vec<i64> fails { Refusal } { read(.From(merchant))?.transactions_from(merchant)? }
 
     fn create_category(category: CategoryDraft) -> Category fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.create_category(category)?
             }
             if made is .Ok(c) { insert_category(tx, c)? }
@@ -90,7 +228,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn edit_category(id: CategoryId, category: CategoryDraft) -> Category fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.edit_category(id, category)?
             }
             if made is .Ok(c) {
@@ -103,7 +241,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn delete_category(id: CategoryId, replacement: Option<CategoryId>) -> Deletion fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Under { category: id, reach: .Itself }, [])?
                 book.delete_category(id, replacement)?
             }
             if made is .Ok(_) {
@@ -117,7 +255,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn add_defaults() -> Vec<Category> fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.add_defaults()?
             }
             if made is .Ok(all) {
@@ -129,7 +267,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn create_tag(tag: TagDraft) -> Tag fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.create_tag(tag)?
             }
             if made is .Ok(t) {
@@ -142,7 +280,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn edit_tag(id: TagId, tag: TagDraft) -> Tag fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.edit_tag(id, tag)?
             }
             if made is .Ok(t) { tx.exec(sql"UPDATE tags SET name = ${t.name}, color = ${t.color.to_text()} WHERE id = ${t.id.n}")? }
@@ -152,7 +290,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn delete_tag(id: TagId, replacement: Option<TagId>) -> u64 fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Tagged(id), [])?
                 book.delete_tag(id, replacement)?
             }
             if made is .Ok(_) {
@@ -168,7 +306,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn create_merchant(name: str) -> Merchant fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.create_merchant(name)?
             }
             if made is .Ok(m) {
@@ -181,7 +319,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn rename_merchant(id: MerchantId, name: str) -> Merchant fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .Nothing, [])?
                 book.rename_merchant(id, name)?
             }
             if made is .Ok(m) { tx.exec(sql"UPDATE merchants SET name = ${m.name} WHERE id = ${m.id.n}")? }
@@ -191,7 +329,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn delete_merchant(id: MerchantId) -> u64 fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [])?
+                let book = load(tx, .From(id), [])?
                 book.delete_merchant(id)?
             }
             if made is .Ok(_) {
@@ -204,7 +342,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn assign(transaction: i64, details: Details) -> Details fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, [transaction])?
+                let book = load(tx, .Nothing, [transaction])?
                 book.assign(transaction, details)?
             }
             if made is .Ok(d) { write_details(tx, transaction, d)? }
@@ -214,7 +352,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn categorize(transactions: Vec<i64>, category: Option<CategoryId>) fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, transactions)?
+                let book = load(tx, .Of(transactions.clone()), transactions)?
                 book.categorize(transactions, category)?
             }
             if made is .Ok(_) {

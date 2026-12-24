@@ -1,0 +1,199 @@
+/// What a call costs must not grow with the ledger: it reads the rows it is about, and finds them
+/// without walking a table. Counted where the statements pass, not timed.
+namespace categories
+
+priv struct Tab {
+    rows: u64 = 0
+    /// Every SELECT, with its numbers written in.
+    selects: Vec<str> = []
+}
+
+priv service Tallied {
+    fn rows() -> u64
+    fn selects() -> Vec<str>
+    fn clear()
+}
+
+priv fn fresh_tab() -> Shared<Mutex<Tab>> { Shared.new_mutex<Tab>(Tab {}) }
+
+/// A statement as the database is given it, with each `?` replaced by its number.
+priv fn written_out(s: str, params: [sql.Val]) -> str {
+    let parts = s.split("?")
+    let out = parts[0].clone()
+    for i in 1..parts.len() {
+        out.push(if i - 1 < params.len() && params[i - 1] is .Int(n) { "$n" } else { "NULL" })
+        out.push(parts[i])
+    }
+    out
+}
+
+/// Passes everything on to the database and counts the rows that come back.
+priv layer Tally: sql.Db, Tallied needs { sql.Db } {
+    let tab: Shared<Mutex<Tab>> = fresh_tab()
+
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let out = sql.Db.run(tx, kind, s, params, stmt_id)?
+        if out is .Rows { rows } {
+            tab.with_mutex { t =>
+                t.rows += rows.items.len()
+                t.selects.push(written_out(s, params))
+            }
+        }
+        out
+    }
+    fn exec_script(s: str) fails { sql.Error } { sql.Db.exec_script(s)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+
+    fn rows() -> u64 { tab.with_mutex { t => t.rows } }
+    fn selects() -> Vec<str> { tab.with_mutex { t => t.selects.clone() } }
+    fn clear() { tab.with_mutex { t => t = Tab {} } }
+}
+
+/// A ledger of `n` transactions. All but the first five are in "Loan Payments", tagged "Bulk" and
+/// from "Everywhere"; what the calls below touch is on the first five alone.
+priv fn check_ledger(n: i64) needs { sql.Db, sql.sqlite.Sqlite, Categories, std.test.Asserts } fails { Refusal, sql.Error } {
+    db.prepare()?
+    let _ = sql.exec("INSERT INTO accounts VALUES (1, 'Checking', 'checking', 'USD', 0, 0)", [])?
+    sql.tx_write { tx =>
+        for e in 1i64..=n { let _ = tx.exec(sql"INSERT INTO entries VALUES ($e, 1, 0, 'x', 1)")? }
+    }?
+    assert sql.migrate(all_migrations())? == 1
+    assert Categories.add_defaults()?.len() == 14
+    assert Categories.create_category(expense("Fruit", .Some(c(5))))?.id == c(15)
+    for name in ["Trip", "Gift", "Bulk"] { Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })? }
+    for name in ["Shop", "Everywhere"] { Categories.create_merchant(name)? }
+    Categories.assign(1, Details { category: .Some(c(5)), merchant: .Some(m(1)), tags: [t(1), t(2)], note: "one" })?
+    Categories.assign(2, Details { category: .Some(c(15)), tags: [t(1)] })?
+    Categories.assign(3, Details { category: .Some(c(4)), merchant: .Some(m(1)) })?
+    sql.tx_write { tx =>
+        for e in 6i64..=n {
+            let _ = tx.exec(sql"INSERT INTO assignments VALUES ($e, 2, 2, 'bulk')")?
+            let _ = tx.exec(sql"INSERT INTO assignment_tags VALUES ($e, 3)")?
+        }
+    }?
+}
+
+/// One call of each kind, none of them about the bulk of the ledger. Returns the rows each read.
+priv fn check_calls() -> Vec<u64> needs { Categories, Tallied, std.test.Asserts } fails { Refusal } {
+    let out: Vec<u64> = []
+    for call in 0u64..19 {
+        let before = Tallied.rows()
+        match call {
+            0 => assert Categories.details([3, 1, 2, 99999, 1])?.len() == 5,
+            1 => assert Categories.transactions_in(c(5), .Itself)? == [1],
+            2 => assert Categories.transactions_in(c(5), .WithSubcategories)? == [1, 2],
+            3 => assert Categories.transactions_tagged(t(1))? == [1, 2],
+            4 => assert Categories.transactions_from(m(1))? == [1, 3],
+            5 => assert Categories.catalog()?.uses_of(c(5)) == 1,
+            6 => assert Categories.assign(4, Details { category: .Some(c(15)), tags: [t(2)], note: "four" })?.note == "four",
+            7 => Categories.categorize([4, 5], .Some(c(5)))?,
+            8 => assert Categories.create_category(expense("Pets", .None))?.id == c(16),
+            9 => assert Categories.edit_category(c(15), expense("Fruit", .None))?.parent == .None,
+            10 => assert Categories.create_tag(TagDraft { name: "Work", color: PALETTE[1] })?.id == t(4),
+            11 => assert Categories.edit_tag(t(4), TagDraft { name: "Job", color: PALETTE[1] })?.name == "Job",
+            12 => assert Categories.create_merchant("Bank")?.id == m(3),
+            13 => assert Categories.rename_merchant(m(3), "Bank & Co")?.id == m(3),
+            14 => assert Categories.delete_tag(t(1), .Some(t(2)))? == 2,
+            15 => assert Categories.delete_merchant(m(1))? == 2,
+            16 => assert Categories.delete_category(c(5), .Some(c(4)))? == Deletion { transactions: 3, subcategories: 0 },
+            17 => assert Categories.add_defaults()?.len() == 1,
+            _ => assert Categories.details([1, 2, 3, 4, 5])? == [
+                Details { category: .Some(c(4)), tags: [t(2)], note: "one" }, Details { category: .Some(c(15)), tags: [t(2)] },
+                Details { category: .Some(c(4)) }, Details { category: .Some(c(4)), tags: [t(2)], note: "four" }, Details { category: .Some(c(4)) },
+            ],
+        }
+        out.push(Tallied.rows() - before)
+    }
+    out
+}
+
+test "what a call reads does not grow with the ledger" {
+    let small = provide { sql.sqlite.Memory, Tally, Categories.Sqlite } {
+        check_ledger(30)?
+        check_calls()?
+    }
+    let large = provide { sql.sqlite.Memory, Tally, Categories.Sqlite } {
+        check_ledger(700)?
+        check_calls()?
+    }
+    assert small == large
+    // The counting works, and no call came near the 700 transactions there are.
+    for rows in large { assert rows >= 1 && rows < 100 }
+}
+
+test "no statement walks a whole table of the ledger to find its rows" {
+    provide { std.sys.Host } {
+        let selects = provide { sql.sqlite.Memory, Tally, Categories.Sqlite } {
+            check_ledger(30)?
+            Tallied.clear()
+            check_calls()?
+            Tallied.selects()
+        }
+        let plain = bsqlite.Database.open_memory_rw()?
+        defer bsqlite.Database.close(move plain)
+        for step in all_migrations() { let _ = plain.exec(step.up)? }
+        let checked: u64 = 0
+        for s in selects {
+            if !(s.contains("assignment") || s.contains("entries")) { continue }
+            let walked = match plain.exec(s)?.plan { .TableScan | .IndexScan => true, _ => false }
+            assert (s.clone(), walked) == (s.clone(), false)
+            // What the plan does not show, but was measured: with these the whole table is walked too.
+            assert !s.contains(" IN (") && !s.contains(" OR ") && !s.contains("ORDER BY")
+            checked += 1
+        }
+        assert checked > 40
+        // The check can tell: these are walked.
+        for s in ["SELECT entry_id FROM assignments WHERE entry_id IN (1, 2, 3)", "SELECT note FROM assignments", "SELECT id FROM entries WHERE id = 1 OR id = 2"] {
+            assert plain.exec(s)?.plan is .TableScan
+        }
+        assert plain.exec("SELECT note FROM assignments WHERE entry_id = 1")?.plan is .RowidSeek(_)
+    }
+}
+
+test "many transactions at once are read like a few" {
+    // More than are looked up one by one, with gaps: every third has nothing recorded, and one is gone.
+    let n = 2 * ONE_BY_ONE.to_i64() + 60
+    provide { sql.sqlite.Memory, Categories.Sqlite } {
+        db.prepare()?
+        let _ = sql.exec("INSERT INTO accounts VALUES (1, 'Checking', 'checking', 'USD', 0, 0)", [])?
+        sql.tx_write { tx =>
+            for e in 1i64..=n + 5 { let _ = tx.exec(sql"INSERT INTO entries VALUES ($e, 1, 0, 'x', 1)")? }
+        }?
+        sql.migrate(all_migrations())?
+        Categories.add_defaults()?
+        for name in ["Trip", "Gift"] { Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })? }
+        Categories.create_merchant("Shop")?
+        for e in 1i64..=n {
+            if e % 3 == 0 { continue }
+            let tags: Vec<TagId> = if e % 4 == 0 { [t(2), t(1)] } else if e % 5 == 0 { [t(2)] } else { [] }
+            Categories.assign(e, Details { category: if e % 7 == 0 { .None } else { .Some(c(1 + e % 14)) }, merchant: if e % 2 == 0 { .Some(m(1)) } else { .None }, tags, note: "n$e" })?
+        }
+        sql.exec("DELETE FROM entries WHERE id = 100", [])?
+        // Every other one, the far ones first, some twice, and some that never were.
+        let asked: Vec<i64> = []
+        for e in 1i64..=n {
+            if e % 2 == 0 { asked.push(n + 6 - e) }
+        }
+        asked.append_move([100i64, 4, 4, -3, 99999])
+        assert asked.len() > ONE_BY_ONE
+        let together = Categories.details(asked)?
+        assert together.len() == asked.len()
+        for i in 0..asked.len() { assert (asked[i], together[i].clone()) == (asked[i], Categories.details([asked[i]])?[0].clone()) }
+        assert together[together.len() - 4] == Details { category: .Some(c(5)), merchant: .Some(m(1)), tags: [t(1), t(2)], note: "n4" }
+        assert together[together.len() - 5] == Details {} && together[0] == Details {}
+
+        // All of them or none, however many.
+        let all: Vec<i64> = [e for e in 1i64..=n]
+        let before = Categories.transactions_in(c(2), .Itself)?
+        assert (try Categories.categorize(all, .Some(c(2)))).err() == .Some(Refusal.UnknownTransaction { transaction: 100 })
+        assert Categories.transactions_in(c(2), .Itself)? == before && before.len() * 5 < all.len()
+        let there = [e for e in all if e != 100]
+        Categories.categorize(there, .Some(c(2)))?
+        assert Categories.transactions_in(c(2), .Itself)? == there
+        assert Categories.details([4, 3])? == [Details { category: .Some(c(2)), merchant: .Some(m(1)), tags: [t(1), t(2)], note: "n4" }, Details { category: .Some(c(2)) }]
+        assert Categories.catalog()?.uses_of(c(2)) == there.len()
+    }
+}
