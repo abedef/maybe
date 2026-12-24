@@ -30,6 +30,7 @@ transactions, and see balances, net worth and a 90-day chart. Nothing can be edi
 | [`db/`](db/README.md) | the same service in a SQLite file |
 | [`screen/`](screen/README.md) | state, messages, `update` and `draw`; no I/O |
 | [`app/`](app/README.md) | the program: window, clock, file |
+| [`portfolio/`](portfolio/README.md) | trades, prices, holdings and their value, with a panel; not in the window yet |
 
 **On Linux.** All four packages are ordinary workspace members, and `bin/dx linux` and CI check, lint
 and test them like the rest. Nothing had to be kept out: tests use `ui`'s headless window, which needs
