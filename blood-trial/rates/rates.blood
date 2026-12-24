@@ -18,7 +18,7 @@ pub enum Answer {
     Same
     OnDay { rate: Rate, route: Route }
     /// Nothing is known for the day itself. This is the latest rate before it, from `day`, which is
-    /// `age` days earlier.
+    /// `age` days earlier (`std.i64.MAX` when it is more days than can be counted).
     Carried { rate: Rate, route: Route, day: i64, age: i64 }
     /// Nothing is known on or before the day.
     Missing
@@ -121,5 +121,8 @@ priv fn resolve(pivot: money.Code, from: money.Code, to: money.Code, day: i64, o
 priv fn dated(rate: Rate, route: Route, known: i64, asked: i64) -> Answer
     requires known <= asked
 {
-    if known == asked { .OnDay { rate, route } } else { .Carried { rate, route, day: known, age: asked - known } }
+    if known == asked { return .OnDay { rate, route } }
+    // A quote from before 1970 asked about at the end of time is older than can be counted.
+    let age = if known < 0 && asked > std.i64.MAX + known { std.i64.MAX } else { asked - known }
+    .Carried { rate, route, day: known, age }
 }

@@ -50,6 +50,19 @@ test "edges: quotes in memory" {
     }
 }
 
+test "a quote from before 1970 has an age on the last day there is" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD -5 1.25", "EUR/GBP $FIRST_DAY 0.8"]))?
+            assert asked("EUR", "USD", std.i64.MAX - 5)? == "1.25 quoted, day -5, ${std.i64.MAX} old"
+            assert asked("EUR", "USD", std.i64.MAX - 6)? == "1.25 quoted, day -5, ${std.i64.MAX - 1} old"
+            assert asked("USD", "EUR", std.i64.MAX)? == "0.8 inverted, day -5, ${std.i64.MAX} old"
+            assert asked("GBP", "USD", std.i64.MAX)? == "1.5625 crossed, day $FIRST_DAY, ${std.i64.MAX} old"
+            assert Rates.rate(code("EUR"), code("USD"), std.i64.MAX)?.within(std.i64.MAX) != .Missing
+        }
+    }
+}
+
 test "edges: quotes in SQLite" {
     provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
         sql.migrate(migrations())?
