@@ -755,6 +755,9 @@ test "an account whose debt keeps the net worth in range says so when it cannot 
         click(mut d, account_button("delete"))
         click(mut d, account_button("confirm"))
         assert d.text(main_id().child("form").child("error")) == .Some("Without it a balance would be too large for the ledger.") && d.accounts().len() == 3
+        // Kept, the form does not go on saying why a delete failed.
+        click(mut d, account_button("keep"))
+        assert d.text(account_field("name")) == .Some("Debt") && d.text(main_id().child("form").child("error")) is .None
     }
 }
 
@@ -835,5 +838,54 @@ test "a mistake in a new transaction is said on one line without moving the list
         let .Some(long) = d.scene.rect_of(error) else { assert false; return }
         let .Some(filter) = d.scene.rect_of(filter_id()) else { assert false; return }
         assert d.text(error) == .Some(words) && long.h >= 2.0 * short.h && long.y + long.h <= filter.y && list_top(d) > top
+    }
+}
+
+test "a warning goes when the account is opened for editing, and an account with nothing in it says so" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let warning = main_id().child("warning")
+        click(mut d, row_id(0))
+        retype(mut d, row_field("name"), "")
+        assert d.click(row_button("save")) && d.click(row_id(1)) && d.click(row_button("cancel"))
+        answer_all(mut d)
+        assert d.text(warning) == .Some("Your change was not made. Type a name.")
+        click(mut d, edit_account_id())
+        assert d.state.account_form.open && d.text(warning) is .None
+
+        click(mut d, account_id(1))
+        assert d.text(main_id().child("tools").child("count")) == .Some("0 transactions") && d.rows().is_empty()
+    }
+}
+
+test "a second press of Save sends nothing more, and a mistake put right is not said while the answer is awaited" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let error = row_form_id().child("error")
+        click(mut d, row_id(1))
+        retype(mut d, row_field("amount"), "")
+        click(mut d, row_button("save"))
+        assert d.text(error) == .Some("Type the amount as digits, like 1234.56.")
+        retype(mut d, row_field("amount"), "5")
+        assert d.click(row_button("save")) && d.click(row_button("save"))
+        assert d.state.outbox.len() == 1 && d.text(error) is .None && d.state.row_form.was is .Some(_)
+        answer_all(mut d)
+        assert d.state.row_form.was is .None && d.rows()[1] == "Dec 1, 2026 | Rent | -$$5.00"
+    }
+}
+
+test "a thousandth is shown to the ledger's four places, and a space typed after an amount left alone does not lose it" {
+    let b = stocked()?
+    let _ = b.edit_transaction(ledger.EditedTransaction { id: RENT, day: day("2026-12-01"), name: "Rent", flow: .Outflow, amount: amount("610.001") })?
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        click(mut d, row_id(1))
+        // All four places the ledger keeps, not rounded to cents.
+        assert d.text(row_field("amount")) == .Some("610.0010")
+        assert d.click(row_field("amount"))
+        d.press(.End, ui.Mods {})
+        d.type_text(" ")
+        click(mut d, row_button("save"))
+        assert d.state.row_form.was is .None && d.state.statement is .Some(s) && s.transactions[1].amount == amount("-610.001")
     }
 }

@@ -44,3 +44,5 @@ Tried by hand, not a test here: a small program that creates, adds, edits and de
 `kill -9` 40 times on one file, and the file read with the `sqlite3` command each time. All 15,193 changes it had reported
 were there, at most one more was, in full, no entry was without its account, no id came twice, and `integrity_check` said
 ok. Two such programs running on one file for 8 seconds never gave out the same id. Power loss was not tested.
+No test here fails if a change takes the write lock only when it writes (`sql.tx` for `sql.tx_write`): SQLite then refuses
+the write as busy when another program changed the file in between, which takes two programs at once to see.
