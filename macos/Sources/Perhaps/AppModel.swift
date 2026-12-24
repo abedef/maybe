@@ -54,7 +54,10 @@ final class AppModel {
         return URL.applicationSupportDirectory.appending(path: "Perhaps", directoryHint: .isDirectory)
     }()
 
-    static func launch() -> AppModel {
+    /// The model of the running app, for its windows and for the actions in Shortcuts.swift.
+    static let shared = launch()
+
+    private static func launch() -> AppModel {
         if Screenshots.requestedFolder != nil {
             let model = AppModel(store: nil, book: try? DemoData.book())
             Screenshots.model = model
@@ -89,18 +92,24 @@ final class AppModel {
     /// Applies a change, saves it and makes it undoable. Returns false, with an alert, if it could not.
     @discardableResult
     func perform(_ name: String, _ change: (inout Book) throws -> Void) -> Bool {
-        guard let old = snapshot else { return false }
-        var book = old.book
+        guard snapshot != nil else { return false }
         do {
-            try change(&book)
-            guard book != old.book else { return true }
-            try replace(old.book, with: book)
-            registerUndo(name, old: old.book)
+            try self.change(name, change)
             return true
         } catch {
             errorMessage = error.localizedDescription
             return false
         }
+    }
+
+    /// The same, for callers that report the error themselves.
+    func change(_ name: String, _ change: (inout Book) throws -> Void) throws {
+        guard let old = snapshot?.book else { throw LedgerError("Set up your ledger first.") }
+        var book = old
+        try change(&book)
+        guard book != old else { return }
+        try replace(old, with: book)
+        registerUndo(name, old: old)
     }
 
     private func replace(_ old: Book?, with book: Book) throws {
