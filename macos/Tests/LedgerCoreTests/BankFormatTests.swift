@@ -86,6 +86,14 @@ final class BankFormatTests: XCTestCase {
                   ["2025-01-05 4.5 CAFE DU COIN", "2025-01-06 -50 PAIEMENT"])
     }
 
+    func testRowsOfZeroAreLeftOut() throws {
+        let header = "\"Account Type\",\"Account Number\",\"Transaction Date\",\"Cheque Number\",\"Description 1\",\"Description 2\",\"CAD$\",\"USD$\""
+        let row = "MasterCard,5000000000009876,1/7/2025,,"
+        let draft = try draft([header, row + "\"INSTALLMENT\",,-0.00,,", row + "\"INSTALLMENT\",,-0.00,,", row + "\"SHOP\",,-5.00,,"].joined(separator: "\r\n"))
+        XCTAssertEqual(draft.includedRows.map { $0[.name] }, ["SHOP"])
+        XCTAssertEqual(draft.accountKinds["RBC MasterCard ••9876"], .creditCard)
+    }
+
     func testPendingRowsAreLeftOut() throws {
         let draft = try draft("Filter,Date,Description,Sub-description,Status,Type of Transaction,Amount\n,2025-01-05,Cafe,,Pending,Debit,4.50\n,2025-01-04,Shop,,posted,Debit,5.00")
         XCTAssertEqual(draft.includedRows.map { $0[.name] }, ["Shop"])

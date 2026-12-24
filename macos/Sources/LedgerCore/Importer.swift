@@ -86,6 +86,8 @@ public struct ImportDraft: Equatable, Sendable {
     public private(set) var duplicates: [Int: Duplicate] = [:]
     /// Rows the bank has not made final.
     public private(set) var pending: Set<Int> = []
+    /// Rows of 0.00, such as the lines RBC adds for an installment plan. They move no money.
+    public private(set) var empty: Set<Int> = []
     private var autoSkipped: Set<Int> = []
     private let setupID: String?
 
@@ -171,7 +173,8 @@ public struct ImportDraft: Equatable, Sendable {
         fileAccounts = Dictionary(lines.map { ($0.account.name, $0.account) }) { first, _ in first }
         for (key, account) in fileAccounts { accountKinds[key] = account.kind ?? .depository }
         pending = Set(lines.indices.filter { lines[$0].isPending })
-        skipped = pending
+        empty = Set(lines.indices.filter { Decimal(plain: lines[$0].amount) == 0 })
+        skipped = pending.union(empty)
         suggestTargets(book)
     }
 
@@ -348,7 +351,7 @@ public struct ImportDraft: Equatable, Sendable {
         if kind == .transactions || kind == .mint {
             var open: [String: [Entry]] = [:]
             var incoming: [(row: Row, accountID: String, key: MatchKey)] = []
-            for row in rows where !pending.contains(row.id) {
+            for row in rows where !pending.contains(row.id) && !empty.contains(row.id) {
                 guard let id = accountID ?? existingAccount(row[.account]), let account = book.accounts[id], let key = matchKey(row),
                       row[.currency].isEmpty || row[.currency].uppercased() == account.currency else { continue }
                 incoming.append((row, id, key))

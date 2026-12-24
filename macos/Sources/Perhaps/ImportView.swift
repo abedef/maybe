@@ -152,10 +152,12 @@ struct ImportView: View {
 
     private func chooseFile() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText]
+        // Some CSV files arrive named .xls.
+        panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText] + [UTType("com.microsoft.excel.xls")].compactMap { $0 }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try Data(contentsOf: url)
+            guard !data.starts(with: [0xD0, 0xCF, 0x11, 0xE0]) else { throw LedgerError("This is an Excel workbook. Save it as CSV first.") }
             // Older bank exports are often in the Windows encoding.
             guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252) else {
                 throw LedgerError("The file is not readable text.")
@@ -303,6 +305,7 @@ struct ImportView: View {
         return draft.warnings
             + rows(draft.duplicates.values.filter(\.isCertain).count, "row is in the ledger already and is left out.", "rows are in the ledger already and are left out.")
             + rows(draft.duplicates.values.filter { !$0.isCertain }.count, "row might be in the ledger already. Check it under Duplicates.", "rows might be in the ledger already. Check them under Duplicates.")
+            + rows(draft.empty.count, "row of 0.00 is left out.", "rows of 0.00 are left out.")
             + rows(draft.pending.count, "row is still pending at the bank and is left out.", "rows are still pending at the bank and are left out.")
     }
 
@@ -314,6 +317,8 @@ struct ImportView: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 260, alignment: .leading)
         } else if draft.pending.contains(row) {
             Text("Pending").font(.caption).foregroundStyle(.secondary)
+        } else if draft.empty.contains(row) {
+            Text("No amount").font(.caption).foregroundStyle(.secondary)
         }
     }
 
