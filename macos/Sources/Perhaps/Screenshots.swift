@@ -34,7 +34,7 @@ enum Screenshots {
         func accountID(_ kind: AccountKind) -> String? { book.sortedAccounts.first { $0.kind == kind }?.id }
         func snap(_ name: String, _ target: NSWindow? = nil) async throws {
             try await settle()
-            try await save(target ?? window.attachedSheet ?? window, folder.appending(path: name + ".png"))
+            try await save(target ?? window, folder.appending(path: name + ".png"))
         }
 
         for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
@@ -123,6 +123,8 @@ enum Screenshots {
         configuration.height = Int(window.frame.height * 2)
         configuration.showsCursor = false
         configuration.ignoreShadowsSingleWindow = true
+        // A sheet is a window of its own on top of the main one.
+        configuration.includeChildWindows = true
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration)
         guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
             throw LedgerError("Could not write \(url.lastPathComponent).")
