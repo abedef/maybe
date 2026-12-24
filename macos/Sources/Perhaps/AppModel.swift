@@ -32,9 +32,12 @@ final class AppModel {
     var errorMessage: String?
     private(set) var isUpdatingRates = false
     private(set) var rateProblem: String?
+    private(set) var priceProblem: String?
 
     @ObservationIgnored var undoManager: UndoManager?
     @ObservationIgnored private let store: Store?
+    /// Requests already answered, so that a coin with gaps is not asked about after every edit.
+    @ObservationIgnored private var answeredPriceRequests: Set<PriceService.Request> = []
     @ObservationIgnored private var dayObserver: NSObjectProtocol?
 
     init(store: Store?, book: Book?) {
@@ -125,6 +128,9 @@ final class AppModel {
                 // Fetched prices and rates are not the user's doing, so undo leaves them in place.
                 var restored = old
                 restored.rates = current.rates
+                for price in current.prices.all where price.isDownloaded && restored.prices[price.id] == nil && restored.securities[price.securityID] != nil {
+                    restored.prices.put(price)
+                }
                 do {
                     try model.replace(current, with: restored)
                     model.registerUndo(name, old: current)
@@ -142,6 +148,7 @@ final class AppModel {
         do {
             try replace(snapshot?.book, with: book)
             undoManager?.removeAllActions()
+            answeredPriceRequests = []
             section = .dashboard
             filter = TransactionFilter()
             updateRates()
@@ -152,25 +159,54 @@ final class AppModel {
         }
     }
 
-    // MARK: Exchange rates
+    // MARK: Prices and exchange rates
 
-    func updateRates() {
+    /// Downloads the coin prices and then the exchange rates that are missing.
+    /// `retry` also asks again for prices the service did not have.
+    func updateRates(retry: Bool = false) {
         guard let snapshot, store != nil, !isUpdatingRates else { return }
-        let requests = RateService.needed(snapshot)
-        guard !requests.isEmpty else { return }
+        if retry { answeredPriceRequests = [] }
+        let priceRequests = PriceService.needed(snapshot).filter { !answeredPriceRequests.contains($0) }
+        guard !priceRequests.isEmpty || !RateService.needed(snapshot).isEmpty else { return }
         isUpdatingRates = true
-        rateProblem = nil
         Task {
-            var fetched: [ExchangeRate] = []
-            for request in requests {
-                do { fetched += try await RateService().fetch(request) } catch { rateProblem = error.localizedDescription }
-            }
-            isUpdatingRates = false
-            guard !fetched.isEmpty, let current = self.snapshot?.book else { return }
-            var book = current
-            for rate in fetched { book.rates.put(rate) }
-            do { try replace(current, with: book) } catch { errorMessage = error.localizedDescription }
+            defer { isUpdatingRates = false }
+            if !priceRequests.isEmpty { await fetchPrices(priceRequests) }
+            // Worked out after the prices are in, because a price in dollars can need a rate of its own.
+            if let snapshot = self.snapshot { await fetchRates(RateService.needed(snapshot)) }
         }
+    }
+
+    private func fetchPrices(_ requests: [PriceService.Request]) async {
+        var fetched: [SecurityPrice] = []
+        var problems: [String] = []
+        for request in requests {
+            do {
+                fetched += try await PriceService().fetch(request)
+                answeredPriceRequests.insert(request)
+            } catch { problems.append(error.localizedDescription) }
+        }
+        priceProblem = problems.isEmpty ? nil : problems.joined(separator: "\n")
+        guard let current = snapshot?.book else { return }
+        var book = current
+        // A price the user entered wins over a downloaded one.
+        for price in fetched where book.prices[price.id] == nil && book.securities[price.securityID] != nil {
+            book.prices.put(price)
+        }
+        guard book != current else { return }
+        do { try replace(current, with: book) } catch { errorMessage = error.localizedDescription }
+    }
+
+    private func fetchRates(_ requests: [RateService.Request]) async {
+        rateProblem = nil
+        var fetched: [ExchangeRate] = []
+        for request in requests {
+            do { fetched += try await RateService().fetch(request) } catch { rateProblem = error.localizedDescription }
+        }
+        guard !fetched.isEmpty, let current = snapshot?.book else { return }
+        var book = current
+        for rate in fetched { book.rates.put(rate) }
+        do { try replace(current, with: book) } catch { errorMessage = error.localizedDescription }
     }
 
     // MARK: Files

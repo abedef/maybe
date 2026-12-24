@@ -130,7 +130,7 @@ struct EntryInspector: View {
                 Section("Trade") {
                     LabeledContent("Security", value: book.securities[trade.securityID]?.displayName ?? "")
                     LabeledContent("Quantity", value: AmountField.display(trade.quantity))
-                    LabeledContent("Price", value: money(trade.price, entry.currency))
+                    LabeledContent("Price", value: unitPrice(trade.price, entry.currency))
                     LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
                 }
             }
@@ -329,7 +329,10 @@ struct TradeForm: View {
         guard let quantity, let price else { return }
         if model.perform(isSale ? "Add Sale" : "Add Purchase", {
             try $0.addTrade(accountID: accountID, ticker: ticker, isSale: isSale, quantity: quantity, price: price, date: date)
-        }) { dismiss() }
+        }) {
+            dismiss()
+            model.updateRates()
+        }
     }
 }
 
