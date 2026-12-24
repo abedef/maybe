@@ -23,7 +23,7 @@ struct SharingView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Share this with Claude?").font(.title3.weight(.semibold))
-                Text("\(answer.kind?.title ?? "Data") from \(names(answer.scopes)). Nothing else is sent.").foregroundStyle(.secondary)
+                Text("\(answer.kind?.title ?? "Data") from \(names(answer.scopes)). Nothing else from your ledger goes with it.").foregroundStyle(.secondary)
             }
             Picker("Show", selection: $showsText) {
                 Text("Overview").tag(false)
@@ -93,6 +93,7 @@ struct SharingView: View {
                                 Text(chat.revealing(row.line.name))
                                 Text(details(row.line)).font(.caption).foregroundStyle(.secondary)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             Text(row.line.amount).monospacedDigit().gridColumnAlignment(.trailing)
                         }
                     }
@@ -104,7 +105,8 @@ struct SharingView: View {
                     ForEach(Array(answer.outline(withoutRows: !answer.rows.isEmpty).enumerated()), id: \.offset) { _, line in
                         HStack(alignment: .firstTextBaseline, spacing: 10) {
                             Text(chat.revealing(line.label)).fontWeight(line.value.isEmpty ? .semibold : .regular)
-                            Text(chat.revealing(line.value)).foregroundStyle(.secondary).monospacedDigit()
+                            // An empty text would still take up a line below the heading.
+                            if !line.value.isEmpty { Text(chat.revealing(line.value)).foregroundStyle(.secondary).monospacedDigit() }
                         }
                         .padding(.leading, CGFloat(line.level) * 14)
                     }
