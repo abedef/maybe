@@ -4,7 +4,7 @@ import Observation
 import SwiftUI
 
 enum SidebarItem: Hashable {
-    case dashboard, transactions, budgets, rules
+    case dashboard, transactions, budgets, rules, chat
     case account(String)
 }
 
@@ -35,6 +35,7 @@ final class AppModel {
 
     @ObservationIgnored var undoManager: UndoManager?
     @ObservationIgnored private let store: Store?
+    @ObservationIgnored private(set) lazy var chat = ChatModel(store: store) { [weak self] in self?.snapshot }
     @ObservationIgnored private var dayObserver: NSObjectProtocol?
 
     init(store: Store?, book: Book?) {

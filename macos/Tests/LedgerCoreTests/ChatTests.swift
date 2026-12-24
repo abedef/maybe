@@ -91,3 +91,20 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(try store.chats(), [])
     }
 }
+
+final class MarkdownTests: XCTestCase {
+    func testBlocks() {
+        let text = "## Spending\nYou spent **$5**.\n\n- Food\n  - Out\n2) Rent\n\n| A | B |\n|---|--:|\n| 1 | 2 |\n| 3 |\n---\n```\nx - y\n```"
+        XCTAssertEqual(MarkdownBlock.parse(text), [
+            .heading("Spending"), .paragraph("You spent **$5**."), .item(marker: "•", level: 0, text: "Food"), .item(marker: "•", level: 1, text: "Out"),
+            .item(marker: "2.", level: 0, text: "Rent"), .table(header: ["A", "B"], rows: [["1", "2"], ["3", ""]]), .code("x - y"),
+        ])
+    }
+
+    /// An answer is drawn while it is still arriving.
+    func testUnfinishedText() {
+        XCTAssertEqual(MarkdownBlock.parse("| A | B |"), [.paragraph("| A | B |")])
+        XCTAssertEqual(MarkdownBlock.parse("```\nx"), [.code("x")])
+        XCTAssertEqual(MarkdownBlock.parse("**bo"), [.paragraph("**bo")])
+    }
+}

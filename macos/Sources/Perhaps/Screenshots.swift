@@ -49,6 +49,13 @@ enum Screenshots {
             }
         }
         NSApp.appearance = NSAppearance(named: .aqua)
+        model.section = .chat
+        model.chat.showSample(nil)
+        try await snap("chat-consent")
+        model.chat.showSample(sampleChat)
+        try await snap("chat")
+        model.chat.select(nil)
+        try await snap("chat-new")
         let sheets: [(String, Sheet)] = [("new-account", .newAccount), ("new-transaction", .newTransaction(accountID: nil)),
                                          ("edit-rule", .rule(book.sortedRules.first?.id)), ("import", .importFile)]
         for (name, sheet) in sheets {
@@ -57,7 +64,7 @@ enum Screenshots {
             model.sheet = nil
             try await settle()
         }
-        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-data", .data)] {
+        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-data", .data)] {
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
             settings.title = "Settings"
@@ -72,6 +79,24 @@ enum Screenshots {
         welcome.orderFront(nil)
         try await snap("welcome", welcome)
     }
+
+    private static let sampleChat = Chat(title: "Where did my money go this month?", messages: [
+        ChatMessage(role: .user, text: "Where did my money go this month?"),
+        ChatMessage(role: .assistant, text: """
+            You spent **$3,120.00**, about 8% more than in a usual month.
+
+            | Category | Spent | Share |
+            | --- | --- | --- |
+            | Rent & Utilities | $1,850.00 | 59.3% |
+            | Food & Drink | $640.00 | 20.5% |
+            | Shopping | $630.00 | 20.2% |
+
+            - **Food & Drink** is the one that grew.
+            - Rent is unchanged.
+
+            Do you want to see which restaurants made up the difference?
+            """),
+    ])
 
     private static func settle() async throws { try await Task.sleep(for: .milliseconds(1200)) }
 

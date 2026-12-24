@@ -58,6 +58,7 @@ struct AppCommands: Commands {
             Button("Transactions") { model.section = .transactions }.keyboardShortcut("2")
             Button("Budgets") { model.section = .budgets }.keyboardShortcut("3")
             Button("Rules") { model.section = .rules }.keyboardShortcut("4")
+            Button("Ask Claude") { model.section = .chat }.keyboardShortcut("5")
             Divider()
         }
     }
