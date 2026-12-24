@@ -190,7 +190,10 @@ priv fn check_portfolio() needs { portfolio.Portfolio, std.test.Asserts } fails 
     assert portfolio.Portfolio.delete_trade(first.id)?.price == amount("40")
     let less = portfolio.Portfolio.history(BROKER, day("2026-12-10"), 90)?
     assert less.days[2].holdings.is_empty() && less.days[9].holdings[0].shares == shares("20") && less.days[9].holdings[0].cost == dec("400")
+    // Only that security's price of the day goes.
+    let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 3 }, day("2026-12-08"), amount("4"))?
     assert portfolio.Portfolio.delete_price(acme.id, day("2026-12-08"))?.price == amount("26")
+    assert portfolio.Portfolio.prices(portfolio.SecurityId { n: 3 })?.len() == 1 && portfolio.Portfolio.prices(acme.id)?.len() == 2
     let unpriced = portfolio.Portfolio.history(BROKER, day("2026-12-08"), 1)?
     assert unpriced.days[0].holdings[0].priced_on == day("2026-12-07") && unpriced.days[0].holdings[0].price == amount("25")
 

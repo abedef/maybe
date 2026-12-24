@@ -44,7 +44,8 @@ provide { sql.sqlite.Open(path, .{}), db.Sqlite, portfolio.file.Sqlite } {
 - **Cash.** Trades are not ledger transactions, so the ledger's balance of an investment account ignores
   them. `DayHoldings.cash(balance)` takes off what the trades cost up to that day. It may be negative.
 - **Too large.** Changes are refused (`TooLarge`) once the most shares ever held times the highest price
-  ever recorded, or the sum of all trades, would pass 922,337,203,685,477.
+  ever recorded, or the sum of all trades, would pass 922,337,203,685,477. Selling part of a holding is also
+  refused when its cost times the shares sold passes about 79 octillion (7.9 * 10^28), which a `Decimal` cannot hold.
 - **One currency.** A trade in a security priced in another currency than the account's is refused.
 - **No fees.** Rails has no fee on a trade: it is an ordinary transaction, and so it is here.
 
@@ -90,7 +91,7 @@ Interest, deposits and withdrawals, which Rails offers in the trade form, are le
 
 ## Tests
 
-`bin/dx test`, or `blood test portfolio portfolio/file portfolio/online portfolio/panel`: 35 tests.
+`bin/dx test`, or `blood test portfolio portfolio/file portfolio/online portfolio/panel`: 36 tests.
 
 - `file/contract_tests.blood`: one body of expectations worked out by hand, against both layers, and 25
   generated sessions that both must answer alike. `file/file_tests.blood`: reopening, columns, constraints,
@@ -100,7 +101,9 @@ Interest, deposits and withdrawals, which Rails offers in the trade form, are le
 - `oracle_tests.blood`: 152 ledgers run through Rails' `Holding::ForwardCalculator`
   (`../tools/oracle/portfolio.rb`), 5,448 rows of shares, price and value compared.
 - `panel/panel_tests.blood`: every action by clicks and keys. `online/online_tests.blood`: the recorded answer.
-- Fault injection: MUTATION
+- Fault injection (`bin/dx mutate`, 53 one-line faults in all five kinds of file: rules, SQL, Yahoo, requests,
+  panel): 50 were caught at first. The three that survived showed gaps, now closed by tests, and those
+  three are caught as well.
 
 Not tested: killing the program during a write; a second program on the same file (as in `db`, ids clash
 and one is refused, but a check made on what the other then changes is not repeated).

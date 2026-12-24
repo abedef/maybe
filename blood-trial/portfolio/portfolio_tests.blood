@@ -77,6 +77,26 @@ test "a request answers with what the window should show next" {
     }
 }
 
+test "the largest numbers are counted or refused, never bent" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // All of a holding this size can be sold, though its cost times its shares fits no `Decimal`.
+        let vast = buying("VAST", "2026-12-02", "900000000000000", "0.9")
+        let _ = Portfolio.add_trade(vast)?
+        let sale = NewTrade { side: .Sell, day: date("2026-12-04"), price: cash("0.01"), ..vast.clone() }
+        // A part of it cannot, and says so.
+        assert (try Portfolio.add_trade(NewTrade { shares: Shares.parse("400000000000000")?, ..sale.clone() })).err() == .Some(Refusal.TooLarge)
+        let id = Portfolio.add_trade(sale)?.id
+        assert Portfolio.history(ME, date("2026-12-04"), 1)?.days[0].holdings.is_empty()
+        for t in Portfolio.trades(ME)? { if t.id == id { let _ = Portfolio.delete_trade(t.id)? } }
+        let _ = Portfolio.delete_trade(TradeId { n: 1 })?
+        // One share at a time never holds much, but what is paid over and over adds up.
+        let dear = buying("DEAR", "2026-12-02", "1", "500000000000000")
+        let _ = Portfolio.add_trade(dear)?
+        assert (try Portfolio.add_trade(NewTrade { side: .Sell, day: date("2026-12-03"), ..dear.clone() })).err() == .Some(Refusal.TooLarge)
+        assert Portfolio.trades(ME)?.len() == 1
+    }
+}
+
 /// Closes that remember what was asked on standard error, and know nothing of `LOST`.
 priv layer Prices.Asked: Prices needs { std.sys.Stdio } {
     fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> fails { FetchError } {
