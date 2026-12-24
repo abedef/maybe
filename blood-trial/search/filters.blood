@@ -1,0 +1,104 @@
+namespace search
+
+/// What can be asked of any entry (`EntrySearch` in the Ruby app). Every field left at its
+/// default keeps everything; an entry must pass all the others.
+@derive(Eq, Show)
+pub struct EntryFilters {
+    pub text: TextFilter = TextFilter.Any,
+    pub amount: Option<AmountFilter> = .None,
+    /// The first day, included. An entry without a date fails either bound.
+    pub since: Option<i64> = .None,
+    /// The last day, included.
+    pub until: Option<i64> = .None,
+    /// Names, compared exactly.
+    pub accounts: Vec<str> = [],
+    /// UUIDs in any spelling the Ruby app takes. A text that is no UUID finds nothing.
+    pub account_ids: Vec<str> = [],
+}
+
+/// Which way money went, and whether it only moved. A transfer is a transaction of kind
+/// `FundsMovement`, `CcPayment` or `LoanPayment`. An amount of zero is both income and an expense.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Types { Any, Income, Expense, Transfer, IncomeOrExpense, IncomeOrTransfer, ExpenseOrTransfer }
+
+/// The name that asks for transactions without a category.
+pub const UNCATEGORIZED: str = "Uncategorized"
+
+/// What can be asked of a transaction (`Transaction::Search` in the Ruby app). Names are compared
+/// exactly, letter case included, and a transaction needs one of each list that is not empty.
+@derive(Eq, Show)
+pub struct Filters {
+    pub entry: EntryFilters = EntryFilters {},
+    /// Only accounts that are active or a draft.
+    pub active_accounts_only: bool = true,
+    pub types: Types = Types.Any,
+    /// `UNCATEGORIZED` finds transactions without a category, except those of kind
+    /// `FundsMovement` or `CcPayment`, and also those in a category with that name.
+    pub categories: Vec<str> = [],
+    pub merchants: Vec<str> = [],
+    pub tags: Vec<str> = [],
+}
+
+/// Reads `"income"`, `"expense"` and `"transfer"` in any order. As in the Ruby app every other
+/// list means `Any`: an empty one, all three, one with a name twice, one with an unknown name.
+pub fn Types.from_names(names: [str]) -> Types {
+    let income = holds(names, "income")
+    let expense = holds(names, "expense")
+    let transfer = holds(names, "transfer")
+    let known: u64 = (if income { 1 } else { 0 }) + (if expense { 1 } else { 0 }) + (if transfer { 1 } else { 0 })
+    if known != names.len() { return .Any }
+    match (income, expense, transfer) {
+        (true, false, false) => .Income,
+        (false, true, false) => .Expense,
+        (false, false, true) => .Transfer,
+        (true, true, false) => .IncomeOrExpense,
+        (true, false, true) => .IncomeOrTransfer,
+        (false, true, true) => .ExpenseOrTransfer,
+        _ => .Any,
+    }
+}
+
+/// Whether a transaction of this kind and amount is of one of the types.
+pub fn Types.accepts(types: Types, kind: transfer.Kind, amount: decimal.Decimal) -> bool {
+    let moves = kind is .FundsMovement | .CcPayment | .LoanPayment
+    let income = !amount.is_positive()
+    let expense = !amount.is_negative()
+    match types {
+        .Any => true,
+        .Income => income && !moves,
+        .Expense => expense && !moves,
+        .Transfer => moves,
+        .IncomeOrExpense => !moves,
+        .IncomeOrTransfer => income || moves,
+        .ExpenseOrTransfer => expense || moves,
+    }
+}
+
+/// Whether money of this kind only changed place. Such transactions are left out of totals and
+/// are not "uncategorized". Unlike for `Types`, a loan payment is not one of them.
+priv fn is_internal(kind: transfer.Kind) -> bool { kind is .FundsMovement | .CcPayment }
+
+/// `text` in the usual spelling of a UUID, if it is one: 32 hexadecimal digits in either case, a
+/// dash allowed after each group of four, all of it in braces or not.
+priv fn canonical_uuid(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    let in_braces = bytes.len() >= 2 && bytes[0] == '{' && bytes[bytes.len() - 1] == '}'
+    let inner = if in_braces { bytes[1..bytes.len() - 1] } else { bytes[..] }
+    let out = ""
+    let digits: u64 = 0
+    let after_dash = false
+    for c in inner {
+        if c == '-' {
+            if digits == 0 || digits % 4 != 0 || after_dash { return .None }
+            after_dash = true
+            continue
+        }
+        if std.enc.hex_nibble(c).is_none() { return .None }
+        if digits == 8 || digits == 12 || digits == 16 || digits == 20 { out.push("-") }
+        let lower = std.text.ascii_lower(c)
+        if lower < 128 { std.text.push_ascii(mut out, lower) }
+        digits += 1
+        after_dash = false
+    }
+    if digits == 32 { .Some(out) } else { .None }
+}

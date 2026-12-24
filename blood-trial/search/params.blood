@@ -1,0 +1,194 @@
+namespace search
+
+/// The filters as a request brings them, all text (`params[:q]` in the Ruby app). An empty or
+/// blank text and an empty list are the same as nothing.
+@derive(Eq, Show)
+pub struct Params {
+    pub search: str = "",
+    pub amount: str = "",
+    /// `"equal"`, `"less"` or `"greater"`. With any other text `amount` has no effect.
+    pub amount_operator: str = "",
+    /// `YYYY-MM-DD`; see `InvalidDate` for what else is read.
+    pub start_date: str = "",
+    pub end_date: str = "",
+    /// True unless it is one of the words Rails takes for false.
+    pub active_accounts_only: str = "",
+    pub accounts: Vec<str> = [],
+    pub account_ids: Vec<str> = [],
+    pub categories: Vec<str> = [],
+    pub merchants: Vec<str> = [],
+    pub types: Vec<str> = [],
+    pub tags: Vec<str> = [],
+}
+
+@derive(Copy, Eq, Show)
+pub enum DateProblem { Unreadable, NoSuchDay }
+
+/// A filter date that is not a day. Read are year (four digits), month and day, one or two digits
+/// each, with the same `-`, `/` or `.` between them, or eight digits; spaces around are allowed.
+/// PostgreSQL, which reads the date in the Ruby app, knows more forms (`today`, `Jan 1, 2025`);
+/// no page of the app sends one.
+@derive(Eq, Show)
+pub struct InvalidDate { pub text: str, pub problem: DateProblem }
+
+priv const FALSE_WORDS: [str; 7] = ["0", "f", "F", "false", "FALSE", "off", "OFF"]
+
+priv fn unless_blank(text: str) -> str { if is_blank(text) { "" } else { text.clone() } }
+
+/// The parameters without blank texts, and without an operator that has no amount
+/// (`search_params` in the Ruby app). The rest is kept to the letter.
+pub fn Params.cleaned(p: Params) -> Params {
+    Params {
+        search: unless_blank(p.search),
+        amount: unless_blank(p.amount),
+        amount_operator: if is_blank(p.amount) { "" } else { unless_blank(p.amount_operator) },
+        start_date: unless_blank(p.start_date),
+        end_date: unless_blank(p.end_date),
+        active_accounts_only: unless_blank(p.active_accounts_only),
+        ..p.clone()
+    }
+}
+
+/// Whether only active and draft accounts are wanted.
+pub fn Params.wants_active_only(p: Params) -> bool { !holds(FALSE_WORDS, p.active_accounts_only) }
+
+/// What the parameters ask for. When both dates are wrong the failure is about the first.
+pub fn Params.filters(p: Params) -> Filters fails { InvalidDate } {
+    let comparison: Option<Comparison> = match p.amount_operator {
+        "equal" => .Some(Comparison.Equal),
+        "less" => .Some(Comparison.Less),
+        "greater" => .Some(Comparison.Greater),
+        _ => .None,
+    }
+    let amount: Option<AmountFilter> = if comparison is .Some(known) && !is_blank(p.amount) {
+        .Some(AmountFilter { comparison: known, size: Size.parse(p.amount) })
+    } else {
+        .None
+    }
+    Filters {
+        entry: EntryFilters {
+            text: if is_blank(p.search) { TextFilter.Any } else { TextFilter.Name(p.search.clone()) },
+            amount,
+            since: optional_day(p.start_date)?,
+            until: optional_day(p.end_date)?,
+            accounts: p.accounts.clone(),
+            account_ids: p.account_ids.clone(),
+        },
+        active_accounts_only: p.wants_active_only(),
+        types: Types.from_names(p.types),
+        categories: p.categories.clone(),
+        merchants: p.merchants.clone(),
+        tags: p.tags.clone(),
+    }
+}
+
+priv fn optional_day(text: str) -> Option<i64> fails { InvalidDate } {
+    if is_blank(text) { .None } else { .Some(read_day(text)?) }
+}
+
+/// The number at `at` when it has between `least` and `most` digits; moves past it.
+priv fn read_number(bytes: [u8], mut at: u64, least: u64, most: u64) -> Option<u64> {
+    let start = at
+    let value: u64 = 0
+    while at < bytes.len() && at - start < most && std.text.is_ascii_digit(bytes[at]) {
+        value = value * 10 + (bytes[at] - '0').to_u64()
+        at += 1
+    }
+    if at - start >= least { .Some(value) } else { .None }
+}
+
+/// Moves past `mark` at `at` when it is there.
+priv fn skip(bytes: [u8], mut at: u64, mark: u8) -> bool {
+    let is_there = at < bytes.len() && bytes[at] == mark
+    if is_there { at += 1 }
+    is_there
+}
+
+priv fn read_day(text: str) -> i64 fails { InvalidDate } {
+    let unreadable = InvalidDate { text: text.clone(), problem: .Unreadable }
+    // Only ASCII spaces, as in PostgreSQL.
+    let trimmed = text.trim()
+    let bytes: [u8] = trimmed
+    let at: u64 = 0
+    let .Some(year) = read_number(bytes, mut at, 4, 4) else { fail unreadable }
+    let mark: u8 = if at < bytes.len() { bytes[at] } else { 0 }
+    let is_marked = mark == '-' || mark == '/' || mark == '.'
+    if is_marked { at += 1 }
+    let least: u64 = if is_marked { 1 } else { 2 }
+    let .Some(month) = read_number(bytes, mut at, least, 2) else { fail unreadable }
+    if is_marked && !skip(bytes, mut at, mark) { fail unreadable }
+    let .Some(day) = read_number(bytes, mut at, least, 2) else { fail unreadable }
+    if at != bytes.len() { fail unreadable }
+
+    let written = "${padded(year, 4)}-${padded(month, 2)}-${padded(day, 2)}"
+    let date = std.time.parse_date(written) catch {
+        std.Malformed { .. } => fail InvalidDate { text: text.clone(), problem: .NoSuchDay },
+    }
+    // The calendar has no year 0.
+    if year == 0 { fail InvalidDate { text: text.clone(), problem: .NoSuchDay } }
+    std.time.days_from_civil(date)
+}
+
+/// `n` with zeros in front up to `digits` digits.
+priv fn padded(n: u64, digits: u64) -> str {
+    let plain = "$n"
+    let out = ""
+    out.push_pad_start(plain, digits, std.text.Char('0'))
+    out
+}
+
+/// The name under which the Ruby app caches the totals of a search. It depends on the family, the
+/// cleaned parameters to the letter (the order of a list included) and `Book.version`. It does
+/// not depend on rates, on the family's currency, or on the names and statuses a search reads, so
+/// a change to those is not seen until an entry changes.
+pub fn Params.cache_key(p: Params, family: str, version: i64) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(attributes_json(p.cleaned())))
+    "transaction_search_totals/$family/$digest/$version"
+}
+
+/// The attributes of the Ruby search object as Rails writes them in JSON, by name.
+priv fn attributes_json(p: Params) -> str {
+    let out = ""
+    push_list(mut out, "{\"account_ids\":", p.account_ids)
+    push_list(mut out, ",\"accounts\":", p.accounts)
+    out.push(",\"active_accounts_only\":${p.wants_active_only()}")
+    push_text(mut out, ",\"amount\":", p.amount)
+    push_text(mut out, ",\"amount_operator\":", p.amount_operator)
+    push_list(mut out, ",\"categories\":", p.categories)
+    push_text(mut out, ",\"end_date\":", p.end_date)
+    push_list(mut out, ",\"merchants\":", p.merchants)
+    push_text(mut out, ",\"search\":", p.search)
+    push_text(mut out, ",\"start_date\":", p.start_date)
+    push_list(mut out, ",\"tags\":", p.tags)
+    push_list(mut out, ",\"types\":", p.types)
+    out.push("}")
+    out
+}
+
+priv fn push_text(mut out: str, before: str, text: str) {
+    out.push(before)
+    out.push(if text.is_empty() { "null" } else { rails_json(text) })
+}
+
+priv fn push_list(mut out: str, before: str, items: [str]) {
+    out.push(before)
+    if items.is_empty() {
+        out.push("null")
+        return
+    }
+    for i in 0..items.len() {
+        out.push(if i == 0 { "[" } else { "," })
+        out.push(rails_json(items[i]))
+    }
+    out.push("]")
+}
+
+/// `text` as a JSON string, with the characters Rails also escapes for the sake of HTML.
+priv fn rails_json(text: str) -> str {
+    std.json.encode(text)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u{2028}", "\\u2028")
+        .replace("\u{2029}", "\\u2029")
+}

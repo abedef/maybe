@@ -1,0 +1,96 @@
+namespace search
+
+/// The family whose entries are searched. Totals are in its currency.
+@derive(Eq, Show)
+pub struct Family {
+    pub id: str,
+    /// As stored: rates are looked up by exactly this text.
+    pub currency: str,
+}
+
+/// An account. The database allows a missing name and status, so they are optional here.
+@derive(Show)
+pub struct Account {
+    /// A UUID in its usual form when accounts are to be found by id; see `EntryFilters.account_ids`.
+    pub id: str,
+    pub family: str,
+    pub name: Option<str>,
+    pub status: Option<transfer.AccountStatus> = .Some(transfer.AccountStatus.Active),
+}
+
+/// A category. Its parent plays no part in a search: naming a parent doesn't find its children.
+@derive(Show)
+pub struct Category { pub id: str, pub name: str }
+
+@derive(Show)
+pub struct Merchant { pub id: str, pub name: str }
+
+@derive(Show)
+pub struct Tag { pub id: str, pub name: Option<str> }
+
+/// What only a transaction has.
+@derive(Show)
+pub struct Details {
+    pub kind: transfer.Kind = transfer.Kind.Standard,
+    pub category: Option<str> = .None,
+    pub merchant: Option<str> = .None,
+    /// Tag ids, one for each tagging: the database allows a tag twice.
+    pub tags: Vec<str> = [],
+}
+
+/// What an entry records.
+@derive(Show)
+pub enum Subject {
+    Transaction { details: Details },
+    Trade,
+    Valuation,
+}
+
+/// One line of an account.
+@derive(Show)
+pub struct Entry {
+    pub id: str,
+    pub account: str,
+    pub name: str,
+    pub notes: Option<str> = .None,
+    /// Days since 1970-01-01. An entry without a date is newer than every other.
+    pub date: Option<i64>,
+    /// More than zero for money leaving the account, less than zero for money arriving.
+    pub amount: decimal.Decimal,
+    pub currency: Option<str>,
+    /// Microseconds since 1970-01-01.
+    pub created_at: i64,
+    /// Microseconds since 1970-01-01.
+    pub updated_at: i64 = 0,
+    pub subject: Subject = Subject.Transaction { details: Details {} },
+}
+
+/// The rows a search reads. Ids are unique within each list. Entries of other families may be
+/// present; a search leaves them out. The order of `entries` matters only between entries
+/// created at the same microsecond of the same day.
+@derive(Show)
+pub struct Book {
+    pub accounts: Vec<Account> = [],
+    pub categories: Vec<Category> = [],
+    pub merchants: Vec<Merchant> = [],
+    pub tags: Vec<Tag> = [],
+    pub entries: Vec<Entry> = [],
+}
+
+/// The second at which an entry of the family was last changed, counted from 1970-01-01, or 0
+/// for a family without entries (`Family#entries_cache_version`). Entries of every type and of
+/// hidden accounts count.
+pub fn Book.version(b: Book, family: str) -> i64 {
+    let own: Set<str> = Set.new()
+    for a in b.accounts {
+        if a.family == family { let _ = own.insert(a.id.clone()) }
+    }
+    let latest: Option<i64> = .None
+    for e in b.entries {
+        if own.contains(e.account) { latest = .Some(std.num.max(latest ?? e.updated_at, e.updated_at)) }
+    }
+    let .Some(micros) = latest else { return 0 }
+    // Down, also before 1970.
+    let seconds = micros / 1_000_000
+    if micros % 1_000_000 < 0 { seconds - 1 } else { seconds }
+}

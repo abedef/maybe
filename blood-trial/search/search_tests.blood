@@ -1,0 +1,89 @@
+namespace search
+
+// What the fixtures cannot express: ties Ruby leaves open, failures with their contents, values a
+// database column can't hold.
+
+priv fn found(b: Book, f: Filters) -> str { std.text.join(b.transactions(HOME, f, .NewestFirst), " ") }
+
+test "entries of one microsecond keep the order of the book, both ways" {
+    let b = one_account([usd("a", "1", 5)?, usd("b", "1", 5)?, usd("c", "1", 4)?, usd("d", "1", 5)?])
+    assert found(b, Filters {}) == "a b d c"
+    assert std.text.join(b.transactions(HOME, Filters {}, .OldestFirst), " ") == "c a b d"
+}
+
+test "an unknown family finds nothing and has version 0" {
+    let b = one_account([Entry { updated_at: 7_000_000, ..usd("a", "1", 5)? }])
+    assert b.transactions("nobody", Filters {}, .NewestFirst).is_empty()
+    assert b.version("nobody") == 0
+    assert b.version(HOME) == 7
+}
+
+test "a refused date names its text and the problem" {
+    for (text, problem) in [("2025-02-30", DateProblem.NoSuchDay), ("0000-01-01", .NoSuchDay), ("tomorrow", .Unreadable), ("2025-1-1-1", .Unreadable), ("202511", .Unreadable), ("2025111", .Unreadable)] {
+        let failure = try { Params { end_date: text.clone() }.filters()?; Option<InvalidDate>.None } catch { e => .Some(e) }
+        assert failure == .Some(InvalidDate { text: text.clone(), problem })
+    }
+}
+
+test "a refused page names its text" {
+    let failure = try { Paging.from_params(.Some("0"), .None)?; "" } catch { InvalidPage { text } => text }
+    assert failure == "0"
+    assert Paging.from_params(.None, .Some("99999999999999999999999"))?.size == Positive(9_223_372_036_854_775_807)
+    assert Paging.from_params(.None, .None)? == FIRST_PAGE
+    // The last page starts at 0 however large a page is.
+    assert Page.of(["a"], Paging { number: Positive(std.u64.MAX), size: Positive(std.u64.MAX) }).ids == ["a"]
+}
+
+test "a sum beyond a decimal fails, one just within does not" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            // 2^96 - 1, the largest whole decimal.
+            let most = dec("79228162514264337593543950335")?
+            let quotes = [transfer.Quote { from: "EUR", to: "USD", date: 100, rate: most }]
+            provide { transfer.ExchangeRates.Memory(quotes) } {
+                let euro = Entry { currency: .Some("EUR"), ..usd("a", "1", 1)? }
+                let within = one_account([euro.clone()])
+                assert within.totals(home(), Filters {})?.expense.amount == most
+                let beyond = one_account([euro.clone(), usd("b", "0.5", 2)?])
+                let failed = try { beyond.totals(home(), Filters {})?; false } catch { std.Overflow {} => true, _ => ? }
+                assert failed
+            }
+        }
+    }
+}
+
+test "a sum is exact where decimals would round every product" {
+    // 0.3333333333333333333333333333 * 0.0000000000000000000000000003 has 56 decimals.
+    let s = ExactSum { by_scale: Vec.filled(MOST_DECIMALS + 1, uint.U512.ZERO) }
+    s.by_scale[56] = uint.U512.from_u64(10).wrapping_pow(56).div(uint.U512.from_u64(2))?
+    assert whole_sum(s)? == decimal.Decimal.ONE
+    s.by_scale[56] = s.by_scale[56].wrapping_sub(uint.U512.ONE)
+    assert whole_sum(s)?.is_zero()
+}
+
+test "sizes are kept to the range where a cent can be added exactly" {
+    assert Size.parse("1e300").value() == Size.of(dec("79228162514264337593543950335")?).value()
+    assert Size.parse("1e-300").value().is_positive()
+    assert Size.parse("0e99999999999999999999").value().is_zero()
+    assert Size.parse("1e99999999999999999999").value() == LARGEST
+    assert Size.parse("1e-99999999999999999999").value() <= dec("0.00000000001")?
+}
+
+test "an anywhere search on trades and valuations reads name and notes" {
+    let b = one_account([
+        Entry { subject: .Trade, notes: .Some("Rebalance"), ..usd("a", "1", 1)? },
+        Entry { subject: .Valuation, name: "rebalanced", ..usd("b", "1", 2)? },
+        usd("c", "1", 3)?,
+    ])
+    assert b.entries_matching(HOME, EntryFilters { text: .Anywhere("re%ance") }, .NewestFirst) == ["b", "a"]
+}
+
+test "parameters read the example of the README" {
+    let filters = Params { search: "coffee", amount: "4.50", amount_operator: "less", types: ["expense"], active_accounts_only: "false" }.filters()?
+    assert filters == Filters {
+        entry: EntryFilters { text: .Name("coffee"), amount: .Some(AmountFilter { comparison: .Less, size: Size.of(dec("4.5")?) }) },
+        types: .Expense,
+        active_accounts_only: false,
+    }
+}

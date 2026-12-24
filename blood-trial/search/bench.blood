@@ -1,0 +1,69 @@
+namespace search
+
+/// `days` days of one account, six transactions a day: a third of them in EUR, one in six a
+/// transfer, half of them in one of four categories.
+priv fn bench_book(days: i64) -> Book {
+    let b = Book { accounts: [Account { id: "checking", family: "home", name: .Some("Checking") }] }
+    for i in 0u64..4 { b.categories.push(Category { id: "c$i", name: "Category $i" }) }
+    b.tags.push(Tag { id: "work", name: .Some("Work") })
+    for date in 0..days {
+        for n in 0u64..6 {
+            b.entries.push(Entry {
+                id: "e-$date-$n",
+                account: "checking",
+                name: ["Coffee shop", "Rent March", "Groceries at the corner", "Bus ticket", "Salary", "To savings"][n].clone(),
+                date: .Some(date),
+                amount: decimal.Decimal.from_i64_scale(12_345 + date * 7, 2) ?? decimal.Decimal.ONE,
+                currency: .Some(if n < 2 { "EUR" } else { "USD" }),
+                created_at: date * 10 + n.to_i64(),
+                subject: .Transaction(Details {
+                    kind: if n == 5 { .FundsMovement } else { .Standard },
+                    category: if n % 2 == 0 { .Some("c${n / 2}") } else { .None },
+                    tags: if n == 3 { ["work"] } else { [] },
+                }),
+            })
+        }
+    }
+    b
+}
+
+priv fn bench_quotes(days: i64) -> Vec<transfer.Quote> {
+    [transfer.Quote { from: "EUR", to: "USD", date, rate: decimal.Decimal.from_i64_scale(10_815, 4) ?? decimal.Decimal.ONE } for date in 0..days]
+}
+
+/// The first page of ten years, 21,900 transactions, without a filter.
+pub fn bench_first_page_decade(mut b: std.perf.Bencher) -> u64 {
+    let book = bench_book(3650)
+    let shown: u64 = 0
+    while b.step() { shown += Page.of(book.transactions("home", Filters {}, .NewestFirst), FIRST_PAGE).ids.len() }
+    shown
+}
+
+/// Ten years searched for a word, a category and a range of amounts.
+pub fn bench_filtered_decade(mut b: std.perf.Bencher) -> u64 {
+    let book = bench_book(3650)
+    let filters = Filters {
+        entry: EntryFilters { text: .Name("coffee"), amount: .Some(AmountFilter { comparison: .Greater, size: Size.parse("150") }) },
+        categories: ["Category 0"],
+    }
+    let shown: u64 = 0
+    while b.step() { shown += book.transactions("home", filters, .NewestFirst).len() }
+    shown
+}
+
+priv const BENCH_TABLE: str = r#"{"currencies": {"usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit_conversion": 100, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2}}}"#
+
+/// The totals of ten years, a third of them converted.
+pub fn bench_totals_decade(mut b: std.perf.Bencher) -> u64 {
+    let book = bench_book(3650)
+    let quotes = bench_quotes(3650)
+    let table = money.CurrencyTable.from_json(BENCH_TABLE) catch { money.InvalidTable { .. } => return 0 }
+    let counted: u64 = 0
+    provide { money.Currencies.Memory(move table), transfer.ExchangeRates.Memory(quotes) } {
+        while b.step() {
+            let sums: Option<Totals> = try book.totals(Family { id: "home", currency: "USD" }, Filters {})
+            if sums is .Some(t) { counted += t.count }
+        }
+    }
+    counted
+}

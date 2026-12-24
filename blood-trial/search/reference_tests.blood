@@ -1,0 +1,123 @@
+namespace search
+
+// The SQL of the Ruby app written as it stands: join every entry with every account, category,
+// merchant and tag, then keep what each WHERE clause keeps. No sets, nothing looked up ahead.
+// laws_tests.blood compares it with the real code.
+
+priv fn ref_chars(s: str) -> Vec<u32> {
+    let folded = std.text.lower(s)
+    let out: Vec<u32> = []
+    for c in folded.chars() {
+        let code: u32 = c
+        out.push(code)
+    }
+    out
+}
+
+/// `text ILIKE pattern` by its definition: `%` tries every rest of the text.
+priv fn ref_like(text: [u32], pattern: [u32]) -> bool {
+    if pattern.is_empty() { return text.is_empty() }
+    if pattern[0] == '%' {
+        for skip_ in 0..=text.len() {
+            if ref_like(text[skip_..], pattern[1..]) { return true }
+        }
+        return false
+    }
+    if text.is_empty() { return false }
+    if pattern[0] == '_' { return ref_like(text[1..], pattern[1..]) }
+    let plain: u64 = if pattern[0] == '\\' { 1 } else { 0 }
+    text[0] == pattern[plain] && ref_like(text[1..], pattern[plain + 1..])
+}
+
+priv fn ref_ilike(text: str, pattern: str) -> bool {
+    ref_like(ref_chars(text), ref_chars(pattern))
+}
+
+/// The text with every character plain in a pattern (`sanitize_sql_like` in Rails).
+priv fn ref_escape(s: str) -> str { s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
+
+priv fn ref_text(f: TextFilter, name: str, notes: Option<str>, merchant: Option<str>) -> bool {
+    match f {
+        .Any => true,
+        .Name(text) => ref_ilike(name, "%${ref_escape(text)}%"),
+        .Anywhere(text) => {
+            let pattern = "%$text%"
+            ref_ilike(name, pattern) || (notes is .Some(n) && ref_ilike(n, pattern)) || (merchant is .Some(m) && ref_ilike(m, pattern))
+        },
+    }
+}
+
+priv fn ref_amount(f: AmountFilter, amount: decimal.Decimal) -> bool {
+    let gap = amount.abs().checked_sub(f.size.value()) ?? decimal.Decimal.ONE
+    match f.comparison {
+        .Equal => gap.abs() <= (decimal.Decimal.from_i64_scale(1, 2) ?? decimal.Decimal.ZERO),
+        .Less => gap.is_negative(),
+        .Greater => gap.is_positive(),
+    }
+}
+
+/// The conditions on the entry and its account.
+priv fn ref_entry(b: Book, e: Entry, f: EntryFilters, active_only: bool) -> bool {
+    let merchant: Option<str> = .None
+    if e.subject is .Transaction(d) && d.merchant is .Some(id) {
+        for m in b.merchants {
+            if m.id == id { merchant = .Some(m.name.clone()) }
+        }
+    }
+    for a in b.accounts {
+        if a.id != e.account || a.family != HOME { continue }
+        if active_only && !(a.status is .Some(transfer.AccountStatus.Active) || a.status is .Some(transfer.AccountStatus.Draft)) { return false }
+        if !f.accounts.is_empty() && !(f.accounts.any { n => a.name == .Some(n.clone()) }) { return false }
+        if !f.account_ids.is_empty() && !(f.account_ids.any { i => std.text.ascii_lower_str(i) == a.id }) { return false }
+        if f.since is .Some(first) && !(e.date is .Some(day) && day >= first) { return false }
+        if f.until is .Some(last) && !(e.date is .Some(day) && day <= last) { return false }
+        if f.amount is .Some(amount) && !ref_amount(amount, e.amount) { return false }
+        return ref_text(f.text, e.name, e.notes, merchant)
+    }
+    false
+}
+
+priv fn ref_types(types: Types, kind: transfer.Kind, amount: decimal.Decimal) -> bool {
+    let moves = kind is .FundsMovement || kind is .CcPayment || kind is .LoanPayment
+    let not_less = amount >= decimal.Decimal.ZERO
+    let not_more = amount <= decimal.Decimal.ZERO
+    match types {
+        .Any => true,
+        .Transfer => moves,
+        .Expense => not_less && !moves,
+        .Income => not_more && !moves,
+        .ExpenseOrTransfer => not_less || moves,
+        .IncomeOrTransfer => not_more || moves,
+        .IncomeOrExpense => !moves,
+    }
+}
+
+/// The ids of the rows the query returns, in the order of the book, repeated as the join does.
+priv fn ref_rows(b: Book, f: Filters) -> Vec<str> {
+    let rows: Vec<str> = []
+    for e in b.entries {
+        let .Transaction(d) = e.subject else { continue }
+        if !ref_entry(b, e, f.entry, f.active_accounts_only) || !ref_types(f.types, d.kind, e.amount) { continue }
+        if !f.categories.is_empty() {
+            let joined: Option<str> = .None
+            for c in b.categories {
+                if d.category == .Some(c.id.clone()) { joined = .Some(c.name.clone()) }
+            }
+            let named = joined is .Some(name) && f.categories.contains(name)
+            let without = joined.is_none() && !(d.kind is .FundsMovement || d.kind is .CcPayment)
+            if !named && !without { continue }
+            if !f.categories.contains("Uncategorized") && d.category.is_none() { continue }
+        }
+        if !f.merchants.is_empty() && !(b.merchants.any { m => d.merchant == .Some(m.id.clone()) && f.merchants.contains(m.name) }) { continue }
+        if f.tags.is_empty() {
+            rows.push(e.id.clone())
+            continue
+        }
+        for id in d.tags {
+            for g in b.tags {
+                if g.id == id && g.name is .Some(name) && f.tags.contains(name) { rows.push(e.id.clone()) }
+            }
+        }
+    }
+    rows
+}
