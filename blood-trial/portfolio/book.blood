@@ -7,7 +7,12 @@ pub struct Book {
     pub securities: Vec<Security> = []
     pub trades: Vec<Trade> = []
     pub prices: Vec<Price> = []
+    pub splits: Vec<SecuritySplit> = []
 }
+
+/// A split of one security, as kept.
+@derive(Copy, Eq, Show)
+pub struct SecuritySplit { pub security: SecurityId, pub split: Split }
 
 /// A trade as recorded, with the security it brought along if its ticker was new.
 pub struct Recorded {
@@ -233,19 +238,105 @@ priv fn Book.put(mut b: Book, new: [Price]) fails { Refusal } {
     }
 }
 
+pub fn Book.splits_of(b: Book, id: SecurityId) -> Vec<Split> fails { Refusal } {
+    let _ = b.security(id)?
+    let out = [x.split for x in b.splits if x.security == id]
+    out.sort_by { x, y => x.day.cmp(y.day) }
+    out
+}
+
+pub fn Book.first_traded(b: Book, id: SecurityId) -> Option<ledger.Day> fails { Refusal } {
+    let _ = b.security(id)?
+    let first: Option<ledger.Day> = .None
+    for t in b.trades { if t.security == id && (first ?? t.day) >= t.day { first = .Some(t.day) } }
+    first
+}
+
+/// The accounts that have ever traded a security.
+priv fn Book.holders(b: Book, security: SecurityId) -> Vec<ledger.AccountId> {
+    let out: Vec<ledger.AccountId> = []
+    for t in b.trades {
+        if t.security == security && !out.contains(t.account) { out.push(t.account) }
+    }
+    out
+}
+
+/// Records the splits whose day has none yet, and returns those; or changes nothing. A split can be
+/// refused like a trade: a reverse split may leave a later sale short.
+pub fn Book.keep_splits(mut b: Book, security: SecurityId, splits: [Split]) -> Vec<Split> fails { Refusal } {
+    let known: Set<i64> = Set.new()
+    for x in b.splits_of(security)? { known.insert(x.day.to_number()) }
+    let before = b.splits.len()
+    let kept: Vec<Split> = []
+    for x in splits {
+        if !x.numerator.is_positive() || !x.denominator.is_positive() { fail .BadSplit }
+        if !known.insert(x.day.to_number()) { continue }
+        kept.push(x)
+    }
+    for x in kept { b.splits.push(SecuritySplit { security, split: x }) }
+    for account in b.holders(security) {
+        b.check(account) catch { why => {
+            b.splits.truncate(before)
+            fail why
+        } }
+    }
+    kept
+}
+
+/// Takes a split back, or changes nothing: shares sold since may depend on it.
+pub fn Book.delete_split(mut b: Book, security: SecurityId, day: ledger.Day) -> Split fails { Refusal } {
+    let _ = b.security(security)?
+    let before = b.splits.clone()
+    let gone = [x.split for x in before if x.security == security && x.split.day == day]
+    if gone.is_empty() { fail .NoSuchSplit { security, day } }
+    b.splits.retain { x => x.security != security || x.split.day != day }
+    for account in b.holders(security) {
+        b.check(account) catch { why => {
+            b.splits = before
+            fail why
+        } }
+    }
+    gone[0]
+}
+
 /// Shares held and their cost once a day's trades are done.
 @derive(Copy)
 priv struct Step { day: ledger.Day, shares: Shares, cost: decimal.Decimal }
 
-/// What `account` held of `security` after each day it traded it, oldest first. Buys of a day count
-/// before its sales, whatever order they were recorded in.
-priv fn steps(b: Book, account: ledger.AccountId, security: Security) -> Vec<Step> fails { Refusal } {
+/// Shares a split added to an account, or took from it, on its day.
+@derive(Copy)
+priv struct Move { split: Split, units: i64 }
+
+priv struct Walk { steps: Vec<Step>, moves: Vec<Move> }
+
+priv fn note(mut out: Vec<Step>, done: Step) {
+    if !out.is_empty() && out[out.len() - 1].day == done.day { out[out.len() - 1] = done } else { out.push(done) }
+}
+
+/// What `account` held of `security` after each day it traded it or it split, oldest first. A split
+/// counts before its day's trades, which are in the new shares; it changes how many shares there are
+/// and not what they cost. Buys of a day count before its sales, whatever order they were recorded in.
+priv fn walk(b: Book, account: ledger.AccountId, security: Security) -> Walk fails { Refusal } {
     let trades = [t for t in b.trades if t.account == account && t.security == security.id]
     trades.sort_by { x, y => x.day.cmp(y.day).then(turn(x.side).cmp(turn(y.side))).then(x.id.n.cmp(y.id.n)) }
-    let out: Vec<Step> = []
+    let splits = b.splits_of(security.id)?
+    let w = Walk { steps: [], moves: [] }
     let shares = Shares.ZERO
     let cost = decimal.Decimal.ZERO
-    for t in trades {
+    let next: u64 = 0
+    for i in 0..=trades.len() {
+        // Every split up to this trade's day, or all that are left once the trades are done.
+        while next < splits.len() && (i == trades.len() || splits[next].day <= trades[i].day) {
+            let after = split_shares(shares, splits[next])?
+            if after != shares {
+                w.moves.push(Move { split: splits[next], units: after.units - shares.units })
+                shares = after
+                note(mut w.steps, Step { day: splits[next].day, shares, cost })
+            }
+            next += 1
+        }
+        if i == trades.len() { break }
+        let t = trades[i]
         match t.side {
             .Buy => {
                 shares = Shares { units: std.i64.checked_add(shares.units, t.shares.units) catch { _ => fail .TooLarge } }
@@ -257,11 +348,12 @@ priv fn steps(b: Book, account: ledger.AccountId, security: Security) -> Vec<Ste
                 shares = Shares { units: shares.units - t.shares.units }
             },
         }
-        let done = Step { day: t.day, shares, cost }
-        if !out.is_empty() && out[out.len() - 1].day == t.day { out[out.len() - 1] = done } else { out.push(done) }
+        note(mut w.steps, Step { day: t.day, shares, cost })
     }
-    out
+    w
 }
+
+priv fn steps(b: Book, account: ledger.AccountId, security: Security) -> Vec<Step> fails { Refusal } { walk(b, account, security)?.steps }
 
 priv fn turn(s: Side) -> u64 { match s { .Buy => 0, .Sell => 1 } }
 
@@ -325,6 +417,12 @@ pub fn Book.history(b: Book, account: ledger.Account, until: ledger.Day, days: u
 
 /// Runs the `holding` calculator over trades up to `until`. Accounts and securities share one
 /// currency (`settle`), so what it is called makes no difference to the numbers.
+///
+/// The calculator knows nothing of splits. It is told of one as a trade on the split's day, of the
+/// shares the split added or took, listed after that day's real trades so that it never gives the day
+/// its price unless nothing else does. Then the price it carries is the last one said before the
+/// split, divided as the shares were multiplied: the same worth as the day before, and still reported
+/// as a price of that earlier day.
 priv fn Book.threads(b: Book, account: ledger.AccountId, trades: [Trade], until: ledger.Day) -> Vec<Thread> fails { Refusal } {
     let currency = money.DEFAULT_CURRENCY
     let made = [holding.Trade {
@@ -333,19 +431,59 @@ priv fn Book.threads(b: Book, account: ledger.AccountId, trades: [Trade], until:
         qty: match t.side { .Buy => t.shares.to_decimal(), .Sell => t.shares.to_decimal().neg() }
         price: money.Money.new(t.price.to_decimal(), currency)
     } for t in trades]
+    let walks: Vec<(Security, Vec<Step>)> = []
+    for s in b.sorted_securities() {
+        let w = walk(b, account, s)?
+        let carried: Vec<DayPrice> = []
+        for m in w.moves {
+            if m.split.day > until { continue }
+            let .Some(last) = said_before(b, trades, s.id, m.split.day, carried) else { continue }
+            let price = split_price(last, m.split)?
+            carried.push(DayPrice { day: m.split.day, price })
+            made.push(holding.Trade {
+                security: "${s.id.n}"
+                date: m.split.day.to_number()
+                qty: decimal.Decimal.from_i64_scale(m.units, ledger.SCALE) ?? decimal.Decimal.ZERO
+                price: money.Money.new(price.to_decimal(), currency)
+            })
+        }
+        walks.push((s.clone(), w.steps))
+    }
     let quotes = [holding.Quote { security: "${p.security.n}", date: p.day.to_number(), price: money.Money.new(p.price.to_decimal(), currency) } for p in b.prices]
     let rows = holding.forward_at(holding.Account { currency }, made, quotes, [], until.to_number()) catch { std.Overflow {} => fail .TooLarge }
     let threads: Vec<Thread> = []
-    for s in b.sorted_securities() {
+    for w in walks {
+        let s = w.0.clone()
+        let steps = w.1.clone()
         let name = "${s.id.n}"
         let own = [r.clone() for r in rows if r.security == name]
         if own.is_empty() { continue }
         let priced = [t.day.to_number() for t in trades if t.security == s.id]
         for p in b.prices { if p.security == s.id { priced.push(p.day.to_number()) } }
         priced.sort()
-        threads.push(Thread { steps: steps(b, account, s)?, security: s.clone(), rows: own, priced })
+        threads.push(Thread { steps, security: s, rows: own, priced })
     }
     threads
+}
+
+/// The price `security` had on the last day before `day` that has one: typed or fetched, else that
+/// day's first trade among `trades`, else one carried across an earlier split.
+priv fn said_before(b: Book, trades: [Trade], security: SecurityId, day: ledger.Day, carried: [DayPrice]) -> Option<ledger.Amount> {
+    let found: Option<DayPrice> = .None
+    // In order of weight, least first; of two on one day the later in this order stands.
+    for c in carried { if c.day < day && (found ?? c).day <= c.day { found = .Some(c) } }
+    let lowest: Option<Trade> = .None
+    for t in trades {
+        if t.security != security || t.day >= day || (found ?? DayPrice { day: t.day, price: t.price }).day > t.day { continue }
+        // The first recorded of a day's trades prices the day.
+        if lowest is .Some(l) && l.day == t.day && l.id.n < t.id.n { continue }
+        lowest = .Some(t)
+        found = .Some(DayPrice { day: t.day, price: t.price })
+    }
+    for p in b.prices {
+        if p.security == security && p.day < day && (found ?? DayPrice { day: p.day, price: p.price }).day <= p.day { found = .Some(DayPrice { day: p.day, price: p.price }) }
+    }
+    match found { .Some(f) => .Some(f.price), .None => .None }
 }
 
 priv fn holding_on(t: Thread, day: ledger.Day) -> Option<Holding> fails { Refusal } {

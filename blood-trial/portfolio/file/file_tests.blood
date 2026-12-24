@@ -8,12 +8,13 @@ test "a portfolio is still there after the file is closed and opened again" {
         let path = "${dir.path()}/ledger.db"
         let before = provide { sql.sqlite.Open(path, .{}), db.Sqlite, Sqlite } {
             let _ = db.prepare()?
-            assert sql.migrate(migrations())? == 1
+            assert sql.migrate(migrations())? == 2
             accounts()?
             let _ = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "1.2345", "10.0001"))?
             let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-03", "0.2345", "11"))?
             let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 1 }, day("2026-12-04"), amount("12"))?
             let _ = portfolio.Portfolio.keep_fetched(portfolio.SecurityId { n: 1 }, [portfolio.DayPrice { day: day("2026-12-05"), price: amount("13") }])?
+            assert portfolio.Portfolio.keep_splits(portfolio.SecurityId { n: 1 }, [portfolio.Split { day: day("2026-12-06"), numerator: amount("3"), denominator: amount("2") }])? == 1
             everything()?
         }
         let after = provide { sql.sqlite.Open(path, .{}), db.Sqlite, Sqlite } {
@@ -22,6 +23,8 @@ test "a portfolio is still there after the file is closed and opened again" {
             everything()?
         }
         assert before == after && after.trades.len() == 2 && after.prices.len() == 2
+        // One share and a half for each of the one that was left.
+        assert after.history.days[5].holdings[0].shares == shares("1.5") && after.history.days[4].holdings[0].shares == shares("1")
     }
 }
 
@@ -57,6 +60,9 @@ test "the tables refuse what the portfolio would never write" {
             "INSERT INTO security_prices VALUES (1, 20000, 0, 'typed')",
             "INSERT INTO security_prices VALUES (1, 20000, 5, 'guessed')",
             "INSERT INTO security_prices VALUES (9, 20000, 5, 'typed')",
+            "INSERT INTO security_splits VALUES (9, 20000, 20000, 10000)",
+            "INSERT INTO security_splits VALUES (1, 20000, 0, 10000)",
+            "INSERT INTO security_splits VALUES (1, 20000, 20000, 0)",
         ] { assert (try sql.exec(bad, [])).is_err() }
         // When the ledger learns to delete an account, its trades go too.
         let _ = sql.exec("DELETE FROM accounts WHERE id = 1", [])?

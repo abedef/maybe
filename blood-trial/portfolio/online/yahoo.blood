@@ -77,14 +77,15 @@ priv fn local_day(at: i64, offset: i64) -> ledger.Day fails { ledger.NotADay } {
     ledger.Day.from_number(std.i64.div_floor(at + offset + CLOCK_CHANGE, 86_400))?
 }
 
-/// The splits Yahoo lists, in order of day. A ratio that is not two positive numbers is no chart.
-priv fn splits_of(result: std.json.Cursor, offset: i64) -> Vec<portfolio.Split> fails { std.json.Bad, std.Malformed, std.Overflow, ledger.NotADay } {
+/// The splits Yahoo lists, in order of day. A ratio that is not two positive numbers of at most four
+/// decimals is no chart.
+priv fn splits_of(result: std.json.Cursor, offset: i64) -> Vec<portfolio.Split> fails { std.json.Bad, std.Malformed, std.Overflow, ledger.NotADay, ledger.NotAnAmount } {
     let out: Vec<portfolio.Split> = []
     let .Some(events) = result.opt_field("events")? else { return out }
     let .Some(listed) = events.opt_field("splits")? else { return out }
     while listed.next_field()? is .Some(entry) {
-        let numerator = decimal.Decimal.parse_bytes(entry.value.field("numerator")?.raw()?)?
-        let denominator = decimal.Decimal.parse_bytes(entry.value.field("denominator")?.raw()?)?
+        let numerator = ledger.Amount.from_decimal(decimal.Decimal.parse_bytes(entry.value.field("numerator")?.raw()?)?)?
+        let denominator = ledger.Amount.from_decimal(decimal.Decimal.parse_bytes(entry.value.field("denominator")?.raw()?)?)?
         if !numerator.is_positive() || !denominator.is_positive() { fail std.Malformed { at: entry.value.offset() } }
         out.push(portfolio.Split { day: local_day(entry.value.field("date")?.as_i64()?, offset)?, numerator, denominator })
     }
@@ -99,8 +100,8 @@ priv fn as_traded(close: decimal.Decimal, day: ledger.Day, splits: [portfolio.Sp
     let down = decimal.Decimal.ONE
     for s in splits {
         if s.day <= day { continue }
-        up = up.checked_mul(s.numerator)?
-        down = down.checked_mul(s.denominator)?
+        up = up.checked_mul(s.numerator.to_decimal())?
+        down = down.checked_mul(s.denominator.to_decimal())?
     }
     close.checked_mul(up)?.div_rounded(down, ledger.SCALE, .HalfAwayFromZero)?
 }

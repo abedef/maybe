@@ -41,7 +41,7 @@ priv fn listed(ticker: str, currency: str, from: ledger.Day, to: ledger.Day) nee
     let security = portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: ticker.clone(), name: ticker.clone(), exchange: "", currency: currency.clone() }
     let closes = portfolio.Prices.between(security, from, to) catch { why => fail Trouble { what: std.text.show(why) } }
     for p in closes.prices { std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")? }
-    for s in closes.splits { std.sys.Stdio.write_out("${s.day.to_text()} split ${s.numerator.normalize().to_str()} for ${s.denominator.normalize().to_str()}\n")? }
+    for s in closes.splits { std.sys.Stdio.write_out("${s.day.to_text()} split ${s.numerator.to_decimal().normalize().to_str()} for ${s.denominator.to_decimal().normalize().to_str()}\n")? }
 }
 
 priv fn refreshed(ticker: str, from: ledger.Day, to: ledger.Day) needs { portfolio.Prices, std.sys.Stdio } fails { Trouble, std.sys.IoError } {

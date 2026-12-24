@@ -236,6 +236,63 @@ priv fn check_more() needs { portfolio.Portfolio, std.test.Asserts } fails { por
     assert portfolio.Portfolio.prices(vast.security)?.is_empty() && portfolio.Portfolio.trades(BROKER)?.len() == 4
 }
 
+/// Splits, kept by hand. Each portfolio starts empty.
+priv fn check_splits() needs { portfolio.Portfolio, std.test.Asserts } fails { portfolio.Refusal } {
+    let acme = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "10", "100"))?.security
+    let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account: SECOND, ..deal(.Buy, "ACME", "2026-12-05", "3", "60") })?
+    let bolt = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "BOLT", currency: "USD" })?.id
+    assert portfolio.Portfolio.first_traded(acme)? == .Some(day("2026-12-02")) && portfolio.Portfolio.first_traded(bolt)? is .None
+    let two = portfolio.Split { day: day("2026-12-04"), numerator: amount("2"), denominator: amount("1") }
+    let half = portfolio.Split { day: day("2026-12-08"), numerator: amount("1"), denominator: amount("2.5") }
+    assert portfolio.Portfolio.splits(acme)?.is_empty()
+    // Out of order, with a day said twice: the first word for a day stands.
+    assert portfolio.Portfolio.keep_splits(acme, [half, two, portfolio.Split { numerator: amount("7"), ..two }])? == 2
+    assert portfolio.Portfolio.keep_splits(acme, [portfolio.Split { numerator: amount("9"), ..two }])? == 0
+    assert portfolio.Portfolio.splits(acme)? == [two, half] && portfolio.Portfolio.splits(bolt)?.is_empty()
+    // Both accounts' shares follow: the first through both splits, the second through the later one.
+    let mine = portfolio.Portfolio.history(BROKER, day("2026-12-08"), 6)?
+    assert [d.holdings[0].shares for d in mine.days] == [shares("10"), shares("20"), shares("20"), shares("20"), shares("20"), shares("8")]
+    assert [d.holdings[0].price for d in mine.days] == [amount("100"), amount("50"), amount("50"), amount("50"), amount("50"), amount("125")]
+    assert mine.days[5].holdings[0].cost == dec("1000") && mine.days[5].holdings[0].priced_on == day("2026-12-02")
+    let other = portfolio.Portfolio.history(SECOND, day("2026-12-08"), 1)?
+    assert other.days[0].holdings[0].shares == shares("1.2") && other.days[0].holdings[0].price == amount("150")
+    // A sale after the splits is counted in the shares they left.
+    let short = portfolio.Refusal.Oversold { ticker: "ACME", day: day("2026-12-09"), held: shares("8"), sold: shares("8.0001") }
+    assert (try portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-09", "8.0001", "130"))).err() == .Some(short)
+    let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-09", "8", "130"))?
+
+    let before = everything()?
+    let ghost = portfolio.SecurityId { n: 9 }
+    assert (try portfolio.Portfolio.splits(ghost)).err() == .Some(portfolio.Refusal.UnknownSecurity { security: ghost })
+    assert (try portfolio.Portfolio.keep_splits(ghost, [two])).err() == .Some(portfolio.Refusal.UnknownSecurity { security: ghost })
+    assert (try portfolio.Portfolio.first_traded(ghost)).err() == .Some(portfolio.Refusal.UnknownSecurity { security: ghost })
+    for bad in [portfolio.Split { numerator: amount("0"), ..two }, portfolio.Split { denominator: amount("-1"), ..two }] {
+        assert (try portfolio.Portfolio.keep_splits(acme, [portfolio.Split { day: day("2026-12-10"), ..half }, bad])).err() == .Some(portfolio.Refusal.BadSplit)
+    }
+    assert (try portfolio.Portfolio.delete_split(acme, day("2026-12-05"))).err() == .Some(portfolio.Refusal.NoSuchSplit { security: acme, day: day("2026-12-05") })
+    // Without the first split there would have been four to sell on the 9th, not eight; and a further
+    // reverse split before that day would leave too few as well.
+    assert (try portfolio.Portfolio.delete_split(acme, day("2026-12-04"))).err() == .Some(portfolio.Refusal.Oversold { ticker: "ACME", day: day("2026-12-09"), held: shares("4"), sold: shares("8") })
+    assert (try portfolio.Portfolio.keep_splits(acme, [portfolio.Split { day: day("2026-12-09"), ..half }])).err() == .Some(portfolio.Refusal.Oversold { ticker: "ACME", day: day("2026-12-09"), held: shares("3.2"), sold: shares("8") })
+    assert everything()? == before && portfolio.Portfolio.splits(acme)? == [two, half]
+    // The later split can go: sixteen more would then be left over.
+    assert portfolio.Portfolio.delete_split(acme, day("2026-12-08"))? == half
+    assert portfolio.Portfolio.splits(acme)? == [two] && portfolio.Portfolio.history(BROKER, day("2026-12-09"), 1)?.days[0].holdings[0].shares == shares("12")
+}
+
+test "contract: splits in memory and in SQLite" {
+    provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        accounts()?
+        check_splits()?
+    }
+    provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        let _ = sql.migrate(migrations())?
+        accounts()?
+        check_splits()?
+    }
+}
+
 test "contract: the portfolio in memory" {
     provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
         accounts()?
@@ -250,7 +307,7 @@ test "contract: the portfolio in memory" {
 test "contract: the portfolio in SQLite" {
     provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
         let _ = db.prepare()?
-        assert sql.migrate(migrations())? == 1
+        assert sql.migrate(migrations())? == 2
         accounts()?
         check_portfolio()?
     }
@@ -347,6 +404,7 @@ priv fn before_closing() needs { portfolio.Portfolio } fails { portfolio.Refusal
     let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account: SECOND, ..deal(.Buy, "BOLT", "2026-12-02", "3", "5") })?
     let _ = portfolio.Portfolio.add_trade(deal(.Buy, "VAST", "2026-12-04", "900000000000000", "1"))?
     let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 1 }, day("2026-12-05"), amount("12"))?
+    let _ = portfolio.Portfolio.keep_splits(portfolio.SecurityId { n: 1 }, [portfolio.Split { day: day("2026-12-06"), numerator: amount("2"), denominator: amount("1") }])?
 }
 
 /// Everything that can tell whether the first account's trades are still about, as text.
@@ -368,6 +426,9 @@ priv fn after_closing() -> Vec<str> needs { portfolio.Portfolio } {
     // Securities and prices belong to no account.
     out.push(std.text.show(try portfolio.Portfolio.securities()))
     out.push(std.text.show(try portfolio.Portfolio.prices(portfolio.SecurityId { n: 1 })))
+    out.push(std.text.show(try portfolio.Portfolio.splits(portfolio.SecurityId { n: 1 })))
+    out.push(std.text.show(try portfolio.Portfolio.first_traded(portfolio.SecurityId { n: 1 })))
+    out.push(std.text.show(try portfolio.Portfolio.first_traded(portfolio.SecurityId { n: 3 })))
     out
 }
 
@@ -386,7 +447,7 @@ test "contract: when an account is deleted its trades are gone from both portfol
         assert sql"DELETE FROM accounts WHERE id = ${BROKER.n}".exec()? == 1
         after_closing()
     }
-    assert memory.len() == 12
+    assert memory.len() == 15 && memory[12].contains("Split") && memory[14].contains("None")
     for i in 0..memory.len() { assert memory[i] == file[i] }
     let gone = portfolio.Refusal.UnknownTrade { trade: portfolio.TradeId { n: 1 } }
     assert memory[0].contains("UnknownAccount") && memory[3] == std.text.show(Option.Some(gone)) && memory[4].contains("UnknownTrade")

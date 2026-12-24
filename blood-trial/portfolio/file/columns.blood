@@ -67,3 +67,6 @@ pub struct TradeRow {
 
 @derive(Copy, sql.Row)
 pub struct PriceRow { pub security_id: i64, pub day: DayColumn, pub price: AmountColumn, pub origin: OriginColumn }
+
+@derive(Copy, sql.Row)
+pub struct SplitRow { pub security_id: i64, pub day: DayColumn, pub numerator: AmountColumn, pub denominator: AmountColumn }

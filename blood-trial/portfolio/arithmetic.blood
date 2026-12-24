@@ -36,3 +36,24 @@ priv fn cost_left(cost: decimal.Decimal, held: Shares, sold: Shares) -> decimal.
         cost.checked_sub(product.div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)?)?
     } catch { _ => fail .TooLarge }
 }
+
+/// Shares times a split's numerator stay exact below this: 10^18, 26 digits at their eight places.
+priv const SPLIT_EXACT: decimal.Decimal = decimal.Decimal.from_i64(1_000_000_000_000_000_000)
+
+/// What `shares` become when a security splits: times the numerator, by the denominator, to the four
+/// places shares have, halves away from zero. A broker pays the fraction that is lost in cash; that
+/// is for the user to record. Refused (`TooLarge`) before a product could be rounded or outgrow `Shares`.
+priv fn split_shares(shares: Shares, split: Split) -> Shares fails { Refusal } {
+    try {
+        let product = shares.to_decimal().checked_mul(split.numerator.to_decimal())?
+        if product.ge(SPLIT_EXACT) { fail Refusal.TooLarge }
+        Shares { units: ledger.Amount.from_decimal(product.div_rounded(split.denominator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)?)?.to_units() }
+    } catch { _ => fail .TooLarge }
+}
+
+/// A price carried across a split: by the numerator, times the denominator, to four places.
+priv fn split_price(price: ledger.Amount, split: Split) -> ledger.Amount fails { Refusal } {
+    try {
+        ledger.Amount.from_decimal(price.to_decimal().checked_mul(split.denominator.to_decimal())?.div_rounded(split.numerator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)?)?
+    } catch { _ => fail .TooLarge }
+}

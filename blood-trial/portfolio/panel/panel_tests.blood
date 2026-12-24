@@ -159,6 +159,8 @@ test "a trade is edited in the form, or left alone" {
         let _ = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", exchange: "XLON", currency: "USD" })?
         let d = opened()
         assert d.click(trade_id(2).child("edit"))
+        // The number of shares is what is most often changed.
+        assert d.focused() == field_id("shares")
         d.answer_all(today())
         assert d.state.form.ticker == "ACME" && d.state.form.day == "2026-12-02" && d.state.form.shares == "10" && d.state.form.price == "100"
         assert d.text(panel_id().child("form").child("title")) == .Some("Change this trade")
@@ -215,9 +217,15 @@ test "answers for an account the user has left are dropped, but free the form" {
     provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
         stock()?
         let d = opened()
+        assert d.click(side_id(.Sell))
         fill_all(mut d, "COG", "2026-12-22", "1", "5")
-        assert d.click(button_id("save"))
+        assert d.click(side_id(.Buy)) && d.click(button_id("save"))
+        // While that is on its way, no deletion can be begun.
+        assert d.click(trade_id(0).child("delete")) && d.state.deleting is .None
+        assert d.click(side_id(.Sell))
         d.tell(.Open(OTHER))
+        // The next account starts with an empty form: no date, and buying.
+        assert d.state.form.day == "" && d.state.form.side is .Buy && d.state.form.ticker == ""
         // Nothing of the last account is on show while the next is fetched.
         assert d.holdings().is_empty() && d.state.balance is .None
         d.answer_all(today())
@@ -257,7 +265,7 @@ test "numbers are shown with the digits they need, and every refusal is a senten
     assert gain_text(decimal.Decimal.ZERO) == "$$0.00" && value_text(decimal.Decimal.parse_exact("-817.505")?) == "-$$817.51"
     let id = portfolio.SecurityId { n: 1 }
     for r in [
-        portfolio.Refusal.UnknownAccount { account: BROKER }, .NotInvestment { kind: .Checking }, .UnknownSecurity { security: id }, .UnknownTrade { trade: portfolio.TradeId { n: 1 } },
+        portfolio.Refusal.UnknownAccount { account: BROKER }, .NotInvestment { kind: .Checking }, .NoSuchSplit { security: id, day: today() }, .BadSplit, .UnknownSecurity { security: id }, .UnknownTrade { trade: portfolio.TradeId { n: 1 } },
         .NoSuchPrice { security: id, day: today() }, .TickerTaken { ticker: "A", exchange: "" }, .TickerTaken { ticker: "A", exchange: "XNAS" }, .AmbiguousTicker { ticker: "A" },
         .BadCurrency { currency: "US" }, .NoPrice, .TooLarge,
     ] { assert refusal_text(r).ends_with(".") && refusal_text(r).len() > 15 }

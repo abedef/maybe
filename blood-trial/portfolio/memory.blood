@@ -74,6 +74,28 @@ pub layer Portfolio.Memory(move start: Book): Portfolio needs { ledger.Ledger } 
             b.keep_fetched(security, prices)?.len()
         }
     }
+    fn splits(security: SecurityId) -> Vec<Split> fails { Refusal } { book.with_mutex { b => b.splits_of(security)? } }
+    fn keep_splits(security: SecurityId, splits: Vec<Split>) -> u64 fails { Refusal } {
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.keep_splits(security, splits)?.len()
+        }
+    }
+    fn delete_split(security: SecurityId, day: ledger.Day) -> Split fails { Refusal } {
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.delete_split(security, day)?
+        }
+    }
+    fn first_traded(security: SecurityId) -> Option<ledger.Day> fails { Refusal } {
+        let living = living()?
+        book.with_mutex { b =>
+            b.keep_accounts(living)
+            b.first_traded(security)?
+        }
+    }
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> History fails { Refusal } {
         let owner = account_of(account)?
         let living = living()?

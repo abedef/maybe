@@ -1,6 +1,6 @@
 namespace portfolio.file
 
-/// Reads all three tables into a `portfolio.Book`, which then does the deciding. Every call reloads,
+/// Reads all four tables into a `portfolio.Book`, which then does the deciding. Every call reloads,
 /// as `db` does.
 priv fn load() -> portfolio.Book needs { sql.Db } fails { portfolio.Refusal } {
     try {
@@ -21,6 +21,9 @@ priv fn load() -> portfolio.Book needs { sql.Db } fails { portfolio.Refusal } {
         }
         for r in sql"SELECT security_id, day, price, origin FROM security_prices ORDER BY security_id, day".query_as<PriceRow>()? {
             book.prices.push(portfolio.Price { security: portfolio.SecurityId { n: r.security_id }, day: r.day.value, price: r.price.value, origin: r.origin.value })
+        }
+        for r in sql"SELECT security_id, day, numerator, denominator FROM security_splits ORDER BY security_id, day".query_as<SplitRow>()? {
+            book.splits.push(portfolio.SecuritySplit { security: portfolio.SecurityId { n: r.security_id }, split: portfolio.Split { day: r.day.value, numerator: r.numerator.value, denominator: r.denominator.value } })
         }
         book
     } catch { e => fail .Unavailable { detail: "The portfolio could not be read: ${std.text.show(e)}" } }
@@ -111,6 +114,26 @@ pub layer Sqlite: portfolio.Portfolio needs { sql.Db, ledger.Ledger } {
         } catch { e => fail unwritten(e) }
         kept.len()
     }
+    fn splits(security: portfolio.SecurityId) -> Vec<portfolio.Split> fails { portfolio.Refusal } { load()?.splits_of(security)? }
+    fn keep_splits(security: portfolio.SecurityId, splits: Vec<portfolio.Split>) -> u64 fails { portfolio.Refusal } {
+        let book = load()?
+        let kept = book.keep_splits(security, splits)?
+        sql.tx { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                for x in kept {
+                    let _ = sql"INSERT INTO security_splits (security_id, day, numerator, denominator) VALUES (${security.n}, ${x.day.to_number()}, ${x.numerator.to_units()}, ${x.denominator.to_units()})".exec()?
+                }
+            }
+        } catch { e => fail unwritten(e) }
+        kept.len()
+    }
+    fn delete_split(security: portfolio.SecurityId, day: ledger.Day) -> portfolio.Split fails { portfolio.Refusal } {
+        let book = load()?
+        let gone = book.delete_split(security, day)?
+        sql"DELETE FROM security_splits WHERE security_id = ${security.n} AND day = ${day.to_number()}".exec() catch { e => fail unwritten(e) }
+        gone
+    }
+    fn first_traded(security: portfolio.SecurityId) -> Option<ledger.Day> fails { portfolio.Refusal } { load()?.first_traded(security)? }
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> portfolio.History fails { portfolio.Refusal } {
         let owner = portfolio.account_of(account)?
         load()?.history(owner, until, days)?

@@ -108,6 +108,15 @@ pub struct DayPrice {
     pub price: ledger.Amount
 }
 
+/// A split: from `day` on, `numerator` shares stand where `denominator` stood, and a share trades for
+/// that much less. Ten for one is 10 and 1; a reverse split of one for four is 1 and 4.
+@derive(Copy, Eq, Show)
+pub struct Split {
+    pub day: ledger.Day
+    pub numerator: ledger.Amount
+    pub denominator: ledger.Amount
+}
+
 /// Everything a portfolio can refuse, wherever it is kept.
 @derive(Eq, Show)
 pub enum Refusal {
@@ -127,6 +136,9 @@ pub enum Refusal {
     BadCurrency { currency: str }
     /// The security is priced in another currency than the account's; nothing here converts yet.
     ForeignCurrency { ticker: str, currency: str, account: str }
+    NoSuchSplit { security: SecurityId, day: ledger.Day }
+    /// A split needs two numbers above zero.
+    BadSplit
     NoShares
     NoPrice
     /// The account did not exist yet on that day.
@@ -157,6 +169,14 @@ pub service Portfolio {
     fn delete_price(security: SecurityId, day: ledger.Day) -> Price fails { Refusal };
     /// Keeps fetched prices, all or none, but never in place of a typed one. Returns how many were kept.
     fn keep_fetched(security: SecurityId, prices: Vec<DayPrice>) -> u64 fails { Refusal };
+    /// The splits of a security in order of day.
+    fn splits(security: SecurityId) -> Vec<Split> fails { Refusal };
+    /// Records splits, all or none. A day that already has one keeps it. Returns how many were new.
+    /// From its day on, every account's shares of the security are counted in the new shares.
+    fn keep_splits(security: SecurityId, splits: Vec<Split>) -> u64 fails { Refusal };
+    fn delete_split(security: SecurityId, day: ledger.Day) -> Split fails { Refusal };
+    /// The day of the earliest trade in a security, in any account.
+    fn first_traded(security: SecurityId) -> Option<ledger.Day> fails { Refusal };
     /// The holdings of an account at the end of each of the `days` days ending on `until`.
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> History fails { Refusal };
 }

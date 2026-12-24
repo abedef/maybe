@@ -104,11 +104,9 @@ test "a compressed answer reads the same" {
     assert packed.text()? == body
 }
 
-priv fn number(text: str) -> decimal.Decimal { decimal.Decimal.parse_exact(text) ?? decimal.Decimal.ZERO }
-
 test "closes before a split are given back as traded, and the split is reported" {
     let body = provide { std.sys.Host } { recorded_split()? }
-    let ten_for_one = portfolio.Split { day: date("2024-06-10"), numerator: number("10.0"), denominator: number("1.0") }
+    let ten_for_one = portfolio.Split { day: date("2024-06-10"), numerator: ledger.Amount.parse("10")?, denominator: ledger.Amount.parse("1")? }
     let all = parse_chart(body, "USD")?
     // Yahoo's own figures for the first five days are 115.0 to 120.888: a tenth of what was paid.
     assert shown(all.prices) == [
@@ -142,6 +140,9 @@ test "several splits multiply, a reverse split divides, and a ratio that is none
         assert (try parse_chart(text.replace("\"numerator\":3.0", bad), "USD")).err() == .Some(odd.clone())
     }
     assert (try parse_chart(text.replace("\"denominator\":4.0", "\"denominator\":0"), "USD")).err() == .Some(odd.clone())
+    // A split in an answer that has no trading day is still said.
+    let quiet = parse_chart(text.replace("\"timestamp\"", "\"other\""), "USD")?
+    assert quiet.prices.is_empty() && [s.day.to_text() for s in quiet.splits] == ["2026-12-23", "2026-12-24"]
     // Thirds are rounded once, after the split is undone: 0.1 / 3 * 2.
     let thirds = chart("0.1", "11", "1798059601").replace("\"indicators\"", r#""events":{"splits":{"1":{"date":1798036200,"numerator":2.0,"denominator":3.0}}},"indicators""#)
     assert shown(parse_chart(thirds, "USD")?.prices) == ["2026-12-22 0.0667", "2026-12-23 11.0000"]

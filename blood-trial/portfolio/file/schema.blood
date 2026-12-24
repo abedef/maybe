@@ -2,7 +2,7 @@
 namespace portfolio.file
 
 /// Versions 600 to 699 are the portfolio's; they go after `db.migrations()`, whose `accounts` they
-/// refer to. Shares and prices are whole ten-thousandths, days are counted from 1970-01-01. Forward
+/// refer to. Shares, prices and the two numbers of a split are whole ten-thousandths, days are counted from 1970-01-01. Forward
 /// only: never edit a step that has shipped, add one.
 pub fn migrations() -> Vec<sql.Migration> {
     [sql.Migration { version: 600, name: "securities, trades and prices", up: """
@@ -29,6 +29,14 @@ pub fn migrations() -> Vec<sql.Migration> {
             day INTEGER NOT NULL,
             price INTEGER NOT NULL CHECK (price > 0),
             origin TEXT NOT NULL CHECK (origin IN ('typed', 'fetched')),
+            PRIMARY KEY (security_id, day)
+        ) STRICT, WITHOUT ROWID
+        """ }, sql.Migration { version: 601, name: "splits", up: """
+        CREATE TABLE security_splits (
+            security_id INTEGER NOT NULL REFERENCES securities(id),
+            day INTEGER NOT NULL,
+            numerator INTEGER NOT NULL CHECK (numerator > 0),
+            denominator INTEGER NOT NULL CHECK (denominator > 0),
             PRIMARY KEY (security_id, day)
         ) STRICT, WITHOUT ROWID
         """ }]

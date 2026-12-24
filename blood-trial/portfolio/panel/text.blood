@@ -66,6 +66,8 @@ pub fn refusal_text(r: portfolio.Refusal) -> str {
         .AmbiguousTicker { ticker } => "$ticker is listed on more than one exchange here, so the ticker alone does not say which you mean.",
         .BadCurrency { currency } => "$currency is not a currency code. Use three letters, like USD.",
         .ForeignCurrency { ticker, currency, account } => "$ticker is priced in $currency and this account is in $account. Trades in another currency are not possible yet.",
+        .NoSuchSplit { day, .. } => "There is no split on ${screen.day_text(day)}.",
+        .BadSplit => "A split needs two numbers above zero, like 2 for 1.",
         .NoShares => "The number of shares has to be more than zero.",
         .NoPrice => "The price has to be more than zero.",
         .BeforeOpening { opened } => "This account opened on ${screen.day_text(opened)}. Use that date or a later one.",
