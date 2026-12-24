@@ -100,8 +100,8 @@ priv fn row_of(m: Model, n: u64) -> u64 {
     above
 }
 
-/// Sessions of thirty steps, on the seeds from `first` to before `end`.
-priv fn edit_and_delete(first: u64, end: u64) needs { std.test.Asserts } fails { sql.Error, NotFound } {
+/// Sessions of thirty steps, on the seeds from `first` to before `end`, which make `changes` edits and deletes.
+priv fn edit_and_delete(first: u64, end: u64, changes: u64) needs { std.test.Asserts } fails { sql.Error, NotFound } {
     let today = day().to_number()
     let done: u64 = 0
     for seed in first..end {
@@ -176,15 +176,16 @@ priv fn edit_and_delete(first: u64, end: u64) needs { std.test.Asserts } fails {
             }
         }
     }
-    assert done > 30
+    assert done == changes
 }
 
-// In two halves, as a test has 30 seconds and an unoptimised build on a busy machine can need them. The tape is
-// seeded, so the counts are the same on every run: 44 changes in the first half and 50 in the second. More than
-// 30 of each half's 90 steps is what more than 60 of the 180 asked when this was one test.
-test "generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(100, 103)? }
+// In two halves, as a test has 30 seconds and an unoptimised build on a busy machine can need them. As one test
+// over the six seeds this asked for more than 60 changes (edits and deletes of transactions and accounts) in its
+// 180 steps. The tape is seeded and the steps depend on nothing else, so each half makes the same number on every
+// run, 44 and 50, and is held to exactly that: a generator that drifts either way has to be looked at.
+test "generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(100, 103, 44)? }
 
-test "more generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(103, 106)? }
+test "more generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(103, 106, 50)? }
 
 /// What each transaction of a `Model` is called, in the order of `moved`.
 priv struct Named { model: Model, names: Vec<str> }
@@ -221,11 +222,11 @@ priv fn check_all(d: screen.Desk, kept: [Named], at: u64, filter: str, today: i6
     for h in statement.history { assert h.balance.to_units() == kept[at].model.cents_on(h.day.to_number()) * 100 }
 }
 
-/// How many edits a part of `wander` must save, and how many of those must take a transaction out of the filtered list.
-@derive(Copy) priv struct Least { saved: u64, hidden: u64 }
+/// How many edits a part of `wander` saves, and how many of those take a transaction out of the filtered list.
+@derive(Copy) priv struct Counts { saved: u64, hidden: u64 }
 
 /// Things a user leaves half done: a filter, an edit given up or walked away from, a refresh in the middle of one.
-priv fn wander(first: u64, end: u64, least: Least) needs { std.test.Asserts, std.sys.Host } fails { sql.Error, NotFound, std.sys.IoError } {
+priv fn wander(first: u64, end: u64, counts: Counts) needs { std.test.Asserts, std.sys.Host } fails { sql.Error, NotFound, std.sys.IoError } {
     let today = day().to_number()
     let names = ["tea", "rent", "fuel"]
     let saved: u64 = 0
@@ -338,20 +339,21 @@ priv fn wander(first: u64, end: u64, least: Least) needs { std.test.Asserts, std
             }
         }
     }
-    // Some saved edits took a transaction out of the filtered list. The tape is seeded, so these counts never vary.
-    assert saved >= least.saved && hidden >= least.hidden
+    // Some saved edits took a transaction out of the filtered list. The tape is seeded, so these counts never vary
+    // and are held exactly.
+    assert saved == counts.saved && hidden == counts.hidden
 }
 
 // In three parts for the same reason as above. As one test over the six seeds this asked for more than 20 saved and
-// more than 3 hidden; the parts save 7, 12 and 3 and hide 1, 3 and 3, and each is held to what it does.
+// more than 3 hidden; the parts save 7, 12 and 3 (22) and hide 1, 3 and 3 (7), and each is held to exactly that.
 test "generated sessions with filters, refreshes and abandoned edits list what the model holds, also once reopened" {
-    provide { std.sys.Host } { wander(200, 202, Least { saved: 7, hidden: 1 })? }
+    provide { std.sys.Host } { wander(200, 202, Counts { saved: 7, hidden: 1 })? }
 }
 
 test "more generated sessions with filters, refreshes and abandoned edits list what the model holds" {
-    provide { std.sys.Host } { wander(202, 204, Least { saved: 12, hidden: 3 })? }
+    provide { std.sys.Host } { wander(202, 204, Counts { saved: 12, hidden: 3 })? }
 }
 
 test "still more generated sessions with filters, refreshes and abandoned edits list what the model holds" {
-    provide { std.sys.Host } { wander(204, 206, Least { saved: 3, hidden: 3 })? }
+    provide { std.sys.Host } { wander(204, 206, Counts { saved: 3, hidden: 3 })? }
 }
