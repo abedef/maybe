@@ -107,8 +107,8 @@ struct ImportView: View {
         }
         .padding(16)
         .alert("The rows don't match the statement's balances", isPresented: $confirmsMismatch) {
-            // Return also presses Import, so pressing it twice must not get past this question.
-            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            // Return also presses Import, so it must do nothing here. A shortcut on Cancel would take Escape away from it.
+            Button("Cancel", role: .cancel) {}
             Button("Import Anyway", role: .destructive, action: finish)
         } message: {
             Text("Transactions may be missing or wrong. Compare the rows with the PDF first.")
