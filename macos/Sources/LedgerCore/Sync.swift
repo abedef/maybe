@@ -336,6 +336,8 @@ public final class SyncFile {
 
     // MARK: From iCloud
 
+    public var keysInCloud: Set<SyncKey> { Set(rows.filter { $0.value.server != nil }.keys) }
+
     public func received(saved: [Incoming] = [], deleted: [SyncKey] = []) throws {
         var changes: [SyncKey: Known] = [:]
         for row in saved {

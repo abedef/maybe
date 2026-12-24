@@ -37,6 +37,9 @@ final class CloudSync: CKSyncEngineDelegate {
     /// Rows that came in could not be stored. The engine's state would skip them from now on, so it is no
     /// longer saved, and the next launch downloads them again.
     @ObservationIgnored private var lostRows = false
+    @ObservationIgnored private var check: Task<Void, Error>?
+    /// Rows the engine sent or brought in since the current question to iCloud, while `askCloud` runs.
+    @ObservationIgnored private var touched: Set<SyncKey>?
 
     /// Every ledger gets a zone name of its own. When one replaces another, Macs that still have the old
     /// one see their zone go, and stop, instead of mixing the two.
@@ -102,6 +105,8 @@ final class CloudSync: CKSyncEngineDelegate {
             isJoining = try file.value("joining") != nil
             canEdit = try file.value("readOnly") == nil
             start()
+            // Offline is fine: the engine or the next launch catches up.
+            Task { try? await checkCloud() }
         } catch {
             problem = CloudSync.message(error)
         }
@@ -206,10 +211,66 @@ final class CloudSync: CKSyncEngineDelegate {
     }
 
     func syncNow() async throws {
-        try await engine?.fetchChanges()
-        // The engine drops changes that failed for a reason it can't solve, such as full storage.
-        queueEverything()
-        try await engine?.sendChanges()
+        do {
+            try await checkCloud()
+            // The engine drops changes that failed for a reason it can't solve, such as full storage.
+            queueEverything()
+            try await engine?.sendChanges()
+        } catch {
+            // If syncing stopped along the way, `problem` already says why.
+            if isOn { throw error }
+        }
+    }
+
+    /// Runs one check at a time; Sync Now waits for the one that started at launch.
+    private func checkCloud() async throws {
+        if let check { return try await check.value }
+        let check = Task { try await askCloud() }
+        self.check = check
+        defer { self.check = nil }
+        try await check.value
+    }
+
+    /// Asks iCloud what changed. The engine does so only after a push or when the app comes to the front, even
+    /// when told to fetch, and pushes can get lost. It does not learn what is found here, and brings the same
+    /// rows again later, which changes nothing. The first check on a Mac goes through the whole ledger.
+    private func askCloud() async throws {
+        guard let engine else { return }
+        let zone = zoneID
+        var token = try file.value("checked").flatMap { Data(base64Encoded: $0) }.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0) }
+        // A check from the start does not list deleted rows. They are the ones that don't turn up.
+        var missing: Set<SyncKey> = token == nil ? file.keysInCloud : []
+        defer { touched = nil }
+        var more = true
+        while more {
+            touched = []
+            let changes: (modificationResultsByID: [CKRecord.ID: Result<CKDatabase.RecordZoneChange.Modification, Error>],
+                          deletions: [CKDatabase.RecordZoneChange.Deletion], changeToken: CKServerChangeToken, moreComing: Bool)
+            do {
+                changes = try await engine.database.recordZoneChanges(inZoneWith: zone, since: token)
+            } catch let error as CKError where error.code == .changeTokenExpired && token != nil {
+                token = nil
+                missing = file.keysInCloud
+                continue
+            } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
+                if engine === self.engine, try file.value("zoneMade") != nil { cloudCopyIsGone() }
+                return
+            }
+            guard engine === self.engine else { return }
+            let records = try changes.modificationResultsByID.values.map { try $0.get().record }
+            let deleted = changes.deletions.compactMap { SyncKey(name: $0.recordID.recordName) }
+            let keys = Set(records.compactMap { SyncKey(name: $0.recordID.recordName) } + deleted)
+            // The engine moved one of these rows meanwhile, so this answer may be the older one. Ask again.
+            if let touched, !touched.isDisjoint(with: keys) { continue }
+            try file.received(saved: records.compactMap(CloudSync.incoming), deleted: deleted)
+            missing.subtract(keys)
+            token = changes.changeToken
+            more = changes.moreComing
+        }
+        try file.received(deleted: Array(missing))
+        try takeIn()
+        lastSync = Date()
+        try file.set("checked", token.map { try NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true).base64EncodedString() })
     }
 
     // MARK: Sharing
@@ -366,6 +427,7 @@ final class CloudSync: CKSyncEngineDelegate {
             case .fetchedRecordZoneChanges(let changes):
                 let records = changes.modifications.map(\.record).filter { $0.recordID.zoneID == zoneID }
                 let deleted = changes.deletions.map(\.recordID).filter { $0.zoneID == zoneID }
+                touched?.formUnion((records.map(\.recordID) + deleted).compactMap { SyncKey(name: $0.recordName) })
                 do {
                     try file.received(saved: records.compactMap(CloudSync.incoming), deleted: deleted.compactMap { SyncKey(name: $0.recordName) })
                 } catch {
@@ -374,6 +436,9 @@ final class CloudSync: CKSyncEngineDelegate {
                 }
                 if deleted.contains(where: { $0.recordName == CKRecordNameZoneWideShare }) { people = [] }
                 if let share = records.lazy.compactMap({ $0 as? CKShare }).first { show(share) }
+            case .didFetchRecordZoneChanges(let zone):
+                // Before it is made, the zone is missing for a good reason.
+                if zone.zoneID == zoneID, let code = zone.error?.code, code == .zoneNotFound || code == .userDeletedZone, try file.value("zoneMade") != nil { cloudCopyIsGone() }
             case .didFetchChanges:
                 try takeIn()
                 lastSync = Date()
@@ -400,6 +465,7 @@ final class CloudSync: CKSyncEngineDelegate {
         let saved = result.savedRecords.compactMap(CloudSync.incoming)
         let deleted = result.deletedRecordIDs.compactMap { SyncKey(name: $0.recordName) }
         try file.sent(saved: saved, deleted: deleted)
+        touched?.formUnion(saved.map(\.key) + deleted)
         problem = nil
 
         var newer: [SyncFile.Incoming] = [], gone: [SyncKey] = [], retry = saved.map(\.key) + deleted
