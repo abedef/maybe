@@ -1,0 +1,57 @@
+namespace market
+
+// Builders and layers the test files share.
+
+/// A currency table that knows every well-formed code.
+pub layer Currencies.Any: money.Currencies {
+    fn get(code: money.Code) -> money.Currency fails { money.UnknownCurrency } {
+        fail money.UnknownCurrency { code: code.to_str() }
+    }
+    fn contains(_code: money.Code) -> bool { true }
+    fn len() -> u64 { 0 }
+    fn all() -> Vec<money.Currency> { [] }
+}
+
+priv fn code_of(text: str) -> money.Code fails { money.UnknownCurrency } {
+    provide { Currencies.Any } { money.Code.of(text)? }
+}
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+/// The rate of a euro in dollars on a day.
+priv fn euro(date: i64, value: str) -> money.Quote fails { Malformed, std.Overflow, money.UnknownCurrency, money.NegativeRate } {
+    money.Quote { from: code_of("EUR")?, to: money.DEFAULT_CURRENCY, date: std.time.civil_from_days(date), rate: money.Rate.new(dec(value)?)? }
+}
+
+/// A price in dollars.
+priv fn dollars(date: i64, price: str) -> DayPrice fails { Malformed, std.Overflow } {
+    DayPrice { date, price: dec(price)?, currency: .Some(money.DEFAULT_CURRENCY) }
+}
+
+priv fn security(id: str) -> Security { Security { id: id.clone(), ticker: "T$id", exchange: .Some("XNAS") } }
+
+/// `"3=1.5 4=1.5"`: the day and the value of each row.
+priv fn sketch_rates(done: Import<money.Quote>) -> str {
+    let .Filled(rows) = done else { return outcome_name(done) }
+    let parts: Vec<str> = []
+    for q in rows { parts.push("${std.time.days_from_civil(q.date)}=${q.rate.value().normalize().to_str()}") }
+    std.text.join(parts, " ")
+}
+
+priv fn sketch_prices(done: Import<holding.Quote>) -> str {
+    let .Filled(rows) = done else { return outcome_name(done) }
+    let parts: Vec<str> = []
+    for q in rows { parts.push("${q.date}=${q.price.amount.normalize().to_str()}") }
+    std.text.join(parts, " ")
+}
+
+priv fn outcome_name<Row>(done: Import<Row>) -> str {
+    match done {
+        .NoProvider => "no provider",
+        .UpToDate => "up to date",
+        .ProviderFailed { message } => "failed: $message",
+        .NoData => "no data",
+        .NoStartValue => "no start",
+        .Filled { .. } => "filled",
+    }
+}

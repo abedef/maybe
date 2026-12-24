@@ -1,0 +1,127 @@
+namespace market
+
+// Which rates and prices accounts need, and from which day.
+
+/// An account, with the currency its family reports in.
+@derive(Eq, Show)
+pub struct Account {
+    pub id: str,
+    pub currency: money.Code,
+    pub family_currency: money.Code,
+}
+
+/// The part of an entry that matters here. A trade is an entry with a security.
+@derive(Eq, Show)
+pub struct Entry {
+    pub account: str,
+    pub date: i64,
+    pub currency: money.Code,
+    pub security: Option<str> = .None,
+}
+
+/// Rates to convert `from` into `to` are needed from `first` on.
+@derive(Copy, Eq)
+pub struct RateNeed {
+    pub from: money.Code,
+    pub to: money.Code,
+    pub first: i64,
+}
+
+/// How far back `import_all` goes.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// To the oldest entry or trade that needs a value.
+    Full
+    /// Only `SNAPSHOT_DAYS`.
+    Snapshot
+}
+
+/// Text that names no mode.
+@derive(Eq, Show)
+pub struct InvalidMode { pub mode: str }
+
+/// The mode called `full` or `snapshot`.
+pub fn Mode.parse(text: str) -> Mode fails { InvalidMode } {
+    match text {
+        "full" => .Full,
+        "snapshot" => .Snapshot,
+        _ => fail InvalidMode { mode: text.clone() },
+    }
+}
+
+/// How many days before today a snapshot starts: enough for the month that charts show first.
+pub const SNAPSHOT_DAYS: i64 = 31
+
+@derive(Copy, Eq, Hash)
+priv struct Pair {
+    from: money.Code,
+    to: money.Code,
+}
+
+/// Records that `pair` is needed on `date`, keeping the earlier day.
+priv fn need(mut firsts: Map<Pair, i64>, pair: Pair, date: i64) {
+    let known = firsts.lookup(pair) ?? date
+    firsts.insert(pair, std.num.min(known, date))
+}
+
+priv fn listed(firsts: Map<Pair, i64>) -> Vec<RateNeed> {
+    [RateNeed { from: pair.from, to: pair.to, first: firsts.lookup(pair) ?? 0 } for pair in firsts.keys_view()]
+}
+
+/// What converting one account needs (`Account::MarketDataImporter` in the Ruby app): each foreign
+/// currency among its entries into its own, from the first such entry; and its own currency into
+/// the family's, from the day before its oldest entry, or yesterday when it has none.
+///
+/// Pairs come in the order the entries first need them, the family's last.
+pub fn Account.rate_needs(a: Account, entries: [Entry], today: i64) -> Vec<RateNeed> {
+    let firsts: Map<Pair, i64> = Map.new()
+    let oldest: Option<i64> = .None
+    for e in entries {
+        if e.account != a.id { continue }
+        oldest = .Some(std.num.min(oldest ?? e.date, e.date))
+        if e.currency != a.currency { need(mut firsts, Pair { from: e.currency, to: a.currency }, e.date) }
+    }
+    if a.currency != a.family_currency {
+        need(mut firsts, Pair { from: a.currency, to: a.family_currency }, (oldest ?? today) - 1)
+    }
+    listed(firsts)
+}
+
+/// What all accounts of all families need together (`MarketDataImporter` in the Ruby app). In full
+/// mode an entry's pair is needed from the entry's day, and an account's from its oldest entry or
+/// the start of a snapshot, whichever is earlier. In snapshot mode every pair starts with the
+/// snapshot. Entries of accounts that are not listed do not count.
+pub fn rate_needs(accounts: [Account], entries: [Entry], mode: Mode, today: i64) -> Vec<RateNeed> {
+    let snapshot = today - SNAPSHOT_DAYS
+    let firsts: Map<Pair, i64> = Map.new()
+    let places: Map<str, u64> = Map.new()
+    for i in 0..accounts.len() { places.insert(accounts[i].id.clone(), i) }
+    let oldest = Vec.filled(accounts.len(), snapshot)
+    for e in entries {
+        let .Some(at) = places.lookup(e.account) else { continue }
+        oldest[at] = std.num.min(oldest[at], e.date)
+        let own = accounts[at].currency
+        if e.currency != own { need(mut firsts, Pair { from: e.currency, to: own }, e.date) }
+    }
+    for i in 0..accounts.len() {
+        let a = accounts[i]
+        if a.currency != a.family_currency { need(mut firsts, Pair { from: a.currency, to: a.family_currency }, oldest[i]) }
+    }
+    let needs_list = listed(firsts)
+    if mode is .Snapshot {
+        for n in mut needs_list { n.first = snapshot }
+    }
+    needs_list
+}
+
+/// The day of the first trade of each security: of one account, or of all when `account` is `.None`.
+priv fn first_trades(entries: [Entry], account: Option<str>) -> Map<str, i64> {
+    let firsts: Map<str, i64> = Map.new()
+    for e in entries {
+        let .Some(security) = e.security else { continue }
+        if account is .Some(only) && e.account != only { continue }
+        let known = firsts.lookup(security) ?? e.date
+        firsts.insert(security.clone(), std.num.min(known, e.date))
+    }
+    firsts
+}

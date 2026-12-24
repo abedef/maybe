@@ -1,0 +1,161 @@
+namespace market
+
+// The outside world: the company that sells market data, and the table of rates already stored.
+// (The table of stored prices is `holding.SecurityPrices`.)
+
+/// The provider could not answer: it was unreachable, refused, or sent something unreadable.
+@derive(Eq, Show)
+pub struct ProviderError { pub message: str }
+
+/// What one unit of some currency was worth in another on a day.
+@derive(Copy, Eq, Show)
+pub struct DayRate {
+    pub date: i64,
+    pub rate: money.Rate,
+}
+
+/// What one share was worth on a day, as the provider says it.
+@derive(Copy, Eq, Show)
+pub struct DayPrice {
+    pub date: i64,
+    pub price: decimal.Decimal,
+    /// `.None` when the provider does not say.
+    pub currency: Option<money.Code> = .None,
+}
+
+/// A security someone can own (a row of `securities` in the Ruby app).
+@derive(Eq, Show)
+pub struct Security {
+    pub id: str,
+    pub ticker: str,
+    /// The operating MIC of the exchange, such as `XNAS`.
+    pub exchange: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub logo_url: Option<str> = .None,
+    /// The provider does not know it. Only `import_all` looks at this.
+    pub offline: bool = false,
+}
+
+/// What a provider knows about a security besides its prices.
+@derive(Eq, Show)
+pub struct Details {
+    pub name: Option<str> = .None,
+    pub logo_url: Option<str> = .None,
+}
+
+/// Rates already stored (the `exchange_rates` table in the Ruby app).
+pub service StoredRates {
+    /// The stored rates of the pair from `first` to `last`, both included, in any order.
+    fn between(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<DayRate>;
+}
+
+/// Rates from a list. A day listed twice counts as its last.
+pub layer StoredRates.Memory(quotes: [money.Quote]): StoredRates {
+    fn between(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<DayRate> {
+        pick_rates(quotes, from, to, first, last)
+    }
+}
+
+/// Nothing is stored yet.
+pub layer StoredRates.Empty: StoredRates {
+    fn between(_from: money.Code, _to: money.Code, _first: i64, _last: i64) -> Vec<DayRate> { [] }
+}
+
+/// Where new exchange rates come from (`Provider::ExchangeRateConcept` in the Ruby app).
+pub service RateProvider {
+    /// Whether there is a provider at all. A self-hosted app may have none, and then the other
+    /// two are never asked.
+    fn is_configured() -> bool;
+    /// The rates it knows from `first` to `last`, both included, in any order. Weekends and
+    /// holidays may be missing. `last` can be before `first`.
+    fn between(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<DayRate> fails { ProviderError };
+    /// The rate for one day.
+    fn on(from: money.Code, to: money.Code, date: i64) -> money.Quote fails { ProviderError };
+}
+
+/// A provider that knows exactly `quotes`.
+pub layer RateProvider.Memory(quotes: [money.Quote]): RateProvider {
+    fn is_configured() -> bool { true }
+    fn between(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<DayRate> {
+        pick_rates(quotes, from, to, first, last)
+    }
+    fn on(from: money.Code, to: money.Code, date: i64) -> money.Quote fails { ProviderError } {
+        for q in quotes {
+            if q.from == from && q.to == to && std.time.days_from_civil(q.date) == date { return q }
+        }
+        fail ProviderError { message: "no rate from ${from} to ${to}" }
+    }
+}
+
+/// No provider is configured.
+pub layer RateProvider.Absent: RateProvider {
+    fn is_configured() -> bool { false }
+    fn between(_from: money.Code, _to: money.Code, _first: i64, _last: i64) -> Vec<DayRate> { [] }
+    fn on(_from: money.Code, _to: money.Code, _date: i64) -> money.Quote fails { ProviderError } {
+        fail ProviderError { message: "no provider is configured" }
+    }
+}
+
+/// Where new prices come from (`Provider::SecurityConcept` in the Ruby app).
+pub service PriceProvider {
+    /// Whether there is a provider at all; without one the others are never asked.
+    fn is_configured() -> bool;
+    /// The prices it knows from `first` to `last`, both included. Any order is allowed, but the
+    /// currency of the one listed first is given to days that have none.
+    fn between(security: Security, first: i64, last: i64) -> Vec<DayPrice> fails { ProviderError };
+    /// The price on one day.
+    fn on(security: Security, date: i64) -> DayPrice fails { ProviderError };
+    fn details(security: Security) -> Details fails { ProviderError };
+}
+
+/// All a `PriceProvider.Memory` knows about one ticker.
+pub struct Listing {
+    pub ticker: str,
+    pub prices: Vec<DayPrice>,
+    pub details: Details = Details {},
+}
+
+/// A provider that knows exactly `listings`, by ticker. It fails for any other.
+pub layer PriceProvider.Memory(listings: [Listing]): PriceProvider {
+    fn is_configured() -> bool { true }
+    fn between(security: Security, first: i64, last: i64) -> Vec<DayPrice> fails { ProviderError } {
+        let at = find_listing(listings, security.ticker)?
+        [p for p in listings[at].prices if p.date >= first && p.date <= last]
+    }
+    fn on(security: Security, date: i64) -> DayPrice fails { ProviderError } {
+        let at = find_listing(listings, security.ticker)?
+        for p in listings[at].prices {
+            if p.date == date { return p }
+        }
+        fail ProviderError { message: "no price of ${security.ticker}" }
+    }
+    fn details(security: Security) -> Details fails { ProviderError } {
+        listings[find_listing(listings, security.ticker)?].details.clone()
+    }
+}
+
+/// No provider is configured.
+pub layer PriceProvider.Absent: PriceProvider {
+    fn is_configured() -> bool { false }
+    fn between(_security: Security, _first: i64, _last: i64) -> Vec<DayPrice> { [] }
+    fn on(_security: Security, _date: i64) -> DayPrice fails { ProviderError } {
+        fail ProviderError { message: "no provider is configured" }
+    }
+    fn details(_security: Security) -> Details { Details {} }
+}
+
+priv fn pick_rates(quotes: [money.Quote], from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<DayRate> {
+    let found: Vec<DayRate> = []
+    for q in quotes {
+        let date = std.time.days_from_civil(q.date)
+        if q.from == from && q.to == to && date >= first && date <= last { found.push(DayRate { date, rate: q.rate }) }
+    }
+    found
+}
+
+priv fn find_listing(listings: [Listing], ticker: str) -> u64 fails { ProviderError } {
+    for i in 0..listings.len() {
+        if listings[i].ticker == ticker { return i }
+    }
+    fail ProviderError { message: "unknown ticker $ticker" }
+}

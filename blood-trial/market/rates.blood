@@ -1,0 +1,54 @@
+namespace market
+
+/// Works out the rates of one currency pair that are missing from `window`
+/// (`ExchangeRate.import_provider_rates` in the Ruby app).
+///
+/// Days before the provider's first rate in the window are given a rate of **zero** when the
+/// provider's value to start from is older than the window. That is what the Ruby app stores;
+/// see the README.
+pub fn import_rates(from: money.Code, to: money.Code, window: Window) -> Import<money.Quote>
+    needs { RateProvider, StoredRates, balance.Calendar }
+{
+    if !RateProvider.is_configured() { return .NoProvider }
+    let w = without_future(window, balance.Calendar.today())
+    let stored = StoredRates.between(from, to, w.first, w.last)
+    let stored_dates = [r.date for r in stored]
+    let stored_on = by_day(stored_dates, w)
+    let .Some(start) = first_to_fill(stored_on, w) else { return .UpToDate }
+
+    let fetched = try { RateProvider.between(from, to, w.first + start.to_i64() - BUFFER_DAYS, w.last)? } catch {
+        ProviderError { message } => return .ProviderFailed(message.clone()),
+    }
+    if fetched.is_empty() { return .NoData }
+
+    let dates = [r.date for r in fetched]
+    let opening = if latest_until(dates, w.first).is_some() {
+        // Ruby takes the provider's record here and not its rate, and a record is stored as 0.
+        zero_rate()
+    } else if latest_until(stored_dates, w.first) is .Some(at) {
+        stored[at].rate
+    } else {
+        return .NoStartValue
+    }
+
+    let fetched_on = by_day(dates, w)
+    let rates = carry_forward(rates_at(stored, stored_on), rates_at(fetched, fetched_on), start, opening, w.clear_cache)
+    let rows: Vec<money.Quote> = []
+    for i in 0..rates.len() {
+        rows.push(money.Quote { from, to, date: std.time.civil_from_days(w.first + (start + i).to_i64()), rate: rates[i] })
+    }
+    .Filled(move rows)
+}
+
+priv fn rates_at(rates: [DayRate], days: [Option<u64>]) -> Vec<Option<money.Rate>> {
+    let found: Vec<Option<money.Rate>> = []
+    for day in days {
+        found.push(if day is .Some(at) { .Some(rates[at].rate) } else { .None })
+    }
+    found
+}
+
+priv fn zero_rate() -> money.Rate {
+    // Zero is a rate, so the fallback is never taken.
+    money.Rate.new(decimal.Decimal.ZERO) ?? money.Rate.ONE
+}
