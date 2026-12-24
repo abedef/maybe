@@ -26,6 +26,9 @@ Services (Postgres and Redis for this checkout)
 
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
+  mutate FAULTS.json [-j N] [--keep] [-- args]
+                   fault injection: apply each one-line fault in its own fresh copy of the
+                   workspace and report which the tests catch (see blood-trial/tools/mutate.py)
   app [-- args]    build the desktop app and run it; args are a ledger file, by default
                    ~/Library/Application Support/Maybe/ledger.db
   app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the
@@ -41,6 +44,12 @@ Blood
                    e.g. bin/dx linux-build serverproof.server.main -o tmp/linux-out/server
   skill            copy the agent skill shipped with the installed Blood toolchain into
                    .claude/skills/blood (rerun after upgrading Blood)
+
+Another machine
+  on <host> <cmd...>  copy this checkout to <host> over ssh and run `bin/dx <cmd>` there, e.g.
+                   bin/dx on dell test, bin/dx on dell linux, bin/dx on dell mutate f.json.
+                   Needs blood, clang, lld and Docker on <host>. Each checkout gets its own
+                   folder, ports and database there; nothing is copied back
 
 Rails reference app (in a container, on the Ruby version in .ruby-version)
   rails <cmd...>   run a command, e.g. bin/dx rails bin/rails console
@@ -60,7 +69,7 @@ EOF
 # --- per-checkout settings ---------------------------------------------------
 
 slots_in_use() {
-  git -C "$ROOT" worktree list --porcelain | sed -n 's/^worktree //p' | while read -r wt; do
+  git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | while read -r wt; do
     [ "$wt" != "$ROOT" ] && [ -f "$wt/.env.dev" ] && sed -n 's/^DX_SLOT=//p' "$wt/.env.dev"
   done
   return 0
@@ -298,12 +307,33 @@ cmd_wt() {
   esac
 }
 
+# Runs a bin/dx command on another machine: copies this checkout there (never its build caches,
+# git data or .env.dev) and runs the command in the copy. Each checkout gets its own folder on
+# that machine, so it also gets its own Docker project, ports and database there. Nothing is
+# copied back. DISPLAY and WAYLAND_DISPLAY are unset so nothing can open a window there.
+cmd_on() {
+  local host="${1:-}"; shift || true
+  [ -n "$host" ] && [ $# -gt 0 ] || die "usage: bin/dx on <host> <command...>   e.g. bin/dx on dell test"
+  case "$1" in app|app-shoot|wt|on|skill) die "'$1' only makes sense on this machine" ;; esac
+  local name dest q a
+  name="$(basename "$ROOT")-$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)"
+  dest="maybe-build/$name"
+  ssh -o BatchMode=yes "$host" "mkdir -p $dest" || die "cannot reach $host over ssh"
+  rsync -a --delete \
+    --exclude '.blood' --exclude '/.git' --exclude '/.env.dev' --exclude '/node_modules' \
+    --exclude '/tmp' --exclude '/log' --exclude '/storage' --exclude '/vendor/bundle' \
+    "$ROOT/" "$host:$dest/" || die "could not copy the checkout to $host"
+  q=""; for a in "$@"; do q="$q $(printf '%q' "$a")"; done
+  ssh -o BatchMode=yes "$host" "cd $dest && unset DISPLAY WAYLAND_DISPLAY && PATH=\$HOME/.blood/bin:\$PATH exec bin/dx$q"
+}
+
 main() {
   local cmd="${1:-help}"; shift || true
   case "$cmd" in
     help|-h|--help) usage; return ;;
     wt) cmd_wt "$@"; return ;;
     app) cmd_app "$@"; return ;;
+    on) cmd_on "$@"; return ;;
     app-shoot) cmd_app_shoot "$@"; return ;;
   esac
   load_env
@@ -314,6 +344,7 @@ main() {
     env) cmd_env ;;
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
     test) cmd_test "$@" ;;
+    mutate) services_up; exec python3 "$ROOT/blood-trial/tools/mutate.py" "$@" ;;
     linux) cmd_linux ;;
     linux-sh) cmd_linux_sh "$@" ;;
     linux-build) cmd_linux_build "$@" ;;

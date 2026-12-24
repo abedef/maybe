@@ -43,6 +43,10 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 
 ### Commands (`bin/dx help` lists all)
 - `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
+- `bin/dx mutate FAULTS.json [-j N] [-- test args]` - fault injection: each one-line fault runs in its own fresh copy of the workspace, so runs can never collide
+- `bin/dx on dell <cmd>` - copy this checkout to the build machine `dell` over ssh and run `bin/dx <cmd>` there (`test`, `linux`, `mutate`, `oracle`). Prefer it for gates and fault injection when this machine is loaded; a file argument must be a path inside the checkout
+  - `bin/dx on dell linux` is the full gate there (all tests, as CI runs them). `bin/dx on dell test` runs natively and is faster, but `dell` has the Wayland headers installed, which makes Blood 0.0.19's `ui` fail to compile, so the `screen` and `app` tests are refused there and it exits non-zero; use it for every other package
+  - `dell` is also a media centre: never start anything there that opens a window or plays sound, and never run the desktop app on it
 - `bin/dx linux` - the same in a Linux container on a clean copy, as CI runs it
 - `bin/dx linux-sh [-p] [-o DIR] '<cmd>'` - run a command in that container on a writable copy of `blood-trial/`; `/out` is `tmp/linux-out` here, `-p` publishes port 8443
 - `bin/dx linux-build ENTRY -o PATH` - build a Linux executable and bring it back, e.g. `serverproof.server.main`
@@ -59,6 +63,7 @@ Inside `blood-trial/`, the inner loop is edit then `blood test`; `./ci.sh` is th
 Every checkout (the main one and each worktree, including ones Claude creates) gets its own Docker project, ports and database on first `bin/dx` use, stored in the git-ignored `.env.dev`. Never hard-code a port or database URL: read `DATABASE_URL` (`eval "$(bin/dx env)"`). Tests that touch Postgres must create their own uniquely named schema and clean up.
 
 ### Rules for the port
+- For fault injection (mutation testing) always use `bin/dx mutate`. Never write a script that edits files in place in a shared or scratch copy: two runs of such a script corrupt each other's results
 - The pinned toolchain version is `blood-trial/.blood-version`; the Docker image and CI install exactly that
 - `blood lint` exits 0 even with findings; `ci.sh` fails on any finding in our packages. Do not bypass it. It lints members by name because some Blood packages (`verify`, `tls`) fail a bare `blood lint`: add new workspace members to that line in `ci.sh`
 - Fixtures in `blood-trial/fixtures/` were transcribed from Ruby tests and are the contract. Never edit an expected value to make a test pass; if one looks wrong, confirm against Rails with `bin/dx rails` and say so
