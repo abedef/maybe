@@ -1,0 +1,90 @@
+namespace search
+
+/// The three figures above the list of transactions.
+@derive(Copy, Eq, Show)
+pub struct Totals {
+    /// How many rows were added up. A transaction with two of the tags asked for counts twice, in
+    /// the sums as well, so this can be more than the length of the list. That is a bug in the
+    /// Ruby app, kept here.
+    pub count: u64,
+    /// What came in, in whole units of the family's currency.
+    pub income: money.Money,
+    /// What went out, in whole units of the family's currency.
+    pub expense: money.Money,
+}
+
+/// A sum of products of two decimals, exact however many digits they have: `decimal.Decimal`
+/// would round one of more than about 28. Holds one whole number for each number of decimals.
+priv struct ExactSum { by_scale: Vec<uint.U512> }
+
+// The most decimals a product of two decimals can have.
+priv const MOST_DECIMALS: u64 = 56
+
+priv fn ExactSum.new() -> ExactSum { ExactSum { by_scale: Vec.filled(MOST_DECIMALS + 1, uint.U512.ZERO) } }
+
+priv fn magnitude(x: decimal.Decimal) -> uint.U512 {
+    uint.U128.from_halves(x.mantissa_hi().to_u64(), x.mantissa_lo()).to_u512()
+}
+
+/// Adds the size of `amount * rate`, `times` times. A product is below 2^192, so the sums stay
+/// far below 2^512.
+priv fn ExactSum.add(mut s: ExactSum, amount: decimal.Decimal, rate: decimal.Decimal, times: u64) {
+    let scale = amount.scale().to_u64() + rate.scale().to_u64()
+    let product = magnitude(amount).wrapping_mul(magnitude(rate)).wrapping_mul(uint.U512.from_u64(times))
+    s.by_scale[scale] = s.by_scale[scale].wrapping_add(product)
+}
+
+/// The sum as a whole number, a half rounded up.
+priv fn whole_sum(s: ExactSum) -> decimal.Decimal fails { std.Overflow } {
+    let ten = uint.U512.from_u64(10)
+    // From the finest decimals to the coarsest: one number with MOST_DECIMALS decimals.
+    let total = uint.U512.ZERO
+    let unit = uint.U512.ONE
+    for i in 0..=MOST_DECIMALS {
+        if i > 0 { unit = unit.wrapping_mul(ten) }
+        total = total.wrapping_add(s.by_scale[MOST_DECIMALS - i].wrapping_mul(unit))
+    }
+    let half = unit.div(uint.U512.from_u64(2)) ?? uint.U512.ZERO
+    let whole = total.wrapping_add(half).div(unit) ?? uint.U512.ZERO
+    if whole.bit_len() > 96 { fail std.Overflow {} }
+    let low = whole.low_u128()
+    decimal.Decimal.from_u128_scale(low.low_u64(), low.high_u64(), false, 0) catch {
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// Adds up the transactions that pass the filters (`Transaction::Search#totals`).
+///
+/// Kinds `FundsMovement` and `CcPayment` count but add nothing. An amount is multiplied by the
+/// stored rate from its currency to the family's on its day; without one it is added as it is, as
+/// if the currencies were equal. The rate is asked for even when they are. The two sums are
+/// exact and then rounded to a whole number, a half up: 160.50 is shown as 161.00.
+pub fn Book.totals(b: Book, family: Family, filters: Filters) -> Totals
+    needs { money.Currencies, transfer.ExchangeRates }
+    fails { money.UnknownCurrency, std.Overflow }
+    ensures { t => !t.income.is_negative() && !t.expense.is_negative() }
+{
+    let count: u64 = 0
+    let income = ExactSum.new()
+    let expense = ExactSum.new()
+    for h in hits_in(b, family.id, filters) {
+        count += h.times
+        let e = b.entries[h.at]
+        if e.subject is .Transaction(details) && is_internal(details.kind) { continue }
+        let rate = stored_rate(e, family.currency) ?? decimal.Decimal.ONE
+        if e.amount.is_negative() { income.add(e.amount, rate, h.times) } else { expense.add(e.amount, rate, h.times) }
+    }
+    let currency: Option<str> = .Some(family.currency.clone())
+    Totals {
+        count,
+        income: money.Money.of(whole_sum(income)?, currency)?,
+        expense: money.Money.of(whole_sum(expense)?, currency)?,
+    }
+}
+
+priv fn stored_rate(e: Entry, to: str) -> Option<decimal.Decimal> needs { transfer.ExchangeRates } {
+    let .Some(from) = e.currency else { return .None }
+    let .Some(date) = e.date else { return .None }
+    transfer.ExchangeRates.find(from, to, date)
+}

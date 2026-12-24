@@ -1,0 +1,62 @@
+namespace search
+
+/// A number that is at least 1.
+pub type Positive = u64 where self >= 1
+
+/// How many rows a page has when the request does not say.
+pub const PAGE_SIZE: Positive = 20
+
+/// Which page of a list to show.
+@derive(Copy, Eq, Show)
+pub struct Paging { pub number: Positive, pub size: Positive }
+
+/// What a request that says nothing gets.
+pub const FIRST_PAGE: Paging = Paging { number: 1, size: PAGE_SIZE }
+
+/// A page number that is not at least 1. The Ruby app answers it with an error page.
+@derive(Eq, Show)
+pub struct InvalidPage { pub text: str }
+
+/// Reads the `page` and `per_page` of a request; `.None` is a missing one. Only the number at the
+/// start of a text counts. A size below 1 is `PAGE_SIZE`; there is no upper limit.
+pub fn Paging.from_params(page: Option<str>, per_page: Option<str>) -> Paging fails { InvalidPage } {
+    let number: Positive = if page is .Some(text) {
+        let .Some(known) = positive(text) else { fail InvalidPage { text: text.clone() } }
+        known
+    } else {
+        1
+    }
+    let size = positive(per_page ?? "") ?? PAGE_SIZE
+    Paging { number, size }
+}
+
+priv fn positive(text: str) -> Option<Positive> {
+    let n = leading_whole(text)
+    if n > 0 { Positive.check(n.to_u64()) } else { .None }
+}
+
+/// One page of a list.
+@derive(Eq, Show)
+pub struct Page {
+    pub ids: Vec<str>,
+    /// How many ids the whole list has. Unlike `Totals.count`, each transaction counts once.
+    pub count: u64,
+    pub number: Positive,
+    /// At least 1, also for an empty list.
+    pub pages: Positive,
+}
+
+/// The asked page of `ids`, or the last one when there are not so many.
+pub fn Page.of(ids: [str], paging: Paging) -> Page
+    ensures { r => r.ids.len() <= paging.size && r.number <= r.pages && r.count == ids.len() }
+{
+    let size: u64 = paging.size
+    let asked: u64 = paging.number
+    let count = ids.len()
+    let whole = count / size + (if count % size > 0 { 1 } else { 0 })
+    let pages = std.num.max(whole, 1)
+    let number = std.num.min(asked, pages)
+    let from = std.num.min((number - 1) * size, count)
+    let to = if count - from > size { from + size } else { count }
+    Page { ids: [id.clone() for id in ids[from..to]], count, number: Positive(number), pages: Positive(pages) }
+}

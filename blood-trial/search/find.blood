@@ -1,0 +1,174 @@
+namespace search
+
+/// The order of a list. Between entries of one day a valuation is the newest, then the one
+/// created last. Entries created at the same microsecond keep the order of the book either way.
+@derive(Copy, Eq, Show)
+pub enum Order { NewestFirst, OldestFirst }
+
+/// An entry found, by position in the book, and how many times the SQL join returns it: once for
+/// each of its tags that was asked for.
+@derive(Copy, Eq, Show)
+priv struct Hit { at: u64, times: u64 }
+
+/// The filters of an entry with every name looked up once.
+priv struct EntryTest {
+    accounts: Set<str>,
+    needle: Needle,
+    // Ids of merchants whose name matches; empty unless the text is looked for there.
+    merchants: Set<str>,
+}
+
+priv fn EntryFilters.prepare(f: EntryFilters, b: Book, family: str, active_only: bool) -> EntryTest {
+    let wanted: Set<str> = Set.new()
+    for id in f.account_ids {
+        if canonical_uuid(id) is .Some(known) { let _ = wanted.insert(known) }
+    }
+    let accounts: Set<str> = Set.new()
+    for a in b.accounts {
+        let is_visible = a.status is .Some(status) && status.is_visible()
+        let is_named = f.accounts.is_empty() || (a.name is .Some(name) && f.accounts.contains(name))
+        if a.family == family && (is_visible || !active_only) && is_named && (f.account_ids.is_empty() || wanted.contains(a.id)) {
+            let _ = accounts.insert(a.id.clone())
+        }
+    }
+    let needle = needle_of(f.text)
+    let merchants: Set<str> = Set.new()
+    if needle is .Anywhere(pattern) {
+        for m in b.merchants {
+            if is_like(m.name, pattern) { let _ = merchants.insert(m.id.clone()) }
+        }
+    }
+    EntryTest { accounts, needle, merchants }
+}
+
+priv fn EntryTest.has_text(t: EntryTest, e: Entry) -> bool {
+    match t.needle {
+        .Any => true,
+        .Name(text) => std.text.lower(e.name).contains(text),
+        .Anywhere(pattern) => {
+            if is_like(e.name, pattern) { return true }
+            if e.notes is .Some(notes) && is_like(notes, pattern) { return true }
+            e.subject is .Transaction(details) && details.merchant is .Some(id) && t.merchants.contains(id)
+        },
+    }
+}
+
+/// Whether the entry's date is within the bounds. No date is within none.
+priv fn EntryFilters.has_date(f: EntryFilters, e: Entry) -> bool {
+    if f.since.is_none() && f.until.is_none() { return true }
+    let .Some(date) = e.date else { return false }
+    date >= (f.since ?? date) && date <= (f.until ?? date)
+}
+
+priv fn EntryFilters.accepts(f: EntryFilters, t: EntryTest, e: Entry) -> bool {
+    t.accounts.contains(e.account)
+        && f.has_date(e)
+        && (if f.amount is .Some(amount) { amount.accepts(e.amount) } else { true })
+        && t.has_text(e)
+}
+
+/// The filters of a transaction with every name looked up once: the ids of what was asked for.
+priv struct TransactionTest {
+    categories: Set<str>,
+    merchants: Set<str>,
+    tags: Set<str>,
+    // Every category there is. An id outside of it is a category that was deleted.
+    known_categories: Set<str>,
+    wants_uncategorized: bool,
+}
+
+priv fn Filters.prepare(f: Filters, b: Book) -> TransactionTest {
+    let t = TransactionTest {
+        categories: Set.new(),
+        merchants: Set.new(),
+        tags: Set.new(),
+        known_categories: Set.new(),
+        wants_uncategorized: f.categories.contains(UNCATEGORIZED),
+    }
+    for c in b.categories {
+        let _ = t.known_categories.insert(c.id.clone())
+        if f.categories.contains(c.name) { let _ = t.categories.insert(c.id.clone()) }
+    }
+    for m in b.merchants {
+        if f.merchants.contains(m.name) { let _ = t.merchants.insert(m.id.clone()) }
+    }
+    for g in b.tags {
+        if g.name is .Some(name) && f.tags.contains(name) { let _ = t.tags.insert(g.id.clone()) }
+    }
+    t
+}
+
+/// The category condition of the SQL query, NULLs included. PostgreSQL's foreign key keeps an id
+/// without a category out of the table; if there were one it would pass as in the query.
+priv fn TransactionTest.has_category(t: TransactionTest, d: Details) -> bool {
+    let .Some(id) = d.category else { return t.wants_uncategorized && !is_internal(d.kind) }
+    t.categories.contains(id) || (!t.known_categories.contains(id) && !is_internal(d.kind))
+}
+
+/// How many times the query returns the transaction; 0 when a filter excludes it.
+priv fn Filters.times(f: Filters, t: TransactionTest, e: Entry, d: Details) -> u64 {
+    if !f.types.accepts(d.kind, e.amount) { return 0 }
+    if !f.categories.is_empty() && !t.has_category(d) { return 0 }
+    if !f.merchants.is_empty() && !(d.merchant is .Some(id) && t.merchants.contains(id)) { return 0 }
+    if f.tags.is_empty() { return 1 }
+    let times: u64 = 0
+    for id in d.tags {
+        if t.tags.contains(id) { times += 1 }
+    }
+    times
+}
+
+/// The family's transactions that pass the filters, in the order of the book.
+priv fn hits_in(b: Book, family: str, f: Filters) -> Vec<Hit>
+    ensures { hits => hits.len() <= b.entries.len() }
+{
+    let entry_test = f.entry.prepare(b, family, f.active_accounts_only)
+    let test_ = f.prepare(b)
+    let hits: Vec<Hit> = []
+    for at in 0..b.entries.len() {
+        let e = b.entries[at]
+        if e.subject is .Transaction(details) && f.entry.accepts(entry_test, e) {
+            let times = f.times(test_, e, details)
+            if times > 0 { hits.push(Hit { at, times }) }
+        }
+    }
+    hits
+}
+
+/// Oldest first. SQL puts a missing date after all others.
+priv fn Entry.age_order(a: Entry, b: Entry) -> Ordering {
+    let by_date: Ordering = match (a.date, b.date) {
+        (.Some(one), .Some(other)) => one.cmp(other),
+        (.None, .Some(_)) => .Greater,
+        (.Some(_), .None) => .Less,
+        (.None, .None) => .Equal,
+    }
+    if !(by_date is .Equal) { return by_date }
+    let by_type = Ord.cmp(a.subject is .Valuation, b.subject is .Valuation)
+    if !(by_type is .Equal) { return by_type }
+    a.created_at.cmp(b.created_at)
+}
+
+/// The ids of the entries at these places, in order.
+priv fn Book.sorted_ids(b: Book, move places: Vec<u64>, order: Order) -> Vec<str> {
+    places.sort_by { one, other =>
+        let by_age = match order {
+            .OldestFirst => b.entries[one].age_order(b.entries[other]),
+            .NewestFirst => b.entries[other].age_order(b.entries[one]),
+        }
+        if by_age is .Equal { one.cmp(other) } else { by_age }
+    }
+    [b.entries[at].id.clone() for at in places]
+}
+
+/// The ids of the family's transactions that pass the filters, each once.
+pub fn Book.transactions(b: Book, family: str, filters: Filters, order: Order) -> Vec<str> {
+    b.sorted_ids([h.at for h in hits_in(b, family, filters)], order)
+}
+
+/// The ids of the family's entries of every type that pass the filters, hidden accounts included
+/// (`Entry.search` in the Ruby app). An account's own page asks for its id in `account_ids`.
+pub fn Book.entries_matching(b: Book, family: str, filters: EntryFilters, order: Order) -> Vec<str> {
+    let test_ = filters.prepare(b, family, false)
+    b.sorted_ids([at for at in 0..b.entries.len() if filters.accepts(test_, b.entries[at])], order)
+}

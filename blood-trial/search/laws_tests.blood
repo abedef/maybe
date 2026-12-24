@@ -1,0 +1,235 @@
+namespace search
+
+// Laws of the search, checked with `verify.property`: it draws books and filters, shrinks a pair
+// that breaks a law and prints a replay token.
+
+priv const TRIALS: u64 = 400
+
+priv fn in_any_order(ids: Vec<str>) -> Vec<str> {
+    let sorted = ids.clone()
+    sorted.sort()
+    sorted
+}
+
+priv fn each_once(ids: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids {
+        if !out.contains(id) { out.push(id.clone()) }
+    }
+    out
+}
+
+/// The totals of a search in the generated books, whose currency and rates are always readable.
+priv fn totals_in(b: Book, f: Filters, quotes: [transfer.Quote]) -> Option<Totals> needs { money.Currencies } {
+    provide { transfer.ExchangeRates.Memory(quotes) } {
+        let found: Option<Totals> = try b.totals(home(), f)
+        found
+    }
+}
+
+test "law: a search agrees with the SQL query written out as nested loops" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            verify.property(.{ name: "reference", seed: 1, trials: 2500 }) { mut t =>
+                let b = draw_book(mut t)
+                let f = draw_filters(mut t)
+                let rows = ref_rows(b, f)
+                let totals = totals_in(b, f, [])
+                in_any_order(b.transactions(HOME, f, .NewestFirst)) == in_any_order(each_once(rows))
+                    && totals is .Some(sums) && sums.count == rows.len()
+            }
+        }
+    }
+}
+
+test "the generated searches exercise the laws" {
+    // Counts over the searches of the law above, so that a generator that stopped producing
+    // something would be noticed.
+    let found: u64 = 0
+    let dropped: u64 = 0
+    let repeated: u64 = 0
+    let empty: u64 = 0
+    for seed in 0u64..600 {
+        let t = std.tape.fresh(seed)
+        let b = draw_book(mut t)
+        let f = draw_filters(mut t)
+        let rows = ref_rows(b, f)
+        let once = each_once(rows).len()
+        found += once
+        dropped += b.entries.len() - once
+        repeated += rows.len() - once
+        if rows.is_empty() { empty += 1 }
+    }
+    assert found > 400
+    assert dropped > 600
+    assert repeated > 20
+    assert empty < 450
+}
+
+test "law: filters narrow: together they keep what each keeps alone" {
+    verify.property(.{ name: "conjunction", seed: 2, trials: TRIALS }) { mut t =>
+        let b = draw_book(mut t)
+        let f = draw_filters(mut t)
+        let none = Filters { active_accounts_only: false }
+        let alone = [
+            Filters { active_accounts_only: f.active_accounts_only },
+            Filters { types: f.types, ..none.clone() },
+            Filters { categories: f.categories.clone(), ..none.clone() },
+            Filters { merchants: f.merchants.clone(), ..none.clone() },
+            Filters { tags: f.tags.clone(), ..none.clone() },
+            Filters { entry: EntryFilters { text: f.entry.text.clone() }, ..none.clone() },
+            Filters { entry: EntryFilters { amount: f.entry.amount }, ..none.clone() },
+            Filters { entry: EntryFilters { since: f.entry.since }, ..none.clone() },
+            Filters { entry: EntryFilters { until: f.entry.until }, ..none.clone() },
+            Filters { entry: EntryFilters { accounts: f.entry.accounts.clone() }, ..none.clone() },
+            Filters { entry: EntryFilters { account_ids: f.entry.account_ids.clone() }, ..none.clone() },
+        ]
+        let kept = b.transactions(HOME, none, .OldestFirst)
+        for one in alone {
+            let some = b.transactions(HOME, one, .OldestFirst)
+            kept.retain { id => some.contains(id) }
+        }
+        kept == b.transactions(HOME, f, .OldestFirst)
+    }
+}
+
+test "law: newest first is oldest first backwards, whatever the order of the book" {
+    verify.property(.{ name: "order", seed: 3, trials: TRIALS }) { mut t =>
+        let b = draw_book(mut t)
+        let f = draw_filters(mut t)
+        let newest = b.transactions(HOME, f, .NewestFirst)
+        let every = b.entries_matching(HOME, f.entry, .NewestFirst)
+        let n = b.entries.len()
+        for i in 1..std.num.max(n, 1) { b.entries.swap(n - i, t.pick(n - i + 1)) }
+        let oldest = b.transactions(HOME, f, .OldestFirst)
+        oldest.reverse()
+        let every_oldest = b.entries_matching(HOME, f.entry, .OldestFirst)
+        every_oldest.reverse()
+        newest == oldest && every == every_oldest
+    }
+}
+
+test "law: the pages of a list put together are the list" {
+    verify.property(.{ name: "pages", seed: 4, trials: TRIALS }) { mut t =>
+        let ids = ["e$i" for i in 0..t.pick(30)]
+        let size = Positive(1 + t.pick(12))
+        let together: Vec<str> = []
+        let first = Page.of(ids, Paging { number: 1, size })
+        let pages: u64 = first.pages
+        for number in 1..=pages { together.append_move(move Page.of(ids, Paging { number: Positive(number), size }).ids) }
+        together == ids && Page.of(ids, Paging { number: Positive(pages + 1), size }) == Page.of(ids, Paging { number: Positive(pages), size })
+    }
+}
+
+test "law: turning every amount around swaps income and expense" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            verify.property(.{ name: "mirror", seed: 5, trials: TRIALS }) { mut t =>
+                let b = draw_book(mut t)
+                let f = Filters { types: .Any, ..draw_filters(mut t) }
+                let quotes = draw_quotes(mut t)
+                let turned = b.clone()
+                for e in mut turned.entries { e.amount = e.amount.neg() }
+                let one = totals_in(b, f, quotes)
+                let other = totals_in(turned, f, quotes)
+                one is .Some(x) && other is .Some(y) && x.count == y.count && x.income == y.expense && x.expense == y.income
+            }
+        }
+    }
+}
+
+test "law: totals are the plain sums, rounded once" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            verify.property(.{ name: "sums", seed: 6, trials: TRIALS }) { mut t =>
+                let b = draw_book(mut t)
+                let f = draw_filters(mut t)
+                let quotes = draw_quotes(mut t)
+                // Short numbers: a `Decimal` holds these sums exactly.
+                let income = decimal.Decimal.ZERO
+                let expense = decimal.Decimal.ZERO
+                for id in ref_rows(b, f) {
+                    let .Some(at) = b.entries.find_index({ e => e.id == id }) else { continue }
+                    let e = b.entries[at]
+                    if e.subject is .Transaction(d) && (d.kind is .FundsMovement || d.kind is .CcPayment) { continue }
+                    let rate = decimal.Decimal.ONE
+                    for q in quotes {
+                        if e.currency == .Some(q.from.clone()) && e.date == .Some(q.date) { rate = q.rate }
+                    }
+                    let size = (e.amount.checked_mul(rate) ?? decimal.Decimal.ZERO).abs()
+                    if e.amount.is_negative() { income = income.checked_add(size) ?? income } else { expense = expense.checked_add(size) ?? expense }
+                }
+                let got = totals_in(b, f, quotes)
+                got is .Some(sums)
+                    && sums.income.amount == (income.round_dp_with(0, .HalfAwayFromZero) ?? decimal.Decimal.NEG_ONE)
+                    && sums.expense.amount == (expense.round_dp_with(0, .HalfAwayFromZero) ?? decimal.Decimal.NEG_ONE)
+            }
+        }
+    }
+}
+
+priv const LETTERS: [str; 9] = ["a", "A", "b", "%", "_", "\\", "ö", "Ö", "日"]
+
+priv fn draw_text(mut t: std.Tape, most: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(most + 1) { out.push(LETTERS[t.pick(9)]) }
+    out
+}
+
+test "law: a pattern matches as the definition of ILIKE says" {
+    verify.property(.{ name: "pattern", seed: 7, trials: 6000 }) { mut t =>
+        let text = draw_text(mut t, 7)
+        let sought = draw_text(mut t, 4)
+        is_like(text, pattern_around(sought)) == ref_ilike(text, "%$sought%")
+    }
+}
+
+test "law: an escaped text finds what the plain search finds" {
+    verify.property(.{ name: "escape", seed: 8, trials: 3000 }) { mut t =>
+        let text = draw_text(mut t, 7)
+        let sought = draw_text(mut t, 3)
+        is_like(text, pattern_around(ref_escape(sought))) == std.text.lower(text).contains(std.text.lower(sought))
+    }
+}
+
+test "law: a number of up to 15 digits is read exactly, with or without a sign" {
+    verify.property(.{ name: "size", seed: 9, trials: 3000 }) { mut t =>
+        let number = decimal.Decimal.from_i64_scale(t.int_span(0, 999_999_999_999_999), t.pick(8).to_u8()) ?? decimal.Decimal.ZERO
+        let text = number.to_str()
+        Size.parse(text).value() == number && Size.parse(" -$text EUR").value() == number && Size.of(number.neg()).value() == number
+    }
+}
+
+test "law: a day written in any known form is read back" {
+    verify.property(.{ name: "day", seed: 10, trials: 3000 }) { mut t =>
+        let day = t.int_span(-700_000, 2_000_000)
+        let written = std.time.format_date(std.time.civil_from_days(day))
+        let short = written.replace("-0", "-")
+        let texts = [written.clone(), written.replace("-", "/"), written.replace("-", "."), written.replace("-", ""), " $written ", short]
+        texts.all { text =>
+            let read: Option<i64> = try read_day(text)
+            read == .Some(day)
+        }
+    }
+}
+
+test "law: cleaning parameters twice changes nothing more, and never what they find" {
+    verify.property(.{ name: "cleaned", seed: 11, trials: TRIALS }) { mut t =>
+        let p = Params {
+            search: ["coffee", " x ", "", " ", "\t\u{a0}"][t.pick(5)].clone(),
+            amount: ["10", "abc", "", " ", "\t\u{a0}"][t.pick(5)].clone(),
+            amount_operator: ["less", "other", "", " "][t.pick(4)].clone(),
+            start_date: ["2025-01-01", "2025-1-9", "", " "][t.pick(4)].clone(),
+            end_date: ["2025-01-31", "", " "][t.pick(3)].clone(),
+            active_accounts_only: ["false", "no", "0", "", " "][t.pick(5)].clone(),
+            types: ["income", "expense"],
+        }
+        let once = p.cleaned()
+        let asked: Option<Filters> = try p.filters()
+        let kept: Option<Filters> = try once.filters()
+        once.cleaned() == once && asked.is_some() && asked == kept && p.cache_key(HOME, 5) == once.cache_key(HOME, 5)
+    }
+}

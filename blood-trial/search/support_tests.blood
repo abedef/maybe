@@ -1,0 +1,112 @@
+namespace search
+
+// Builders and a generator of books the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv const HOME: str = "home"
+
+priv fn home() -> Family { Family { id: HOME, currency: "USD" } }
+
+priv const FIRST_ACCOUNT: str = "cccccccc-0000-4000-8000-000000000001"
+
+/// A book of one active account with these entries in it.
+priv fn one_account(move entries: Vec<Entry>) -> Book {
+    Book { accounts: [Account { id: FIRST_ACCOUNT, family: HOME, name: .Some("Checking") }], entries }
+}
+
+/// A transaction of the account in USD on day 100, created at `created_at`.
+priv fn usd(id: str, amount: str, created_at: i64) -> Entry fails { Malformed, std.Overflow } {
+    Entry { id: id.clone(), account: FIRST_ACCOUNT, name: "Entry $id", date: .Some(100), amount: dec(amount)?, currency: .Some("USD"), created_at }
+}
+
+priv const NAMES: [str; 6] = ["Coffee", "coffee BAR", "100% off", "a_b", "ÖL", "Tea"]
+priv const WORDS: [str; 6] = ["Food", "food", "Travel", "Uncategorized", "Fun", "Work"]
+priv const CURRENCIES: [str; 4] = ["USD", "EUR", "JPY", "usd"]
+priv const FIRST_DAY: i64 = 20_000
+priv const DAYS: u64 = 6
+
+priv fn draw_id(mut t: std.Tape, prefix: str, count: u64) -> Option<str> {
+    // Now and then an id nothing has.
+    if t.pick(3) == 0 { .None } else { .Some("$prefix${t.pick(count + 1)}") }
+}
+
+priv fn draw_words(mut t: std.Tape, most: u64) -> Vec<str> { [WORDS[t.pick(6)].clone() for _ in 0..t.pick(most + 1)] }
+
+/// Up to 24 entries in four accounts over a few days, crowded enough for every filter to keep
+/// some and drop some. No two are created at the same moment.
+priv fn draw_book(mut t: std.Tape) -> Book {
+    let b = Book {}
+    for i in 0u64..4 {
+        b.accounts.push(Account {
+            id: "cccccccc-0000-4000-8000-00000000000$i",
+            family: if t.pick(8) == 7 { "other" } else { HOME },
+            name: if t.pick(8) == 7 { .None } else { .Some(WORDS[t.pick(3)].clone()) },
+            status: if t.pick(8) == 7 { .None } else if t.pick(4) == 3 { .Some(t.draw<transfer.AccountStatus>()) } else { .Some(transfer.AccountStatus.Active) },
+        })
+        b.categories.push(Category { id: "c$i", name: WORDS[t.pick(4)].clone() })
+        b.merchants.push(Merchant { id: "m$i", name: NAMES[t.pick(6)].clone() })
+        b.tags.push(Tag { id: "g$i", name: if t.pick(6) == 5 { .None } else { .Some(WORDS[4 + t.pick(2)].clone()) } })
+    }
+    for i in 0..t.pick(25) {
+        let subject: Subject = match t.pick(10) {
+            0 => .Trade,
+            1 => .Valuation,
+            _ => .Transaction(Details {
+                kind: t.draw<transfer.Kind>(),
+                category: draw_id(mut t, "c", 4),
+                merchant: draw_id(mut t, "m", 4),
+                tags: ["g${t.pick(4)}" for _ in 0..t.pick(4)],
+            }),
+        }
+        b.entries.push(Entry {
+            id: "e$i",
+            account: b.accounts[t.pick(4)].id.clone(),
+            name: NAMES[t.pick(6)].clone(),
+            notes: if t.bool() { .Some(NAMES[t.pick(6)].clone()) } else { .None },
+            date: if t.pick(12) == 11 { .None } else { .Some(FIRST_DAY + t.pick(DAYS).to_i64()) },
+            // Near a cent, whole hundreds, or halves, so that many sums are a tie or close to one.
+            amount: decimal.Decimal.from_i64_scale([t.int_span(-300, 300), t.int_span(-3, 3) * 1_000_000, t.int_span(-9, 9) * 5_000][t.pick(3)], 4) ?? decimal.Decimal.ZERO,
+            currency: if t.pick(10) == 9 { .None } else { .Some(CURRENCIES[t.pick(4)].clone()) },
+            // Distinct, and in no order.
+            created_at: ((i * 7 + 3) % 25).to_i64(),
+            subject,
+        })
+    }
+    b
+}
+
+/// Filters of which each is left out more often than not.
+priv fn draw_filters(mut t: std.Tape) -> Filters {
+    let seldom: u64 = 3
+    Filters {
+        entry: EntryFilters {
+            text: match t.pick(5) {
+                0 => .Name(["coffee", "%", "_", "ö", "E"][t.pick(5)].clone()),
+                1 => .Anywhere(["c%b", "_f", "ö", "\\%", "e"][t.pick(5)].clone()),
+                _ => .Any,
+            },
+            amount: if t.pick(seldom) == 0 { .Some(AmountFilter { comparison: t.draw<Comparison>(), size: Size.of(decimal.Decimal.from_i64_scale(t.int_span(0, 300), 4) ?? decimal.Decimal.ZERO) }) } else { .None },
+            since: if t.pick(seldom) == 0 { .Some(FIRST_DAY + t.pick(DAYS).to_i64()) } else { .None },
+            until: if t.pick(seldom) == 0 { .Some(FIRST_DAY + t.pick(DAYS).to_i64()) } else { .None },
+            accounts: if t.pick(seldom) == 0 { draw_words(mut t, 3) } else { [] },
+            account_ids: if t.pick(seldom) == 0 { ["CCCCCCCC-0000-4000-8000-00000000000${t.pick(5)}" for _ in 0..t.pick(4)] } else { [] },
+        },
+        active_accounts_only: t.bool(),
+        types: if t.bool() { t.draw<Types>() } else { .Any },
+        categories: if t.pick(seldom) == 0 { draw_words(mut t, 3) } else { [] },
+        merchants: if t.pick(seldom) == 0 { [NAMES[t.pick(6)].clone() for _ in 0..t.pick(4)] } else { [] },
+        tags: if t.pick(seldom) == 0 { [WORDS[4 + t.pick(2)].clone() for _ in 0..t.pick(3)] } else { [] },
+    }
+}
+
+priv fn draw_quotes(mut t: std.Tape) -> Vec<transfer.Quote> {
+    let quotes: Vec<transfer.Quote> = []
+    for day in 0..DAYS {
+        for from in CURRENCIES {
+            if t.pick(3) == 0 { continue }
+            quotes.push(transfer.Quote { from: from.clone(), to: "USD", date: FIRST_DAY + day.to_i64(), rate: decimal.Decimal.from_i64_scale(t.int_span(-20, 200), 2) ?? decimal.Decimal.ONE })
+        }
+    }
+    quotes
+}

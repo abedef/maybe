@@ -1,0 +1,112 @@
+namespace search
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Comparison {
+    /// At most one cent away.
+    Equal,
+    Less,
+    Greater,
+}
+
+/// Compares the size of an amount, its sign left out, with a number. Currencies are not
+/// converted.
+@derive(Copy, Eq, Show)
+pub struct AmountFilter { pub comparison: Comparison, pub size: Size }
+
+/// A number to compare amounts with: not negative.
+@derive(Copy, Eq, Show)
+pub struct Size { priv value: decimal.Decimal }
+
+// `Size` keeps to a range in which its sums with a cent are exact. Amounts in the database are
+// multiples of 0.0001 below 10^15, so beyond either end no comparison changes.
+priv const LARGEST: decimal.Decimal = decimal.Decimal.from_i64(10_000_000_000_000_000)
+priv const LARGEST_FLOAT: f64 = 10000000000000000.0
+priv const SMALLEST_FLOAT: f64 = 0.00000000001
+
+/// The size of `value`: its sign is dropped, and it is no more than 10^16.
+pub fn Size.of(value: decimal.Decimal) -> Size {
+    Size { value: std.num.min(value.abs(), LARGEST) }
+}
+
+pub fn Size.value(s: Size) -> decimal.Decimal { s.value }
+
+/// The number at the start of `text`, as Ruby's `to_f` reads it: `"1,234.56"` is 1 and `"$5"` is
+/// 0. It goes through a 64-bit float because the app's does, so a text of more than 15 digits
+/// can come out as a neighbouring number.
+pub fn Size.parse(text: str) -> Size {
+    let float = std.num.parse_f64(leading_number(text)) ?? 0.0
+    if float >= LARGEST_FLOAT { return Size { value: LARGEST } }
+    if float == 0.0 { return Size { value: decimal.Decimal.ZERO } }
+    Size { value: decimal.Decimal.from_f64(std.f64.max(float, SMALLEST_FLOAT)) ?? decimal.Decimal.ZERO }
+}
+
+priv const CENT: decimal.Decimal = decimal.Decimal.from_i64_scale(1, 2) ?? decimal.Decimal.ZERO
+
+pub fn AmountFilter.accepts(f: AmountFilter, amount: decimal.Decimal) -> bool {
+    let size = amount.abs()
+    let wanted = f.size.value
+    match f.comparison {
+        .Less => size < wanted,
+        .Greater => size > wanted,
+        .Equal => size >= (wanted.checked_sub(CENT) ?? wanted) && size <= (wanted.checked_add(CENT) ?? wanted),
+    }
+}
+
+/// The digits, fraction and exponent at the start of `text`, after spaces and a sign, with the
+/// `_` between two digits left out; `"0"` when there is no number.
+priv fn leading_number(text: str) -> str {
+    let bytes: [u8] = text
+    let at = number_start(bytes)
+    let out = ""
+    let has_whole = push_digits(mut out, bytes, mut at)
+    if !has_whole { out.push("0") }
+    if at < bytes.len() && bytes[at] == '.' {
+        let after = at + 1
+        let fraction = ""
+        if push_digits(mut fraction, bytes, mut after) { out.push(".$fraction") }
+        at = after
+    }
+    if at < bytes.len() && std.text.ascii_lower(bytes[at]) == 'e' {
+        let after = at + 1
+        let is_small = after < bytes.len() && bytes[after] == '-'
+        if after < bytes.len() && (bytes[after] == '-' || bytes[after] == '+') { after += 1 }
+        let power = ""
+        if push_digits(mut power, bytes, mut after) { out.push(if is_small { "e-$power" } else { "e$power" }) }
+    }
+    out
+}
+
+/// The place after leading ASCII spaces and one sign.
+priv fn number_start(bytes: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < bytes.len() && (bytes[at] == ' ' || (bytes[at] >= 9 && bytes[at] <= 13)) { at += 1 }
+    if at < bytes.len() && (bytes[at] == '-' || bytes[at] == '+') { at + 1 } else { at }
+}
+
+/// Appends the digits at `at`, moves past them and answers whether there were any. A single `_`
+/// between two digits is skipped.
+priv fn push_digits(mut out: str, bytes: [u8], mut at: u64) -> bool {
+    let start = at
+    while at < bytes.len() {
+        let c = bytes[at]
+        if c >= '0' && c <= '9' {
+            std.text.push_ascii(mut out, c)
+        } else if !(c == '_' && at > start && at + 1 < bytes.len() && std.text.is_ascii_digit(bytes[at + 1])) {
+            break
+        }
+        at += 1
+    }
+    at > start
+}
+
+/// The whole number at the start of `text`, as Ruby's `to_i` reads it: 0 when there is none, and
+/// at most `std.i64.MAX` away from zero.
+priv fn leading_whole(text: str) -> i64 {
+    let bytes: [u8] = text
+    let at = number_start(bytes)
+    let is_negative = at > 0 && bytes[at - 1] == '-'
+    let digits = ""
+    if !push_digits(mut digits, bytes, mut at) { return 0 }
+    let size = std.num.parse_i64(digits) ?? std.i64.MAX
+    if is_negative { -size } else { size }
+}

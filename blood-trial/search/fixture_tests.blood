@@ -1,0 +1,416 @@
+namespace search
+
+// Runs every case of ../fixtures/search.json (what the Ruby tests assert) and
+// ../fixtures/search_oracle.json (what Rails answers). Each expected field is compared, and the
+// test fails on an expected field it does not know.
+
+/// What one pass over a fixture did. The tests pin these, so a dropped case or field fails.
+@derive(Copy, Eq, Show)
+priv struct Tally { list: u64 = 0, entries: u64 = 0, text: u64 = 0, params: u64 = 0, lower: u64 = 0, skipped: u64 = 0, fields: u64 = 0 }
+
+priv struct Skip { id: str, reason: str }
+
+/// Dates PostgreSQL reads and `Params.filters` does not. `check_skipped` makes sure that each is
+/// refused as unreadable, so none is taken for another day.
+priv fn skipped_cases() -> Vec<Skip> {
+    [
+        Skip { id: "list-258", reason: "2025--01-01" },
+        Skip { id: "list-261", reason: "2025 01 01" },
+        Skip { id: "list-267", reason: "today" },
+        Skip { id: "list-268", reason: "Jan 1, 2025" },
+        Skip { id: "list-269", reason: "01/01/2025" },
+        Skip { id: "list-270", reason: "1/31/2025" },
+        Skip { id: "list-271", reason: "2025-01-01 10:30" },
+        Skip { id: "list-272", reason: "2025-01-01T00:00:00Z" },
+        Skip { id: "list-273", reason: "infinity" },
+        Skip { id: "list-274", reason: "12025-01-01" },
+        Skip { id: "list-275", reason: "2025-Jan-01" },
+    ]
+}
+
+// --- reading -------------------------------------------------------------------------
+
+priv fn member(v: std.json.Value, key: str) -> view std.json.Value from { v } fails { NotFound } {
+    let .Some(found) = v.get_view(key) else { fail NotFound {} }
+    found
+}
+
+priv fn item(v: std.json.Value, i: u64) -> view std.json.Value from { v } fails { NotFound } {
+    let .Some(found) = v.at_view(i) else { fail NotFound {} }
+    found
+}
+
+priv fn as_text(v: std.json.Value) -> str fails { NotFound } {
+    let .Some(s) = v.as_str() else { fail NotFound {} }
+    s
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { NotFound } { as_text(member(v, key)?)? }
+
+priv fn number(v: std.json.Value, key: str) -> i64 fails { NotFound } {
+    let .Some(n) = member(v, key)?.as_i64() else { fail NotFound {} }
+    n
+}
+
+/// The text at `key`; `.None` for null, `fallback` when there is no such member.
+priv fn text_or(v: std.json.Value, key: str, fallback: Option<str>) -> Option<str> fails { NotFound } {
+    let .Some(found) = v.get_view(key) else { return fallback.clone() }
+    if found.is_null() { return .None }
+    .Some(as_text(found)?)
+}
+
+priv fn number_or(v: std.json.Value, key: str, fallback: i64) -> i64 fails { NotFound } {
+    if v.get_view(key).is_none() { fallback } else { number(v, key)? }
+}
+
+/// The texts of the list at `key`; none when there is no such member.
+priv fn texts(v: std.json.Value, key: str) -> Vec<str> fails { NotFound } {
+    let .Some(list) = v.get_view(key) else { return [] }
+    let out: Vec<str> = []
+    for i in 0..list.len() { out.push(as_text(item(list, i)?)?) }
+    out
+}
+
+priv fn exact(s: str) -> decimal.Decimal fails { Malformed, std.Overflow, decimal.Inexact } { decimal.Decimal.parse_exact(s)? }
+
+priv fn day_number(s: str) -> i64 fails { Malformed } { std.time.days_from_civil(std.time.parse_date(s)?) }
+
+priv const CREATED: i64 = 1_741_600_000_000_000
+
+priv fn read_subject(e: std.json.Value) -> Subject fails { NotFound, transfer.UnknownKind } {
+    match text_or(e, "type", .Some("Transaction"))? ?? "" {
+        "Transaction" => .Transaction(Details {
+            kind: transfer.Kind.from_name(text_or(e, "kind", .Some("standard"))? ?? "")?,
+            category: text_or(e, "category", .None)?,
+            merchant: text_or(e, "merchant", .None)?,
+            tags: texts(e, "tags")?,
+        }),
+        "Trade" => .Trade,
+        "Valuation" => .Valuation,
+        _ => fail NotFound {},
+    }
+}
+
+/// The book of a case. What an entry leaves out is as the header of the fixture says.
+priv fn read_book(w: std.json.Value) -> Book fails { NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownKind, transfer.UnknownAccountStatus } {
+    let b = Book {}
+    let list = member(w, "accounts")?
+    for i in 0..list.len() {
+        let a = item(list, i)?
+        let status: Option<transfer.AccountStatus> = if text_or(a, "status", .None)? is .Some(name) { .Some(transfer.AccountStatus.from_name(name)?) } else { .None }
+        let family = text(a, "family")?
+        b.accounts.push(Account { id: text(a, "id")?, family: family_id(w, family)?, name: text_or(a, "name", .None)?, status })
+    }
+    let categories = member(w, "categories")?
+    for i in 0..categories.len() { b.categories.push(Category { id: text(item(categories, i)?, "id")?, name: text(item(categories, i)?, "name")? }) }
+    let merchants = member(w, "merchants")?
+    for i in 0..merchants.len() { b.merchants.push(Merchant { id: text(item(merchants, i)?, "id")?, name: text(item(merchants, i)?, "name")? }) }
+    let tags = member(w, "tags")?
+    for i in 0..tags.len() { b.tags.push(Tag { id: text(item(tags, i)?, "id")?, name: text_or(item(tags, i)?, "name", .None)? }) }
+    let entries = member(w, "entries")?
+    for i in 0..entries.len() {
+        let e = item(entries, i)?
+        let date: Option<i64> = if text_or(e, "date", .Some("2025-03-10"))? is .Some(day) { .Some(day_number(day)?) } else { .None }
+        b.entries.push(Entry {
+            id: text(e, "id")?,
+            account: text(e, "account")?,
+            name: text(e, "name")?,
+            notes: text_or(e, "notes", .None)?,
+            date,
+            amount: exact(text(e, "amount")?)?,
+            currency: text_or(e, "currency", .Some("USD"))?,
+            created_at: number_or(e, "created_at", CREATED + i.to_i64())?,
+            updated_at: number_or(e, "updated_at", CREATED)?,
+            subject: read_subject(e)?,
+        })
+    }
+    b
+}
+
+/// The searched family is called "home" in the fixtures.
+priv fn family_id(w: std.json.Value, name: str) -> str fails { NotFound } {
+    if name == "home" { text(member(w, "family")?, "id")? } else { name.clone() }
+}
+
+priv fn read_quotes(w: std.json.Value) -> Vec<transfer.Quote> fails { NotFound, Malformed, std.Overflow, decimal.Inexact } {
+    let list = member(w, "rates")?
+    let quotes: Vec<transfer.Quote> = []
+    for i in 0..list.len() {
+        let r = item(list, i)?
+        quotes.push(transfer.Quote { from: text(r, "from")?, to: text(r, "to")?, date: day_number(text(r, "date")?)?, rate: exact(text(r, "rate")?)? })
+    }
+    quotes
+}
+
+priv fn read_params(q: std.json.Value) -> Params fails { NotFound } {
+    let one = ""
+    Params {
+        search: text_or(q, "search", .None)? ?? one,
+        amount: text_or(q, "amount", .None)? ?? one,
+        amount_operator: text_or(q, "amount_operator", .None)? ?? one,
+        start_date: text_or(q, "start_date", .None)? ?? one,
+        end_date: text_or(q, "end_date", .None)? ?? one,
+        active_accounts_only: text_or(q, "active_accounts_only", .None)? ?? one,
+        accounts: texts(q, "accounts")?,
+        account_ids: texts(q, "account_ids")?,
+        categories: texts(q, "categories")?,
+        merchants: texts(q, "merchants")?,
+        // The one case of EntrySearch with a type gives it as a text, and it is ignored.
+        types: if q.get_view("types") is .Some(list) && list.as_str().is_none() { texts(q, "types")? } else { [] },
+        tags: texts(q, "tags")?,
+    }
+}
+
+// --- comparing -----------------------------------------------------------------------
+
+/// The Ruby name of a refused date; Rails reports what PostgreSQL said.
+priv fn date_error(problem: DateProblem) -> str {
+    match problem {
+        .NoSuchDay => "PG::DatetimeFieldOverflow",
+        .Unreadable => "PG::InvalidDatetimeFormat",
+    }
+}
+
+priv fn check_error(label: str, got: str, want: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
+    let wanted = text_or(want, "error", .None)? ?? "no error"
+    // PostgreSQL takes the end of "-2025-01-01" for a time zone.
+    let same = if wanted == "PG::InvalidTimeZoneDisplacementValue" { "PG::InvalidDatetimeFormat" } else { wanted }
+    std.test.assert_eq_str("$label error", got, same)
+}
+
+/// Compares what a list case may expect of ids, one field per kind of claim.
+priv fn check_ids(label: str, got: [str], want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound } {
+    let compared: u64 = 0
+    for key in ["ids", "includes", "excludes"] {
+        if want.get_view(key).is_none() { continue }
+        let list = texts(want, key)?
+        compared += 1
+        if key == "ids" { std.test.assert_eq_str("$label ids", std.text.join(got.to_vec(), " | "), std.text.join(list, " | ")) }
+        for id in list { std.test.assert_msg(holds(got, id) == (key != "excludes"), "$label $key $id") }
+    }
+    if want.get_view("returned").is_some() {
+        std.test.assert_eq("$label returned", got.len().to_i64(), number(want, "returned")?)
+        compared += 1
+    }
+    if want.get_view("any").is_some() {
+        std.test.assert_msg(!got.is_empty(), "$label returns something")
+        compared += 1
+    }
+    compared
+}
+
+priv fn check_totals(label: str, b: Book, family: Family, filters: Filters, want: std.json.Value)
+    needs { std.test.Asserts, money.Currencies, transfer.ExchangeRates }
+    fails { NotFound, Malformed, std.Overflow, decimal.Inexact }
+{
+    let t = b.totals(family, filters) catch {
+        money.UnknownCurrency { .. } => {
+            check_error(label, "Money::Currency::UnknownCurrencyError", want)?
+            std.test.assert_eq("$label has only an error", want.len(), 1u64)
+            return
+        },
+        _ => ?,
+    }
+    let compared: u64 = 1
+    std.test.assert_eq("$label total count", t.count.to_i64(), number(want, "count")?)
+    for (key, got) in [("income", t.income), ("expense", t.expense)] {
+        if want.get_view(key).is_some() {
+            std.test.assert_eq("$label $key is ${got.amount.to_str()}", got.amount, exact(text(want, key)?)?)
+            compared += 1
+        }
+        if want.get_view("${key}_text").is_some() {
+            std.test.assert_eq_str("$label $key text", got.format(money.DEFAULT_LOCALE) ?? "unknown currency", text(want, "${key}_text")?)
+            compared += 1
+        }
+    }
+    std.test.assert_eq("$label total fields", compared, want.len())
+}
+
+priv fn check_list(label: str, w: std.json.Value, params: std.json.Value, want: std.json.Value) -> u64
+    needs { std.test.Asserts, money.Currencies }
+    fails { NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownKind, transfer.UnknownAccountStatus }
+{
+    let b = read_book(w)?
+    let family = Family { id: family_id(w, "home")?, currency: text(member(w, "family")?, "currency")? }
+    let p = read_params(member(params, "q")?)?
+    let paging = Paging.from_params(text_or(params, "page", .None)?, text_or(params, "per_page", .None)?) catch {
+        InvalidPage { .. } => {
+            check_error(label, "Pagy::VariableError", want)?
+            return 1
+        },
+        _ => ?,
+    }
+    let filters = p.filters() catch {
+        InvalidDate { problem, .. } => {
+            check_error(label, date_error(problem), want)?
+            return 1
+        },
+    }
+    std.test.assert_msg(want.get_view("error").is_none(), "$label should have failed")
+    let page = Page.of(b.transactions(family.id, filters, .NewestFirst), paging)
+    let compared = check_ids(label, page.ids, want)?
+    let shown: u64 = page.number
+    let pages: u64 = page.pages
+    for (key, got) in [("count", page.count), ("page", shown), ("pages", pages)] {
+        if want.get_view(key).is_some() {
+            std.test.assert_eq("$label $key", got.to_i64(), number(want, key)?)
+            compared += 1
+        }
+    }
+    if want.get_view("oldest_first").is_some() {
+        std.test.assert_eq_str("$label oldest first", std.text.join(b.transactions(family.id, filters, .OldestFirst), " | "), std.text.join(texts(want, "oldest_first")?, " | "))
+        compared += 1
+    }
+    if want.get_view("cache_key").is_some() {
+        std.test.assert_eq_str("$label cache key", p.cache_key(family.id, b.version(family.id)), text(want, "cache_key")?)
+        compared += 1
+    }
+    if want.get_view("totals") is .Some(totals) {
+        let quotes = read_quotes(w)?
+        provide { transfer.ExchangeRates.Memory(quotes) } { check_totals(label, b, family, filters, totals)? }
+        compared += 1
+    }
+    compared
+}
+
+priv fn check_entries(label: str, w: std.json.Value, params: std.json.Value, want: std.json.Value) -> u64
+    needs { std.test.Asserts }
+    fails { NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownKind, transfer.UnknownAccountStatus }
+{
+    let b = read_book(w)?
+    let family = family_id(w, "home")?
+    let filters = read_params(member(params, "q")?)?.filters() catch {
+        InvalidDate { problem, .. } => {
+            check_error(label, date_error(problem), want)?
+            return 1
+        },
+        _ => ?,
+    }
+    let newest = b.entries_matching(family, filters.entry, .NewestFirst)
+    if want.get_view("newest_first").is_none() { return check_ids(label, newest, want)? }
+    std.test.assert_eq_str("$label newest first", std.text.join(newest, " | "), std.text.join(texts(want, "newest_first")?, " | "))
+    std.test.assert_eq_str("$label oldest first", std.text.join(b.entries_matching(family, filters.entry, .OldestFirst), " | "), std.text.join(texts(want, "oldest_first")?, " | "))
+    2
+}
+
+/// The API leaves the filter out when the text is blank.
+priv fn check_text(label: str, w: std.json.Value, params: std.json.Value, want: std.json.Value) -> u64
+    needs { std.test.Asserts }
+    fails { NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownKind, transfer.UnknownAccountStatus }
+{
+    let sought = text(member(params, "q")?, "search")?
+    let filters = Filters { entry: EntryFilters { text: if is_blank(sought) { TextFilter.Any } else { TextFilter.Anywhere(sought) } } }
+    check_ids(label, read_book(w)?.transactions(family_id(w, "home")?, filters, .NewestFirst), want)?
+}
+
+priv fn check_params(label: str, input: std.json.Value, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound } {
+    let p = read_params(member(member(input, "params")?, "q")?)?
+    let cleaned = p.cleaned()
+    std.test.assert_msg(cleaned == read_params(member(want, "cleaned")?)?, "$label cleaned is ${std.text.show(cleaned)}")
+    let compared: u64 = 1
+    if want.get_view("cache_key").is_some() {
+        std.test.assert_eq_str("$label cache key", p.cache_key(text(input, "family_id")?, 0), text(want, "cache_key")?)
+        std.test.assert_eq("$label active accounts only", cleaned.wants_active_only(), member(want, "active_accounts_only")?.as_bool() ?? false)
+        compared += 2
+    }
+    compared
+}
+
+/// The letters Blood lowercases and the reference PostgreSQL leaves alone. Its rules come from the
+/// C library, which knows an older Unicode version.
+priv const NEW_LETTERS: [u32; 48] = [
+    42958, 42962, 42964, 42973, 42978, 43884, 43885, 93856, 93857, 93858, 93859, 93860, 93861, 93862, 93863, 93864,
+    93865, 93866, 93867, 93868, 93869, 93870, 93871, 93872, 93873, 93874, 93875, 93876, 93877, 93878, 93879, 93880,
+    122688, 122696, 122698, 122701, 122705, 122728, 122730, 122732, 122734, 122738, 122740, 122742, 122744, 122746, 122748, 122750,
+]
+
+/// Every character there is, against the ones PostgreSQL changes.
+priv fn check_lower(label: str, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound } {
+    let pairs = member(want, "pairs")?
+    let next: u64 = 0
+    let wrong = ""
+    let different: u64 = 0
+    for c in 1u32..=0x10FFFF {
+        let .Some(known) = std.text.Char.check(c) else { continue }
+        let expected = c.to_i64()
+        if next < pairs.len() && item(pairs, next)?.as_i64() == .Some(expected) {
+            expected = item(pairs, next + 1)?.as_i64() ?? 0
+            next += 2
+        }
+        let lowered: u32 = std.text.lower_char(known)
+        let got = lowered.to_i64()
+        if got != expected {
+            different += 1
+            if !(NEW_LETTERS.any { n => n == c } && expected == c.to_i64()) && wrong.len() < 400 { wrong.push(" $c:$got/$expected") }
+        }
+    }
+    std.test.assert_eq("$label all pairs seen", next, pairs.len())
+    std.test.assert_eq_str("$label characters", wrong, "")
+    std.test.assert_eq("$label new letters", different, NEW_LETTERS.len())
+    std.test.assert_eq_str("$label collation", text(want, "encoding")?, "en_US.utf8")
+    2
+}
+
+/// A skipped case is a date Rails searched with and `filters` refuses as unreadable.
+priv fn check_skipped(label: str, reason: str, input: std.json.Value, want: std.json.Value) needs { std.test.Asserts } fails { NotFound } {
+    let p = read_params(member(member(input, "params")?, "q")?)?
+    std.test.assert_msg(want.get_view("ids").is_some(), "$label works in Rails")
+    std.test.assert_eq_str("$label start date", p.start_date, reason)
+    let refused = try { p.filters()?; false } catch { InvalidDate { text, problem } => text == reason && problem is .Unreadable }
+    std.test.assert_msg(refused, "$label is refused")
+}
+
+priv fn run_fixture(name: str) -> Tally
+    needs { std.sys.Fs, std.test.Asserts, money.Currencies }
+    fails { std.sys.IoError, std.json.Bad, NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownKind, transfer.UnknownAccountStatus }
+{
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(name))?)?
+    std.test.assert_eq("$name version", number(root, "version")?, 1)
+    let cases = member(root, "cases")?
+    let worlds = member(root, "worlds")?
+    std.test.assert_eq("$name case_count", cases.len().to_i64(), number(root, "case_count")?)
+    let skips = skipped_cases()
+    let tally = Tally {}
+    for i in 0..cases.len() {
+        let c = item(cases, i)?
+        let id = text(c, "id")?
+        let label = "$id (${text(c, "name")?})"
+        let input = member(c, "input")?
+        let want = member(c, "expected")?
+        if name == "search_oracle.json" && skips.find_index({ s => s.id == id }) is .Some(at) {
+            check_skipped(label, skips[at].reason, input, want)?
+            tally.skipped += 1
+            continue
+        }
+        let world = if input.get_view("world") is .Some(key) { member(worlds, as_text(key)?)? } else { input }
+        let compared = match text(c, "op")? {
+            "list" => { tally.list += 1; check_list(label, world, member(input, "params")?, want)? },
+            "entries" => { tally.entries += 1; check_entries(label, world, member(input, "params")?, want)? },
+            "text" => { tally.text += 1; check_text(label, world, member(input, "params")?, want)? },
+            "params" => { tally.params += 1; check_params(label, input, want)? },
+            "lower" => { tally.lower += 1; check_lower(label, want)? },
+            _ => fail NotFound {},
+        }
+        std.test.assert_eq("$label has an expected field the test does not know", compared, want.len())
+        tally.fields += compared
+    }
+    tally
+}
+
+test "fixture: all 23 cases from the Ruby tests pass, none skipped" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            assert run_fixture("search.json")? == Tally { list: 18, entries: 2, text: 1, params: 2, fields: 33 }
+        }
+    }
+}
+
+test "fixture: 1501 of 1512 cases generated by Rails pass, 11 are skipped" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            assert run_fixture("search_oracle.json")? == Tally { list: 1163, entries: 97, text: 183, params: 57, lower: 1, skipped: 11, fields: 8390 }
+        }
+    }
+}
