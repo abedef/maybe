@@ -1,0 +1,252 @@
+/// Every user action, by clicks and keys, against a portfolio in memory.
+namespace portfolio.panel
+
+priv fn day(text: str) -> ledger.Day { ledger.Day.parse(text) ?? ledger.Day.EPOCH }
+priv fn today() -> ledger.Day { day("2026-12-23") }
+priv fn sum(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+priv fn units(text: str) -> portfolio.Shares { portfolio.Shares.parse(text) ?? portfolio.Shares.ZERO }
+
+priv const BROKER: ledger.AccountId = ledger.AccountId { n: 1 }
+priv const OTHER: ledger.AccountId = ledger.AccountId { n: 2 }
+
+priv fn two_accounts() -> ledger.Book fails { ledger.Refusal } {
+    let b = ledger.Book {}
+    for name in ["Broker", "Other"] {
+        let _ = b.create_account(ledger.NewAccount { name: name.clone(), kind: .Investment, opening: sum("5000"), opened: day("2026-12-01") })?
+    }
+    b
+}
+
+/// Ten ACME at 100 and three sold at 110; two BOLT at 50; ACME priced today, BOLT not.
+priv fn stock() needs { portfolio.Portfolio } fails { portfolio.Refusal } {
+    for (side, ticker, on, count, price) in [(portfolio.Side.Buy, "ACME", "2026-12-02", "10", "100"), (.Buy, "BOLT", "2026-12-05", "2", "50"), (.Sell, "ACME", "2026-12-10", "3", "110")] {
+        let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account: BROKER, security: .Ticker(ticker.clone()), day: day(on), side, shares: units(count), price: sum(price) })?
+    }
+    let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 1 }, today(), sum("95.5"))?
+}
+
+priv fn opened() -> Desk needs { portfolio.Portfolio } {
+    let d = Desk.open(State {})
+    d.tell(.Open(BROKER))
+    d.answer_all(today())
+    d
+}
+
+/// Puts `text` in a field in place of what it holds.
+priv fn fill(mut d: Desk, name: str, text: str) needs { std.test.Asserts } {
+    assert d.click(field_id(name)) && d.focused() == field_id(name)
+    for _ in 0u64..24 { d.press(.Backspace) }
+    for _ in 0u64..24 { d.press(.Delete) }
+    d.type_text(text)
+}
+
+priv fn fill_all(mut d: Desk, ticker: str, on: str, count: str, price: str) needs { std.test.Asserts } {
+    fill(mut d, "ticker", ticker)
+    fill(mut d, "day", on)
+    fill(mut d, "shares", count)
+    fill(mut d, "price", price)
+}
+
+priv fn error(d: Desk) -> str { d.text(panel_id().child("form").child("error")) ?? "" }
+priv fn notice(d: Desk) -> str { d.text(panel_id().child("notice")) ?? "" }
+priv fn summary_text(d: Desk, name: str) -> Option<str> { d.text(panel_id().child("summary").child(name)) }
+
+test "the table shows shares, price, value, cost and gain, and where a price is old" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        assert d.holdings() == ["ACME | 7 | $$95.50 | $$668.50 | $$700.00 | -$$31.50", "BOLT | 2 | $$50.00 | $$100.00 | $$100.00 | $$0.00 | Dec 5, 2026"]
+        assert summary_text(d, "caption") == .Some("Holdings, estimated") && summary_text(d, "value") == .Some("$$768.50")
+        assert summary_text(d, "missing") == .Some("No price for Dec 23, 2026. The last known one is used for BOLT (Dec 5, 2026).")
+        assert summary_text(d, "account") is .None
+        // 5000 less 1100 spent, plus 330 for the sale.
+        d.tell(.Balance(.Some(sum("5000"))))
+        assert summary_text(d, "account") == .Some("$$4,998.50 with $$4,230.00 in cash")
+        assert d.trades() == ["Dec 10, 2026 | Sell 3 shares of ACME at $$110.00", "Dec 5, 2026 | Buy 2 shares of BOLT at $$50.00", "Dec 2, 2026 | Buy 10 shares of ACME at $$100.00"]
+
+        let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 2 }, today(), sum("51.0001"))?
+        d.tell(.Refresh)
+        d.answer_all(today())
+        assert d.holdings()[1] == "BOLT | 2 | $$51.0001 | $$102.00 | $$100.00 | +$$2.00"
+        assert summary_text(d, "caption") == .Some("Holdings") && summary_text(d, "missing") is .None
+    }
+}
+
+test "a purchase is typed, added once however often it is sent, and leaves the form ready for the next" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = opened()
+        assert d.text(panel_id().child("nothing")) == .Some("No shares are held. Record a purchase below.") && d.trades().is_empty()
+        assert d.state.form.day == "2026-12-23"
+        fill_all(mut d, "acme", "2026-12-22", "2.5", "10.0001")
+        d.press(.Enter)
+        assert d.click(button_id("save"))
+        assert d.state.outbox.len() == 1
+        d.answer_all(today())
+        assert d.holdings() == ["ACME | 2.5 | $$10.0001 | $$25.00 | $$25.00 | $$0.00 | Dec 22, 2026"]
+        assert d.state.form.ticker == "" && d.state.form.shares == "" && d.state.form.price == "" && d.state.form.day == "2026-12-22"
+        assert d.focused() == field_id("ticker")
+
+        assert d.click(side_id(.Sell))
+        fill_all(mut d, "ACME", "2026-12-23", "1", "12")
+        assert d.click(button_id("save"))
+        d.answer_all(today())
+        assert d.trades() == ["Dec 23, 2026 | Sell 1 share of ACME at $$12.00", "Dec 22, 2026 | Buy 2.5 shares of ACME at $$10.0001"]
+        assert d.holdings() == ["ACME | 1.5 | $$12.00 | $$18.00 | $$15.00 | +$$3.00"] && d.state.form.side is .Sell
+    }
+}
+
+test "what cannot be read as a trade is answered in the form, and nothing is sent" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = opened()
+        for (on, count, price, says) in [
+            ("yesterday", "1", "1", "Type the date as YYYY-MM-DD, like 2026-01-31."),
+            ("2026-12-22", "", "1", "Type the number of shares as digits, like 10 or 2.5."),
+            ("2026-12-22", "-3", "1", "Type the number of shares as digits, like 10 or 2.5."),
+            ("2026-12-22", "1.00001", "1", "The number of shares can have at most four decimal places."),
+            ("2026-12-22", "1", "1,000", "Type the price as digits, like 187.25."),
+            ("2026-12-22", "1", ".", "Type the price as digits, like 187.25."),
+            ("2026-12-22", "1", "1.2.3", "Type the price as digits, like 187.25."),
+            ("2026-12-22", "1", "99999999999999999", "That number is too large for the portfolio."),
+        ] {
+            fill_all(mut d, "ACME", on, count, price)
+            assert d.click(button_id("save"))
+            assert error(d) == says && d.state.outbox.is_empty() && d.state.sent is .None
+        }
+    }
+}
+
+test "a refused trade says why in a sentence and keeps what was typed" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let _ = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "EURO", currency: "EUR" })?
+        let d = opened()
+        let table = d.holdings()
+        assert d.click(side_id(.Sell))
+        for (ticker, on, count, says) in [
+            ("ACME", "2026-12-20", "8", "There would be only 7 shares of ACME to sell on Dec 20, 2026, not 8."),
+            ("NEWCO", "2026-12-20", "1", "There would be no shares of NEWCO to sell on Dec 20, 2026, not 1."),
+            ("ACME", "2026-11-30", "1", "This account opened on Dec 1, 2026. Use that date or a later one."),
+            ("ACME", "2026-12-20", "0", "The number of shares has to be more than zero."),
+            ("", "2026-12-20", "1", "Type a ticker, like AAPL."),
+            ("A&B", "2026-12-20", "1", "A&B is not a ticker. Use letters, digits, dots and dashes, like BRK.B."),
+            ("EURO", "2026-12-20", "1", "EURO is priced in EUR and this account is in USD. Trades in another currency are not possible yet."),
+        ] {
+            fill_all(mut d, ticker, on, count, "10")
+            assert d.click(button_id("save"))
+            d.answer_all(today())
+            assert error(d) == says && d.state.form.shares == count && d.state.sent is .None
+        }
+        assert d.holdings() == table && d.trades().len() == 3
+    }
+}
+
+test "a trade is edited in the form, or left alone" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        // The ticker alone would not say which of the two; an edit that leaves it alone still works.
+        let _ = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", exchange: "XLON", currency: "USD" })?
+        let d = opened()
+        assert d.click(trade_id(2).child("edit"))
+        d.answer_all(today())
+        assert d.state.form.ticker == "ACME" && d.state.form.day == "2026-12-02" && d.state.form.shares == "10" && d.state.form.price == "100"
+        assert d.text(panel_id().child("form").child("title")) == .Some("Change this trade")
+        assert d.click(button_id("cancel")) && d.state.form.editing is .None && d.state.form.ticker == ""
+
+        assert d.click(trade_id(2).child("edit"))
+        fill(mut d, "shares", "20")
+        assert d.click(button_id("save"))
+        d.answer_all(today())
+        assert d.trades()[2] == "Dec 2, 2026 | Buy 20 shares of ACME at $$100.00" && d.holdings()[0].starts_with("ACME | 17 | ") && d.state.form.editing is .None
+        // The sale of three stands in the way of an edit too.
+        assert d.click(trade_id(2).child("edit"))
+        fill(mut d, "shares", "2")
+        assert d.click(button_id("save"))
+        d.answer_all(today())
+        assert error(d) == "There would be only 2 shares of ACME to sell on Dec 10, 2026, not 3." && d.state.form.editing is .Some(_)
+    }
+}
+
+test "deleting asks first, is done once, and says why when it cannot be" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        assert d.click(trade_id(1).child("delete"))
+        assert d.state.outbox.is_empty() && d.click(trade_id(1).child("keep")) && d.state.deleting is .None
+        assert d.click(trade_id(1).child("edit"))
+        assert d.click(trade_id(1).child("delete"))
+        assert d.click(trade_id(1).child("confirm")) && d.click(trade_id(1).child("confirm"))
+        assert d.state.outbox.len() == 1
+        d.answer_all(today())
+        assert d.trades().len() == 2 && d.holdings().len() == 1
+        // The form was open on the trade that is gone.
+        assert d.state.form.editing is .None
+
+        assert d.click(trade_id(1).child("delete")) && d.click(trade_id(1).child("confirm"))
+        d.answer_all(today())
+        assert notice(d) == "There would be no shares of ACME to sell on Dec 10, 2026, not 3." && d.trades().len() == 2
+    }
+}
+
+test "a half-pressed deletion does not swallow the answer to the form" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        assert d.click(trade_id(0).child("delete"))
+        fill_all(mut d, "COG", "2026-12-22", "1", "5")
+        assert d.click(button_id("save"))
+        d.answer_all(today())
+        assert d.trades().len() == 4 && d.state.form.ticker == "" && d.state.deleting is .None
+    }
+}
+
+test "answers for an account the user has left are dropped, but free the form" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        fill_all(mut d, "COG", "2026-12-22", "1", "5")
+        assert d.click(button_id("save"))
+        d.tell(.Open(OTHER))
+        // Nothing of the last account is on show while the next is fetched.
+        assert d.holdings().is_empty() && d.state.balance is .None
+        d.answer_all(today())
+        assert d.state.sent is .None && d.trades().is_empty() && d.holdings().is_empty()
+        assert portfolio.Portfolio.trades(BROKER)?.len() == 4
+        let late = portfolio.answer(.Show { account: BROKER }, today())
+        d.tell(.Answered(late))
+        assert d.trades().is_empty()
+        d.tell(.Answered(.Refused { request: .Show { account: BROKER }, why: .TooLarge }))
+        assert notice(d) == ""
+    }
+}
+
+test "a change that was saved but not read back is not to be repeated" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = opened()
+        fill_all(mut d, "COG", "2026-12-22", "1", "5")
+        assert d.click(button_id("save"))
+        d.state.outbox.clear()
+        d.tell(.Answered(.SavedUnread { why: .Unavailable { detail: "The disk is gone." } }))
+        assert notice(d) == "Your change was saved. The disk is gone." && d.state.form.ticker == "" && d.state.sent is .None
+    }
+}
+
+test "an account that opens later shows no holdings" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = Desk.open(State {})
+        d.tell(.Open(BROKER))
+        d.answer_all(day("2026-11-20"))
+        assert d.text(panel_id().child("unopened")) == .Some("This account is not open yet, so it holds nothing.")
+    }
+}
+
+test "numbers are shown with the digits they need, and every refusal is a sentence" {
+    assert price_text(sum("1234.5")) == "$$1,234.50" && price_text(sum("0.0007")) == "$$0.0007"
+    assert shares_text(units("1200")) == "1,200" && shares_text(units("0.125")) == "0.125"
+    assert gain_text(decimal.Decimal.ZERO) == "$$0.00" && value_text(decimal.Decimal.parse_exact("-817.505")?) == "-$$817.51"
+    let id = portfolio.SecurityId { n: 1 }
+    for r in [
+        portfolio.Refusal.UnknownAccount { account: BROKER }, .NotInvestment { kind: .Checking }, .UnknownSecurity { security: id }, .UnknownTrade { trade: portfolio.TradeId { n: 1 } },
+        .NoSuchPrice { security: id, day: today() }, .TickerTaken { ticker: "A", exchange: "" }, .TickerTaken { ticker: "A", exchange: "XNAS" }, .AmbiguousTicker { ticker: "A" },
+        .BadCurrency { currency: "US" }, .NoPrice, .TooLarge,
+    ] { assert refusal_text(r).ends_with(".") && refusal_text(r).len() > 15 }
+}

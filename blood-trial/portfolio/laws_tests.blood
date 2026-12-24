@@ -32,11 +32,11 @@ priv fn draw_case(mut t: std.Tape) -> Case {
     for _ in 0..t.pick(16) {
         let new = draw_trade(mut t)
         c.asked += 1
-        let _ = c.book.add_trade(account(new.account), new) catch { _ => { c.refused += 1; continue } }
+        if (try c.book.add_trade(account(new.account), new)).is_err() { c.refused += 1 }
     }
     for s in c.book.securities.clone() {
         for n in OPENED - 2..=TODAY + 1 {
-            if t.pick(3) == 0 { let _ = c.book.set_price(s.id, on(n), price_of(t.int_span(1, 5_000_000))) catch { _ => { c.refused += 1; continue } } }
+            if t.pick(3) == 0 { if (try c.book.set_price(s.id, on(n), price_of(t.int_span(1, 5_000_000)))).is_err() { c.refused += 1 } }
         }
     }
     c
@@ -70,7 +70,7 @@ test "law: a holding is the signed sum of its trades, at the last price said, an
         let good = true
         for a in 1..=2i64 {
             let id = ledger.AccountId { n: a }
-            let h = shown(c.book, id) catch { _ => return false }
+            let .Ok(h) = try shown(c.book, id) else { return false }
             good = good && h.days.len().to_i64() == TODAY - OPENED + 1
             for d in h.days {
                 let n = d.day.to_number()
@@ -106,15 +106,15 @@ test "law: cost follows the buys, a sale takes its even share, and selling all l
             let new = NewTrade { account: me.id, side: .Buy, security: .Ticker("AAA"), day: on(OPENED + i.to_i64()), ..draw_trade(mut t) }
             bought += new.shares.units
             paid += new.shares.units * new.price.to_units()
-            let _ = b.add_trade(me, new) catch { _ => return false }
+            if (try b.add_trade(me, new)).is_err() { return false }
         }
-        let whole = shown(b, me.id) catch { _ => return false }
+        let .Ok(whole) = try shown(b, me.id) else { return false }
         let cost = whole.days[10].holdings[0].cost
         let good = cost == (decimal.Decimal.from_i64_scale(paid, 8) ?? decimal.Decimal.MIN)
         let sold = if t.pick(3) == 0 { bought } else { t.int_span(1, bought) }
         let sale = NewTrade { account: me.id, security: .Ticker("aaa"), day: on(OPENED + 12), side: .Sell, shares: Shares { units: sold }, price: price_of(1) }
-        let _ = b.add_trade(me, sale) catch { _ => return false }
-        let after = shown(b, me.id) catch { _ => return false }
+        if (try b.add_trade(me, sale)).is_err() { return false }
+        let .Ok(after) = try shown(b, me.id) else { return false }
         if sold == bought { return good && after.days[12].holdings.is_empty() }
         // cost left / shares left == cost / shares, but for rounding at the eighth place.
         let left = after.days[12].holdings[0].cost

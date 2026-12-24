@@ -28,8 +28,6 @@ pub fn Book.sorted_securities(b: Book) -> Vec<Security> {
     out
 }
 
-pub fn Book.trade(b: Book, id: TradeId) -> Trade fails { Refusal } { b.trades[place_of(b, id)?] }
-
 priv fn place_of(b: Book, id: TradeId) -> u64 fails { Refusal } {
     for i in 0..b.trades.len() {
         if b.trades[i].id == id { return i }
@@ -149,7 +147,7 @@ priv fn Book.settle(mut b: Book, id: TradeId, account: ledger.Account, new: NewT
     if new.day < account.opened { fail .BeforeOpening { opened: account.opened } }
     let known = b.securities.len()
     let security: SecurityId = match new.security {
-        .Known(id) => b.security(id)?.id,
+        .Known(named) => b.security(named)?.id,
         .Ticker(text) => b.resolve(text, account.currency)?,
     }
     let s = b.security(security)?

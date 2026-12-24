@@ -88,7 +88,7 @@ pub fn History.missing(h: History) -> Vec<MissingPrice> {
 }
 
 /// A day of the history for which no balance was given.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct NoBalance { pub day: ledger.Day }
 
 @derive(Eq, Show)

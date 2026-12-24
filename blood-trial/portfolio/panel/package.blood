@@ -1,0 +1,12 @@
+Package {
+    name: "portfolio.panel"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "ledger", source: .Path { path: "../../ledger" } }
+        Dep { name: "money", source: .Path { path: "../../money" } }
+        Dep { name: "portfolio", source: .Path { path: ".." } }
+        Dep { name: "screen", source: .Path { path: "../../screen" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

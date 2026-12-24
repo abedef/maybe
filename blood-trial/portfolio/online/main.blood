@@ -5,8 +5,8 @@ namespace portfolio.online
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let args = provide { std.sys.Host } { std.os.args() }
     if args.len() != 4 { return complain("usage: TICKER CURRENCY FROM TO") }
-    let from = ledger.Day.parse(args[2]) catch { _ => return complain("not a date: ${args[2]}") }
-    let to = ledger.Day.parse(args[3]) catch { _ => return complain("not a date: ${args[3]}") }
+    let from = ledger.Day.parse(args[2]) catch { ledger.NotADay { .. } => return complain("not a date: ${args[2]}") }
+    let to = ledger.Day.parse(args[3]) catch { ledger.NotADay { .. } => return complain("not a date: ${args[3]}") }
     let security = portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: args[0].clone(), name: args[0].clone(), exchange: "", currency: args[1].clone() }
     try {
         provide { http.Client.Host } {

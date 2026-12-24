@@ -41,7 +41,7 @@ pub layer Portfolio.Memory(move start: Book): Portfolio needs { ledger.Ledger } 
         book.with_mutex { b => b.keep_fetched(security, prices)?.len() }
     }
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> History fails { Refusal } {
-        let account = account_of(account)?
-        book.with_mutex { b => b.history(account, until, days)? }
+        let owner = account_of(account)?
+        book.with_mutex { b => b.history(owner, until, days)? }
     }
 }

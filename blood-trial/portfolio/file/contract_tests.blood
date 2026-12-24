@@ -50,7 +50,7 @@ priv fn everything() -> Everything
 }
 
 /// One day of one holding.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 priv struct Line { day: ledger.Day, shares: portfolio.Shares, price: ledger.Amount, priced_on: ledger.Day, cost: decimal.Decimal }
 
 priv fn line(on: str, count: str, price: str, priced_on: str, cost: str) -> Line {

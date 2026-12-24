@@ -54,7 +54,7 @@ priv fn origin_name(o: portfolio.Origin) -> str { match o { .Typed => "typed", .
 @derive(sql.Row)
 pub struct SecurityRow { pub id: i64, pub ticker: str, pub name: str, pub exchange: str, pub currency: str }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 pub struct TradeRow {
     pub id: i64
     pub account_id: i64
@@ -65,5 +65,5 @@ pub struct TradeRow {
     pub price: AmountColumn
 }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 pub struct PriceRow { pub security_id: i64, pub day: DayColumn, pub price: AmountColumn, pub origin: OriginColumn }

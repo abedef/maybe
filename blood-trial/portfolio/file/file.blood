@@ -112,7 +112,7 @@ pub layer Sqlite: portfolio.Portfolio needs { sql.Db, ledger.Ledger } {
         kept.len()
     }
     fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> portfolio.History fails { portfolio.Refusal } {
-        let account = portfolio.account_of(account)?
-        load()?.history(account, until, days)?
+        let owner = portfolio.account_of(account)?
+        load()?.history(owner, until, days)?
     }
 }
