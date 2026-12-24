@@ -40,6 +40,18 @@ priv fn fill(mut d: Desk, name: str, text: str) needs { std.test.Asserts } {
     d.type_text(text)
 }
 
+/// The same for a field of the price or the security form.
+priv fn fill_at(mut d: Desk, id: ui.Id, text: str) needs { std.test.Asserts } {
+    assert d.click(id) && d.focused() == id
+    for _ in 0u64..24 { d.press(.Backspace) }
+    for _ in 0u64..24 { d.press(.Delete) }
+    d.type_text(text)
+}
+
+priv fn quote_error(d: Desk) -> str { d.text(panel_id().child("quote").child("error")) ?? "" }
+priv fn listing_error(d: Desk) -> str { d.text(panel_id().child("listing").child("error")) ?? "" }
+priv fn known(d: Desk) -> str { d.text(panel_id().child("listing").child("known")) ?? "" }
+
 priv fn fill_all(mut d: Desk, ticker: str, on: str, count: str, price: str) needs { std.test.Asserts } {
     fill(mut d, "ticker", ticker)
     fill(mut d, "day", on)
@@ -249,4 +261,123 @@ test "numbers are shown with the digits they need, and every refusal is a senten
         .NoSuchPrice { security: id, day: today() }, .TickerTaken { ticker: "A", exchange: "" }, .TickerTaken { ticker: "A", exchange: "XNAS" }, .AmbiguousTicker { ticker: "A" },
         .BadCurrency { currency: "US" }, .NoPrice, .TooLarge,
     ] { assert refusal_text(r).ends_with(".") && refusal_text(r).len() > 15 }
+}
+
+test "a price is typed for a security the portfolio knows, kept once, and shown in the table" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        assert d.holdings()[1] == "BOLT | 2 | $$50.00 | $$100.00 | $$100.00 | $$0.00 | Dec 5, 2026"
+        assert d.text(panel_id().child("quote").child("title")) == .Some("Price of a day") && d.state.quote.day == "2026-12-23"
+        fill_at(mut d, quote_field_id("ticker"), " bolt ")
+        fill_at(mut d, quote_field_id("price"), "51.0001")
+        d.press(.Enter)
+        assert d.click(quote_button_id())
+        // Nothing else is sent while the answer is awaited, from this form or another.
+        assert d.click(listing_button_id()) && d.click(button_id("save"))
+        assert d.state.outbox == [portfolio.Request.SetPrice { account: BROKER, security: portfolio.SecurityId { n: 2 }, day: today(), price: sum("51.0001") }]
+        d.answer_all(today())
+        assert d.holdings()[1] == "BOLT | 2 | $$51.0001 | $$102.00 | $$100.00 | +$$2.00" && summary_text(d, "caption") == .Some("Holdings")
+        assert d.state.quote.ticker == "" && d.state.quote.price == "" && d.state.quote.day == "2026-12-23" && d.state.sent is .None
+        assert d.focused() == quote_field_id("ticker")
+        // The trade form was not touched by the answer.
+        assert d.state.form.day == "2026-12-23" && error(d) == ""
+
+        // An earlier day is priced the same way, and replaces what was typed for it before.
+        fill_at(mut d, quote_field_id("ticker"), "ACME")
+        fill_at(mut d, quote_field_id("day"), "2026-12-20")
+        fill_at(mut d, quote_field_id("price"), "90")
+        assert d.click(quote_button_id())
+        d.answer_all(today())
+        assert [(p.day, p.price) for p in portfolio.Portfolio.prices(portfolio.SecurityId { n: 1 })?] == [(day("2026-12-20"), sum("90")), (today(), sum("95.5"))]
+        assert d.state.quote.day == "2026-12-20"
+    }
+}
+
+test "a price that cannot be kept is answered in its own form" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let _ = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", exchange: "XLON", currency: "USD" })?
+        let d = opened()
+        for (ticker, on, price, says) in [
+            ("", "2026-12-22", "1", "Type a ticker, like AAPL."),
+            ("NOPE", "2026-12-22", "1", "NOPE is not in the portfolio. Add it as a security, or record a trade in it."),
+            ("acme", "2026-12-22", "1", "ACME is listed on more than one exchange here, so the ticker alone does not say which you mean."),
+            ("BOLT", "soon", "1", "Type the date as YYYY-MM-DD, like 2026-01-31."),
+            ("BOLT", "2026-12-22", "-1", "Type the price as digits, like 187.25."),
+            ("BOLT", "2026-12-22", "1.00001", "The price can have at most four decimal places."),
+        ] {
+            fill_at(mut d, quote_field_id("ticker"), ticker)
+            fill_at(mut d, quote_field_id("day"), on)
+            fill_at(mut d, quote_field_id("price"), price)
+            assert d.click(quote_button_id())
+            assert quote_error(d) == says && d.state.outbox.is_empty() && d.state.sent is .None
+        }
+        // What the portfolio refuses comes back to the same form, and what was typed stays.
+        for (price, says) in [("0", "The price has to be more than zero."), ("900000000000000", "That number is too large for the portfolio.")] {
+            fill_at(mut d, quote_field_id("price"), price)
+            assert d.click(quote_button_id())
+            d.answer_all(today())
+            assert quote_error(d) == says && d.state.quote.price == price && d.state.sent is .None && error(d) == "" && notice(d) == ""
+        }
+        assert portfolio.Portfolio.prices(portfolio.SecurityId { n: 2 })?.is_empty()
+        // Saved but not read back: not to be typed again.
+        fill_at(mut d, quote_field_id("price"), "52")
+        assert d.click(quote_button_id())
+        d.state.outbox.clear()
+        d.tell(.Answered(.SavedUnread { why: .Unavailable { detail: "The disk is gone." } }))
+        assert notice(d) == "Your change was saved. The disk is gone." && d.state.quote.price == "" && d.state.sent is .None
+    }
+}
+
+test "a security is added with its name and exchange, listed, and can then be priced and traded" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = opened()
+        assert known(d) == "No securities yet. Recording a trade adds its ticker."
+        fill_at(mut d, listing_field_id("ticker"), "acme")
+        fill_at(mut d, listing_field_id("name"), "Acme Anvils")
+        fill_at(mut d, listing_field_id("exchange"), "xnas")
+        fill_at(mut d, listing_field_id("currency"), "usd")
+        d.press(.Enter)
+        assert d.click(listing_button_id())
+        assert d.state.outbox.len() == 1
+        d.answer_all(today())
+        assert portfolio.Portfolio.securities()? == [portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: "ACME", name: "Acme Anvils", exchange: "XNAS", currency: "USD" }]
+        assert known(d) == "Securities: ACME (Acme Anvils, XNAS)."
+        assert d.state.listing.ticker == "" && d.state.listing.name == "" && d.state.listing.exchange == "" && d.state.listing.currency == "usd"
+        assert d.focused() == listing_field_id("ticker") && d.state.sent is .None
+
+        // The same again is refused where it was typed; so is a currency that is none.
+        for (ticker, exchange, currency, says) in [
+            ("ACME", "XNAS", "USD", "ACME on XNAS is already in the portfolio."),
+            ("", "", "USD", "Type a ticker, like AAPL."),
+            ("B C", "", "USD", "B C is not a ticker. Use letters, digits, dots and dashes, like BRK.B."),
+            ("COG", "", "US", "US is not a currency code. Use three letters, like USD."),
+        ] {
+            fill_at(mut d, listing_field_id("ticker"), ticker)
+            fill_at(mut d, listing_field_id("exchange"), exchange)
+            fill_at(mut d, listing_field_id("currency"), currency)
+            assert d.click(listing_button_id())
+            d.answer_all(today())
+            assert listing_error(d) == says && d.state.listing.ticker == ticker && d.state.sent is .None && error(d) == "" && quote_error(d) == ""
+        }
+        fill_at(mut d, listing_field_id("currency"), "USD")
+        assert d.click(listing_button_id())
+        d.answer_all(today())
+        assert known(d) == "Securities: ACME (Acme Anvils, XNAS), COG." && listing_error(d) == ""
+
+        // Priced before anything is held, then bought: the price of today is already there.
+        fill_at(mut d, quote_field_id("ticker"), "ACME")
+        fill_at(mut d, quote_field_id("price"), "12")
+        assert d.click(quote_button_id())
+        d.answer_all(today())
+        fill_all(mut d, "ACME", "2026-12-22", "3", "10")
+        assert d.click(button_id("save"))
+        d.answer_all(today())
+        assert d.holdings() == ["ACME | 3 | $$12.00 | $$36.00 | $$30.00 | +$$6.00"]
+        // Another account starts with empty forms.
+        fill_at(mut d, listing_field_id("name"), "Left behind")
+        d.tell(.Open(OTHER))
+        assert d.state.listing.name == "" && d.state.listing.currency == "" && d.state.quote.day == ""
+    }
 }

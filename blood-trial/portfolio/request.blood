@@ -12,6 +12,10 @@ pub enum Request {
     EditTrade { id: TradeId, trade: NewTrade }
     /// `account` is the one to show afterwards.
     DeleteTrade { id: TradeId, account: ledger.AccountId }
+    /// Types in what a security was worth on a day. `account` is the one to show afterwards.
+    SetPrice { account: ledger.AccountId, security: SecurityId, day: ledger.Day, price: ledger.Amount }
+    /// Adds a security nobody has traded yet. `account` is the one to show afterwards.
+    AddSecurity { account: ledger.AccountId, security: NewSecurity }
 }
 
 pub fn Request.account(r: Request) -> ledger.AccountId {
@@ -20,6 +24,8 @@ pub fn Request.account(r: Request) -> ledger.AccountId {
         .AddTrade(t) => t.account,
         .EditTrade { trade, .. } => trade.account,
         .DeleteTrade { account, .. } => account,
+        .SetPrice { account, .. } => account,
+        .AddSecurity { account, .. } => account,
     }
 }
 
@@ -37,7 +43,7 @@ pub struct Snapshot {
 @derive(Eq, Show)
 pub enum Reply {
     Shown(Snapshot)
-    /// A trade was added, edited or deleted.
+    /// A trade was added, edited or deleted, a price typed or a security added.
     Changed(Snapshot)
     /// Nothing changed.
     Refused { request: Request, why: Refusal }
@@ -64,6 +70,8 @@ priv fn write(request: Request) needs { Portfolio } fails { Refusal } {
         .AddTrade(new) => { let _ = Portfolio.add_trade(new)? },
         .EditTrade { id, trade } => { let _ = Portfolio.edit_trade(id, trade)? },
         .DeleteTrade { id, .. } => { let _ = Portfolio.delete_trade(id)? },
+        .SetPrice { security, day, price, .. } => { let _ = Portfolio.set_price(security, day, price)? },
+        .AddSecurity { security, .. } => { let _ = Portfolio.add_security(security)? },
     }
 }
 

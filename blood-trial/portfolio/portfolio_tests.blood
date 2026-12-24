@@ -68,6 +68,20 @@ test "a request answers with what the window should show next" {
         assert answer(bad.clone(), today) == .Refused { request: bad, why: .NoShares }
         let .Changed(gone) = answer(.DeleteTrade { id, account: ME }, today) else { assert false; return }
         assert gone.trades.is_empty() && gone.history.days[9].holdings.is_empty()
+        // A security added and priced through requests, each answered with the page as it then is.
+        let cog = NewSecurity { ticker: "cog", name: "Cog & Co", exchange: "xlon", currency: "usd" }
+        let .Changed(listed) = answer(.AddSecurity { account: ME, security: cog.clone() }, today) else { assert false; return }
+        assert [(s.ticker.clone(), s.name.clone(), s.exchange.clone()) for s in listed.securities] == [("ACME", "ACME", ""), ("COG", "Cog & Co", "XLON")]
+        let twice = Request.AddSecurity { account: ME, security: cog }
+        assert answer(twice.clone(), today) == .Refused { request: twice.clone(), why: .TickerTaken { ticker: "COG", exchange: "XLON" } }
+        let .Changed(bought) = answer(.AddTrade(NewTrade { security: .Known(listed.securities[1].id), ..buying("", "2026-12-02", "2", "30") }), today) else { assert false; return }
+        assert bought.history.days[9].holdings[0].priced_on == date("2026-12-02")
+        let .Changed(priced) = answer(.SetPrice { account: ME, security: listed.securities[1].id, day: today, price: cash("31.5") }, today) else { assert false; return }
+        assert priced.history.days[9].holdings[0].priced_on == today && priced.history.days[9].holdings[0].value() == number("63")
+        let free = Request.SetPrice { account: ME, security: SecurityId { n: 7 }, day: today, price: cash("1") }
+        assert answer(free.clone(), today) == .Refused { request: free.clone(), why: .UnknownSecurity { security: SecurityId { n: 7 } } }
+        assert free.account() == ME && twice.account() == ME
+        let _ = Portfolio.delete_trade(bought.trades[0].id)?
         let missing = Request.Show { account: ledger.AccountId { n: 9 } }
         assert answer(missing.clone(), today) is .Refused { why: .UnknownAccount { .. }, .. }
         // Deleted, but the account to show next is not there: the user must not be told to try again.

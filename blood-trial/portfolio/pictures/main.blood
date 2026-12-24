@@ -2,7 +2,7 @@
 namespace portfolio.pictures
 
 priv const WIDTH: f32 = 830.0
-priv const HEIGHT: f32 = 640.0
+priv const HEIGHT: f32 = 900.0
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
