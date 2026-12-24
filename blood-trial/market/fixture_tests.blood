@@ -22,6 +22,8 @@ priv fn skipped_cases() -> Vec<Skip> {
         Skip { id: "rate-lookup-no-rate", reason: no_rate.clone(), differs: "error found" },
         Skip { id: "rate-lookup-uncached-no-rate", reason: no_rate, differs: "found" },
         Skip { id: "prices-too-large-second-batch", reason: "Ruby has saved the first 200 rows when a later batch is refused; here one bad price refuses the whole series", differs: "upserted_prices table_prices" },
+        Skip { id: "account-edge-letter-case", reason: "`money.Code` has no letter case: `usd` is `USD`, which needs no rate", differs: "calls upserted_rates table_rates" },
+        Skip { id: "rate-lookup-edge-letter-case", reason: "`money.Code` has no letter case: the rate stored for `EUR` is found for `eur`", differs: "found calls" },
     ]
 }
 
@@ -202,10 +204,9 @@ pub layer RateProvider.Scripted(provider: std.json.Value, today: i64): RateProvi
         std.sys.Stdio.eprintln("rate $from $to ${date - today}")
         try {
             let row = scripted(provider, "rate_on", "$from/$to")?
-            let other = row.get_view("from").is_some()
             money.Quote {
-                from: if other { code(row, "from")? } else { from },
-                to: if other { code(row, "to")? } else { to },
+                from: if row.get_view("from").is_some() { code(row, "from")? } else { from },
+                to: if row.get_view("to").is_some() { code(row, "to")? } else { to },
                 date: std.time.civil_from_days(day(row, today)?),
                 rate: rate(row)?,
             }
@@ -305,6 +306,9 @@ priv fn note_report(mut a: Answer, report: Report) {
         let _ = note_prices(mut a, s.prices)
         note_details(mut a, s.security, s.details)
     }
+    // What a caller saves is what the outcomes hold, so the comparison goes through these.
+    a.rates = report.new_rates()
+    a.prices = report.new_prices()
     if report.stopped.is_some() { a.error = "out_of_range" }
 }
 
@@ -590,9 +594,9 @@ test "fixture: the 18 cases from the Ruby tests pass, on any day" {
     }
 }
 
-test "fixture: the 609 cases from running the Ruby code pass, but for the five on the skip list" {
+test "fixture: the 949 cases from running the Ruby code pass, but for the seven on the skip list" {
     provide { std.sys.SystemFs, std.sys.Stdio.Capture } {
         let tally = run_fixture("market_oracle.json", "oracle", 20_619)?
-        assert tally == Tally { rates: 180, prices: 211, details: 14, lookups: 50, account: 67, all: 76, modes: 6, skipped: 5, members: 2459, rows: 16_410 }
+        assert tally == Tally { rates: 269, prices: 331, details: 29, lookups: 69, account: 100, all: 132, modes: 12, skipped: 7, members: 3844, rows: 34_319 }
     }
 }

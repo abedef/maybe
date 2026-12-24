@@ -82,8 +82,12 @@ A stored value for the day wins (a price in any currency). Else the provider is 
 
 - **Two prices of a day in different currencies.** The query orders by date only and the last row wins. The fixtures list stored prices in the order Postgres gave. In a lookup the first row found wins.
 - **Order of pairs and of an account's securities**: from `GROUP BY` and an unordered association. It decides only which imports have run when one raises.
-- **NULL currency or date on an entry.** The columns allow it, the model does not. SQL drops an entry with no currency from both comparisons.
+- **NULL currency or date on an entry.** The columns allow it, the model does not. SQL drops an entry with no currency from both comparisons, but its date still counts as the account's oldest.
 - **Floats.** The provider's JSON numbers are Ruby Floats. On the way into a rate column a Float is cut to 16 significant digits. [`rates-sixteen-digits`]
+
+## Text
+
+Currency codes are compared letter by letter: `usd` is another currency than `USD`, and gets rates of its own. [`account-edge-letter-case`, `rate-lookup-edge-letter-case`] Tickers and exchanges are capitals because `Security` turns them into capitals when it is saved.
 
 ## Findings in the Ruby code
 
@@ -101,7 +105,7 @@ A stored value for the day wins (a price in any currency). Else the provider is 
 
 ## Fixture format
 
-`fixtures/market.json` holds 18 cases, one for each test of the five Ruby test files; `expected` has only what the test asserts, and `calls` is what its mock demands. `fixtures/market_oracle.json` holds 609 cases produced by running the Ruby code.
+`fixtures/market.json` holds 18 cases, one for each test of the five Ruby test files; `expected` has only what the test asserts, and `calls` is what its mock demands. `fixtures/market_oracle.json` holds 949 cases produced by running the Ruby code; the 340 with `edge` in their id were added when the port was audited.
 
 A case has the tables it starts from (`families`, `accounts`, `entries`, `securities`, `stored_rates`, `stored_prices`), a `provider`, the `kind` with its arguments, and `expected`. Dates are `date_offset`, days from today; today is the UTC date of `now`, or 2026-06-15. An entry with a `security` is a trade. Numbers are strings.
 

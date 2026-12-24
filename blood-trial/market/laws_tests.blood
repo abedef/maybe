@@ -103,16 +103,18 @@ priv fn first_gap(c: Case) -> i64 {
     day
 }
 
-test "law: each price is the day's own, or else the one before it, as the specification says" {
+test "law: the outcome, and each price, is what the specification says of that day by itself" {
     verify.property(.{ name: "definition", seed: 1, trials: 2000 }) { mut t =>
         let c = draw_case(mut t)
         let done = prices_of(c, quotes(c.stored))
-        if done is .Filled(rows) {
-            rows.all { r => price_by_definition(c, r.date) is .Some(p) && (p.round_dp_with(4, .HalfAwayFromZero) ?? p) == r.price.amount }
-        } else if done is .NoStartValue {
-            price_by_definition(c, c.window.first).is_none() || c.known.all({ k => k.date > c.window.first })
-        } else {
-            true
+        let is_missing = c.window.clear_cache || first_gap(c) <= c.last()
+        let is_answered = c.known.any({ k => k.date >= asked_from(c) && k.date <= c.last() })
+        match done {
+            .UpToDate => !is_missing,
+            .NoData => is_missing && !is_answered,
+            .NoStartValue => is_missing && is_answered && price_by_definition(c, c.window.first).is_none(),
+            .Filled(rows) => is_missing && is_answered && (rows.all { r => price_by_definition(c, r.date) is .Some(p) && (p.round_dp_with(4, .HalfAwayFromZero) ?? p) == r.price.amount }),
+            _ => false,
         }
     }
 }

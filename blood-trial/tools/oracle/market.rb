@@ -236,7 +236,7 @@ class MarketOracle
   # runs the case again to be sure that nothing changed.
   def shorten(c)
     asked = c["expected"]["calls"].map(&:split).to_h { |part, *rest| part == "rates" ? [ rest.first(2).join("/"), rest[2].to_i ] : [ [ part, rest[0] ], rest[2].to_i ] }
-    given = c["provider"]
+    given = c["provider"] or return
     given["rates"]&.select! { |pair, _| asked.key?(pair) }
     given["prices"]&.select! { |ticker, _| asked.key?([ "prices", ticker ]) }
     given["details"]&.select! { |ticker, _| asked.key?([ "details", ticker ]) }
@@ -562,6 +562,204 @@ class MarketOracle
     end
   end
 
+  # --- edges, added when the port was audited -------------------------------
+
+  # Inputs at the limits: dates, digits, ties, odd currencies, blank text, batch sizes.
+  def edges
+    value = { rates: ->(d, v) { r(d, v) }, prices: ->(d, v) { p(d, v) } }
+    value.each do |kind, v|
+      say = ->(id, name, **input) { public_send(kind, "edge-#{id}", name, **input) }
+      week = (-9..0).map { |d| v.(d, "1.#{20 + d}") }
+      say.("midnight", "the first second of a day", now: "2026-06-15T00:00:00Z", provider: week, last: 1)
+      say.("last-second", "the last second of a day", now: "2026-06-15T23:59:59Z", provider: week + [ v.(1, "9") ], last: 1)
+      say.("winter-hours", "04:59 UTC in winter, when New York is five hours behind", now: "2026-12-15T04:59:59Z", provider: week, last: 1)
+      say.("clocks-forward", "the day the clocks go forward in New York", now: "2026-03-08T07:30:00Z", start: -1, last: 1, provider: week)
+      say.("clocks-back", "the day the clocks go back in New York", now: "2026-11-01T05:30:00Z", start: -1, last: 1, provider: week)
+      say.("century", "the end of February in a century that is no leap year", now: "2100-03-02T12:00:00Z", provider: [ v.(-6, "1.4"), v.(-1, "1.5") ])
+      say.("century-leap", "the end of February 2000", now: "2000-03-01T12:00:00Z", start: -2, provider: [ v.(-7, "1.4"), v.(-1, "1.5") ])
+      say.("epoch", "over the start of 1970", now: "1970-01-03T12:00:00Z", stored: [ v.(-4, "2"), v.(-3, "2.1") ], provider: [ v.(-7, "1.4"), v.(-2, "1.45"), v.(-1, "1.5") ])
+      say.("before-epoch", "a window before 1970", now: "1969-03-02T12:00:00Z", clear: true, stored: [ v.(-4, "2") ], provider: [ v.(-9, "1.4"), v.(-2, "1.5") ])
+      [ 199, 200, 201, 400, 401 ].each { |n| say.("rows-#{n}", "#{n} rows, in batches of 200", start: 1 - n, provider: [ v.(1 - n, "1.4"), v.(-200, "1.5"), v.(-1, "1.6") ]) }
+      say.("only-first", "the provider knows only the first day", provider: [ v.(-4, "1.4") ])
+      say.("only-last", "the provider knows only the last day and the first is stored", stored: [ v.(-4, "2") ], provider: [ v.(0, "1.4") ])
+      say.("only-last-clear", "the same (clear_cache)", clear: true, stored: [ v.(-4, "2") ], provider: [ v.(0, "1.4") ])
+      say.("only-second-stored", "only the second day is stored, and it is no value to start from", stored: [ v.(-3, "2") ], provider: [ v.(-1, "1.4") ])
+      say.("only-second-stored-clear", "the same (clear_cache)", clear: true, stored: [ v.(-3, "2") ], provider: [ v.(-1, "1.4") ])
+      say.("only-after-today", "the provider answers with tomorrow only", provider: [ v.(1, "1.4") ], unfiltered: true)
+      say.("only-after-today-stored", "the same when the first day is stored", stored: [ v.(-4, "2") ], provider: [ v.(1, "1.4") ], unfiltered: true)
+      say.("tomorrow-clear", "a window that starts tomorrow (clear_cache)", clear: true, start: 1, last: 1, provider: week)
+      say.("five-after-today", "the buffer reaches today and no further", clear: true, start: 5, last: 9, provider: week)
+      say.("six-after-today", "the buffer does not reach today", clear: true, start: 6, last: 9, provider: week)
+      say.("two-gaps", "two gaps: the second repeats the stored day before it", stored: [ v.(-9, "2"), v.(-6, "2.2"), v.(-5, "2.3"), v.(-2, "2.4") ], start: -9, provider: [ v.(-7, "1.4") ])
+      say.("two-gaps-clear", "the same (clear_cache)", clear: true, stored: [ v.(-9, "2"), v.(-6, "2.2"), v.(-5, "2.3"), v.(-2, "2.4") ], start: -9, provider: [ v.(-7, "1.4") ])
+      say.("all-stored-but-last", "today alone is missing and the provider has it", start: -9, stored: (-9..-1).map { |d| v.(d, "2.#{d + 10}") }, provider: week)
+      say.("all-stored-but-last-unknown", "today alone is missing and the provider does not have it", start: -9, stored: (-9..-1).map { |d| v.(d, "2.#{d + 10}") }, provider: week.first(9))
+      say.("twice-order", "a day listed twice with others between", provider: [ v.(-4, "1.4"), v.(-2, "1.5"), v.(-4, "1.6"), v.(0, "1.7"), v.(-2, "1.8") ])
+      say.("zero-then-gap", "a zero is carried forward", provider: [ v.(-4, "1.4"), v.(-3, "0") ])
+      say.("zero-clears", "a zero replaces a stored value (clear_cache)", clear: true, stored: (-4..0).map { |d| v.(d, "2") }, provider: [ v.(-4, "1.4"), v.(-2, "0") ])
+      say.("trailing-zeros", "zeros at the end of a number", exact: true, provider: [ v.(-4, "1.5000"), v.(-3, "100.00"), v.(-2, "0.0000"), v.(-1, "10") ])
+      say.("large", "large values", provider: [ v.(-4, "15731.25"), v.(-3, "999999999999"), v.(-2, "123456789.0625"), v.(-1, "4503599627370.5") ])
+      say.("small", "small values", provider: [ v.(-4, "0.0001"), v.(-3, "0.0000634"), v.(-2, "0.00000000000001"), v.(-1, "0.000049") ])
+      say.("error-late-gap", "the provider fails when only a late day is missing", start: -9, stored: (-9..-1).map { |d| v.(d, "2") }, provider: error)
+      say.("empty-message", "the provider fails without a message", provider: error(""))
+    end
+
+    rates "edge-late-zeros", "the days after a late gap stay 0 until a value is known", start: -5, stored: [ r(-5, "2"), r(-4, "2.1"), r(-1, "2.4") ], provider: [ r(-6, "1.2"), r(0, "1.6") ]
+    rates "edge-first-day-known-not-asked", "a value for the first day that comes unasked for still zeroes a late gap", start: -12, unfiltered: true,
+      stored: (-12..-3).map { |d| r(d, "2") }, provider: [ r(-12, "1.4"), r(0, "1.6") ]
+    prices "edge-first-day-known-not-asked", "a value for the first day that comes unasked for fills a late gap", start: -12, unfiltered: true,
+      stored: (-12..-3).map { |d| p(d, "2") }, provider: [ p(-12, "1.4"), p(0, "1.6") ]
+    add "rates-edge-codes", "codes of other lengths and with digits are pairs like any other", "rates", from: "USDT", to: "XXBT1", start: -1, end: 0, clear_cache: false,
+      stored_rates: [ x("USDT", "XXBT", 0, "7") ], provider: { rates: { "USDT/XXBT1" => [ r(-1, "0.5") ], "USDT/XXBT" => [ r(-1, "0.6") ] } }
+
+    add "account-edge-letter-case", "codes in small letters are other currencies", "account", account: "A", families: [ { id: "F", currency: "USD" } ], accounts: [ { id: "A", family: "F", currency: "USD" } ],
+      entries: [ e("A", -2, "usd") ], provider: { rates: { "usd/USD" => [ r(-2, "1") ] } }
+    add "rate-lookup-edge-letter-case", "a rate stored under capital letters is not found by small ones", "rate_lookup", from: "eur", to: "USD", date_offset: -1, cache: true,
+      stored_rates: [ x("EUR", "USD", -1, "1.1") ], provider: { rate_on: {} }
+
+    [ false, true ].each do |clear|
+      tag = clear ? "clear-" : ""
+      prices "edge-#{tag}negative-ties", "negative values halfway between two stored ones", clear:, exact: true,
+        provider: [ p(-4, "-1.00005"), p(-3, "-2.00015"), p(-2, "-2.00025"), p(-1, "-0.00005"), p(0, "-0.00004999") ]
+      prices "edge-#{tag}ties-up", "a tie that carries into every place", clear:, exact: true, provider: [ p(-4, "9.99995"), p(-3, "999.99995"), p(-2, "0.99995"), p(-1, "0.99994999999999999999") ]
+      prices "edge-#{tag}ties-stored-kept", "a rounded tie carried on after a stored price", clear:, exact: true, stored: [ p(-3, "7.0001") ], provider: [ p(-4, "3.00005"), p(-3, "7.00015"), p(-1, "8.00005") ]
+      prices "edge-#{tag}currency-buffer", "the first listed price is from before the window", clear:, provider: [ p(-8, "10", "GBP"), p(-4, "11", "EUR"), p(-2, "12", nil) ]
+      prices "edge-#{tag}currency-buffer-none", "the first listed price is from before the window and has no currency", clear:, stored: [ p(-3, "20", "CAD") ], provider: [ p(-8, "10", nil), p(-4, "11", "EUR") ]
+      prices "edge-#{tag}currency-twice-lost", "the first day listed again without a currency", clear:, provider: [ p(-4, "10", "GBP"), p(-2, "11", "EUR"), p(-4, "12", nil) ]
+      prices "edge-#{tag}currency-stored-outside", "a stored currency outside the window is not used", clear:, last: -1, stored: [ p(-5, "20", "CAD"), p(0, "21", "EUR") ], provider: [ p(-4, "10", nil) ]
+      prices "edge-#{tag}currency-stored-earliest", "the earliest stored day gives the currency, in whatever order they were saved", clear:, stored: [ p(-1, "20", "CAD"), p(-3, "21", "EUR"), p(-2, "22", "GBP") ], provider: [ p(-4, "10", nil) ]
+      prices "edge-#{tag}same-currency-kept", "a day in two currencies: only the row in the provider's changes", clear:, stored: [ p(-4, "20", "USD"), p(-3, "21", "EUR") ], provider: [ p(-4, "10", "USD"), p(-3, "11", "EUR"), p(-2, "12", "GBP") ]
+      prices "edge-#{tag}limit-below", "the largest price that does not round up to the limit", clear:, exact: true, provider: [ p(-4, "999999999999999.99994999") ]
+      prices "edge-#{tag}limit-negative", "a negative price that rounds to the limit", clear:, exact: true, provider: [ p(-4, "-999999999999999.99995") ]
+      prices "edge-#{tag}limit-gap", "a price too large that would only fill a gap", clear:, exact: true, start: -2, provider: [ p(-3, "1000000000000000"), p(0, "5") ]
+    end
+    prices "edge-limit-opening-unused", "a price too large to start from does no harm when no day takes it", exact: true, stored: [ p(-4, "9") ], provider: [ p(-6, "1000000000000000"), p(-3, "5") ]
+    prices "edge-limit-opening-used", "the same when the first missing day takes it", exact: true, stored: [ p(-4, "9") ], provider: [ p(-6, "1000000000000000"), p(-2, "5") ]
+    prices "edge-seventeen-digits", "a Float of 17 digits", provider: [ p(-4, "123456789012.34565") ]
+    [ "BRK.B", "%", "_", "A'B", "0700", "\u00dcBER" ].each_with_index do |ticker, i|
+      add "prices-edge-ticker-#{i + 1}", "the ticker #{ticker}", "prices", security: "S", start: -1, end: 0, clear_cache: false,
+        securities: [ { id: "S", ticker:, exchange: "XNAS" }, { id: "S2", ticker: "TICK", exchange: "XNAS" } ], stored_prices: [ { security: "S2" }.merge(p(-1, "3")) ], provider: { prices: { ticker => [ p(-1, "5") ], "TICK" => [ p(-1, "6") ] } }
+    end
+    edge_details
+    edge_lookups
+    edge_worlds
+    [ " full", "full\n", "full snapshot", "SNAPSHOT", ":full", "0" ].each_with_index { |mode, i| add format("mode-edge-%02d", i), "mode #{mode.inspect}", "mode", mode:, provider: nil }
+  end
+
+  def edge_details
+    fresh = { name: "New", logo_url: "L" }
+    blanks = { "tab" => "\t\n\r\v\f", "nel" => "\u0085", "em-space" => "\u2003", "narrow" => "\u202f", "line" => "\u2028\u2029", "ideographic" => "\u3000", "ogham" => "\u1680",
+      "zero-width" => "\u200b", "joiner" => "\u2060", "bom" => "\ufeff", "mongolian" => "\u180e", "unit" => "\u001f", "dot" => "." }
+    blanks.each do |id, text|
+      add "details-edge-#{id}", "a name of #{id} (#{text.inspect.delete('"')})", "details", security: "S1", clear_cache: false, securities: [ security(1, name: text, logo_url: "L0") ], provider: { details: { "T1" => fresh } }
+    end
+    add "details-edge-empty-answer", "the provider answers with empty text", "details", security: "S1", clear_cache: true, securities: [ security(1, name: "Old", logo_url: "Old") ], provider: { details: { "T1" => { name: "", logo_url: " " } } }
+    add "details-edge-neighbour", "another security is not touched", "details", security: "S2", clear_cache: false, securities: [ security(1), security(2) ], provider: { details: { "T1" => fresh, "T2" => fresh.merge(name: "Two") } }
+  end
+
+  def edge_lookups
+    price = ->(id, name, stored: [], **on) do
+      add "price-lookup-edge-#{id}", name, "price_lookup", security: "S1", date_offset: -1, cache: true, securities: [ security(1), security(2) ], stored_prices: stored.map { |s| { security: "S1" }.merge(s) }, provider: { price_on: { "T1" => on[:on] }, exact: true }
+    end
+    price.("too-large-taken", "a price that does not fit, for a day that is stored: the uniqueness rule comes first", stored: [ p(-3, "5") ], on: p(-3, "1000000000000000"))
+    price.("too-large-other-currency", "a price that does not fit, for a day stored in another currency", stored: [ p(-3, "5", "EUR") ], on: p(-3, "1000000000000000"))
+    price.("too-large-rounded", "a price that does not fit once rounded", on: p(-1, "999999999999999.99995"))
+    price.("widest", "the largest price that fits", on: p(-1, "999999999999999.99994"))
+    price.("negative-tie", "a negative tie is stored away from zero", on: p(-1, "-12.00005"))
+    price.("negative-tie-stored", "a negative tie equals the stored price", stored: [ p(-3, "-12.0001") ], on: p(-3, "-12.00005"))
+    price.("tie-stored-below", "a tie does not equal the price below it", stored: [ p(-3, "12") ], on: p(-3, "12.00005"))
+    price.("two-currencies", "the answer's day is stored in two currencies and one is the answer's", stored: [ p(-3, "13", "EUR"), p(-3, "12") ], on: p(-3, "12"))
+    price.("two-currencies-differs", "the same with another price in its own currency", stored: [ p(-3, "12", "EUR"), p(-3, "13") ], on: p(-3, "12"))
+    price.("stored-zero", "a stored price of zero is used", stored: [ p(-1, "0") ], on: p(-1, "12"))
+    price.("zero", "a price of zero is saved", on: p(-1, "0"))
+    price.("other-security", "the price of another security is not used", on: p(-1, "12"), stored: [ p(-1, "9").merge(security: "S2") ])
+    rate = ->(id, name, stored: [], date: -1, **given) do
+      add "rate-lookup-edge-#{id}", name, "rate_lookup", from: "EUR", to: "USD", date_offset: date, cache: true, stored_rates: stored, provider: { rate_on: { "EUR/USD" => given[:on] }, exact: true }
+    end
+    rate.("zero", "a rate of zero is saved", on: r(-1, "0"))
+    rate.("trailing-zeros", "the stored rate is the same number written otherwise", stored: [ x("EUR", "USD", -3, "1.20") ], on: r(-3, "1.2000"))
+    rate.("last-digit", "a stored rate that differs in the last digit", stored: [ x("EUR", "USD", -3, "1.2000000000000001") ], on: r(-3, "1.2"))
+    rate.("opposite-stored", "the answer's day is stored for the opposite pair", stored: [ x("USD", "EUR", -3, "1.3") ], on: r(-3, "1.2"))
+    rate.("other-pair-stored", "the answer is for another pair, which is stored at another rate", stored: [ x("GBP", "CAD", -1, "1.3") ], on: r(-1, "1.2").merge(from: "GBP", to: "CAD"))
+    rate.("other-pair-half", "the answer names only another first currency", on: r(-1, "1.2").merge(from: "GBP"))
+    rate.("long-ago", "a day before 1970", date: -30_000, on: r(-30_000, "4.03"))
+  end
+
+  def edge_worlds
+    usd = [ { id: "F", currency: "USD" } ]
+    a = { id: "A", family: "F", currency: "USD" }
+    eur = { id: "A", family: "F", currency: "EUR" }
+    rate = ->(*pairs) { pairs.to_h { |pair| [ pair, weekdays(-50, 0).map { |d| r(d, "1.#{100 + d}") } ] } }
+    known = { name: "N", logo_url: "L" }
+    { "account" => nil, "full" => false, "snapshot" => false, "full-clear" => true }.each do |scope, clear|
+      go = ->(id, name, **input) do
+        if clear.nil? then add "account-edge-#{id}", name, "account", account: "A", **input
+        else add "all-#{scope}-edge-#{id}", "#{name} (#{scope})", "all", mode: scope.delete_suffix("-clear"), clear_cache: clear, **input
+        end
+      end
+      go.("today", "a foreign account whose only entry is today", families: usd, accounts: [ eur ], entries: [ e("A", 0, "EUR") ], provider: { rates: rate.("EUR/USD") })
+      go.("day-ties", "several entries on the oldest day", families: usd, accounts: [ eur ], entries: [ e("A", -4, "GBP"), e("A", -4, "EUR"), e("A", -4, "GBP"), e("A", -4, "USD") ],
+        provider: { rates: rate.("EUR/USD", "GBP/EUR", "USD/EUR") })
+      go.("oldest-is-foreign", "the oldest entry of a foreign account is in a third currency", families: usd, accounts: [ eur ], entries: [ e("A", -34, "GBP"), e("A", -3, "EUR") ], provider: { rates: rate.("EUR/USD", "GBP/EUR") })
+      go.("future-and-past", "entries on both sides of today", families: usd, accounts: [ eur ], entries: [ e("A", 3, "GBP"), e("A", -2, "EUR") ], provider: { rates: rate.("EUR/USD", "GBP/EUR") })
+      go.("other-account-only", "the other account of the family needs rates and this one does not", families: usd, accounts: [ a, { id: "B", family: "F", currency: "GBP" } ],
+        entries: [ e("A", -3, "USD"), e("B", -9, "CAD") ], provider: { rates: rate.("GBP/USD", "CAD/GBP") })
+      go.("both-ways", "a pair and its opposite", families: [ { id: "F", currency: "USD" }, { id: "G", currency: "EUR" } ], accounts: [ eur, { id: "B", family: "G", currency: "USD" } ],
+        entries: [ e("A", -3, "USD"), e("B", -6, "EUR") ], provider: { rates: rate.("EUR/USD", "USD/EUR") })
+      go.("same-ticker", "one ticker on two exchanges", families: usd, accounts: [ a ], securities: [ security(1), { id: "S2", ticker: "T1", exchange: "XLON" }, { id: "S3", ticker: "T1" } ],
+        entries: [ e("A", -3, "USD", "S1"), e("A", -5, "USD", "S2"), e("A", -4, "USD", "S3") ], provider: { prices: { "T1" => [ p(-7, "4.00005"), p(-2, "5") ] }, details: { "T1" => { name: "One", logo_url: "L" } } })
+      go.("offline-foreign", "an offline security traded in a foreign currency", families: usd, accounts: [ a ], securities: [ security(1, offline: true, **known), security(2, **known) ],
+        entries: [ e("A", -5, "EUR", "S1"), e("A", -3, "USD", "S2") ], provider: { rates: rate.("EUR/USD"), prices: { "T1" => [ p(-5, "4") ], "T2" => [ p(-3, "6", "EUR") ] } })
+      go.("too-large-first", "the first security's price does not fit", families: usd, accounts: [ eur ], securities: [ security(1), security(2) ], entries: [ e("A", -2, "EUR", "S1"), e("A", 0, "EUR", "S1") ],
+        provider: { exact: true, rates: rate.("EUR/USD"), prices: { "T1" => [ p(-33, "3"), p(-2, "1000000000000000") ], "T2" => [ p(-33, "3") ] }, details: { "T1" => { name: "One", logo_url: "L" } } })
+      go.("empty-answers", "the provider has nothing about anything", families: usd, accounts: [ eur ], securities: [ security(1, **known) ], entries: [ e("A", -2, "GBP", "S1") ], provider: {})
+      go.("month-end", "31 days before 1 March of a leap year", now: "2028-03-01T00:30:00Z", families: usd, accounts: [ eur ], securities: [ security(1, **known) ], entries: [ e("A", -1, "EUR", "S1") ],
+        provider: { rates: { "EUR/USD" => [ r(-33, "1.1"), r(-1, "1.2") ] }, prices: { "T1" => [ p(-33, "8"), p(-1, "9") ] } })
+    end
+  end
+
+  EDGE_VALUES = {
+    rates: %w[0 1 1.5 0.00005 0.0001 1.00005 15731.25 0.0000634 1.0986 7.123456789],
+    prices: %w[0 1 -1.00005 1.00005 2.00015 -0.00005 0.00004 100000.00005 -37.5 12.3449 0.0001 999999.99995]
+  }.freeze
+  EDGE_TIMES = %w[2026-06-15T01:30:00Z 2026-01-01T00:00:00Z 2028-02-29T23:59:59Z 2027-03-01T04:59:00Z 2026-03-08T06:59:00Z 1970-01-02T12:00:00Z 2025-12-31T18:00:00Z].freeze
+
+  def random_edges
+    100.times do |i|
+      g = Random.new(31_000 + i)
+      kind = i.even? ? :rates : :prices
+      pick = -> { EDGE_VALUES[kind].sample(random: g) }
+      codes = [ [ "USD" ], [ "USD", "EUR", nil ], [ nil ], CURRENCIES ].sample(random: g)
+      make = kind == :rates ? ->(d, _codes) { r(d, pick.()) } : ->(d, from) { p(d, pick.(), from.sample(random: g)) }
+      start = -g.rand(-2..10)
+      last = start + g.rand(-1..12)
+      stored = ((start - 1)..2).select { g.rand < 0.45 }.map { |d| make.(d, codes.compact.presence || [ "USD" ]) }
+      stored.each { |s| s[:price] = num(s[:price].to_d.round(4)) } if kind == :prices
+      provider = Array.new(g.rand(0..9)) { make.(g.rand((start - 8)..2), codes) }
+      public_send(kind, format("edge-random-%03d", i), "generated edge #{i}", now: EDGE_TIMES.sample(random: g), start:, last:, stored:, provider:, clear: g.rand < 0.4, unfiltered: g.rand < 0.4, exact: true)
+    end
+    45.times do |i|
+      g = Random.new(32_000 + i)
+      families = %w[F G].map { |id| { id:, currency: CURRENCIES.sample(random: g) } }
+      accounts = %w[A B C D].first(g.rand(1..4)).map { |id| { id:, family: families.sample(random: g)[:id], currency: CURRENCIES.sample(random: g) } }
+      securities = (1..g.rand(0..3)).map { |n| security(n, offline: g.rand < 0.25, **[ {}, { name: "N" }, { logo_url: "L" }, { name: "N", logo_url: "L" }, { name: " ", logo_url: "L" } ].sample(random: g)) }
+      entries = Array.new(g.rand(0..9)) { e(accounts.sample(random: g)[:id], [ 1, 0, -1, -2, -4, -7, -29, -30, -31, -32 ].sample(random: g), CURRENCIES.sample(random: g), g.rand < 0.5 ? securities.sample(random: g)&.fetch(:id) : nil) }
+      list = ->(kind) { g.rand < 0.15 ? error : (-40..1).select { g.rand < 0.15 }.map { |d| kind == :rates ? r(d, EDGE_VALUES[:rates].sample(random: g)) : p(d, EDGE_VALUES[:prices].sample(random: g), [ "USD", "EUR", nil ].sample(random: g)) } }
+      rates = CURRENCIES.permutation(2).to_h { |pair| [ pair.join("/"), list.(:rates) ] }
+      prices = securities.to_h { |s| [ s[:ticker], list.(:prices) ] }
+      infos = securities.to_h { |s| [ s[:ticker], [ error, { name: nil, logo_url: "https://l" }, { name: "New", logo_url: "https://l" } ].sample(random: g) ] }
+      stored_rates = CURRENCIES.permutation(2).select { g.rand < 0.3 }.flat_map { |from, to| (-32..0).select { g.rand < 0.4 }.map { |d| x(from, to, d, EDGE_VALUES[:rates].sample(random: g)) } }
+      stored_prices = securities.flat_map { |s| (-32..0).select { g.rand < 0.3 }.map { |d| { security: s[:id] }.merge(p(d, num(EDGE_VALUES[:prices].sample(random: g).to_d.round(4)), CURRENCIES.sample(random: g))) } }
+      provider = g.rand < 0.05 ? nil : { rates:, prices:, details: infos, exact: true }
+      input = { now: EDGE_TIMES.sample(random: g), families:, accounts:, securities:, entries:, stored_rates:, stored_prices:, provider: }
+      if i.even?
+        add format("all-edge-random-%02d", i), "generated edge world #{i}", "all", mode: %w[full snapshot].sample(random: g), clear_cache: g.rand < 0.5, **input
+      else
+        add format("account-edge-random-%02d", i), "generated edge world #{i}", "account", account: accounts.sample(random: g)[:id], **input
+      end
+    end
+  end
+
   def write
     chosen
     details
@@ -570,6 +768,8 @@ class MarketOracle
     modes
     random_singles
     random_worlds
+    edges
+    random_edges
     header = {
       "schema_version" => 1,
       "layer" => "oracle",

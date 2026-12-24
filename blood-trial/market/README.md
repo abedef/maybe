@@ -7,7 +7,7 @@ which days are missing, asks the provider for them, closes the gaps at weekends 
 returns the rows to save. It writes nothing itself, and has no HTTP client.
 
 Specification, with the bugs found in the Ruby original: `../spec/market.md`. Cases:
-`../fixtures/market.json` (18, from the Ruby tests) and `../fixtures/market_oracle.json` (609, from
+`../fixtures/market.json` (18, from the Ruby tests) and `../fixtures/market_oracle.json` (949, from
 running the Ruby code).
 
 Dates are day numbers from 1970-01-01, as in `balance`.
@@ -74,7 +74,7 @@ when), `sync.blood` (the two runs), `bench.blood`.
 ```sh
 bin/dx test                     # the whole gate, from the repository root
 cd blood-trial
-blood test market               # 25 tests
+blood test market               # 31 tests
 blood bench -k market
 ```
 
@@ -82,11 +82,11 @@ Regenerating the fixtures: see the end of `../spec/market.md`.
 
 ## Tests
 
-- `fixture_tests.blood` runs all 627 cases. It compares what was asked of the provider, the outcome,
+- `fixture_tests.blood` runs all 967 cases. It compares what was asked of the provider, the outcome,
   the errors reported, the rows to save and the tables afterwards. The number of cases of each kind,
-  of members (36 and 2,459) and of rows (40 and 16,410) is pinned, and a member nobody compares
+  of members (36 and 3,844) and of rows (40 and 34,319) is pinned, and a member nobody compares
   fails the test. The provider in these tests writes each request to a captured standard error.
-- Five oracle cases are on the skip list. They still run, and must differ in exactly the members
+- Seven oracle cases are on the skip list. They still run, and must differ in exactly the members
   listed there:
 
   | Case | Why |
@@ -95,16 +95,18 @@ Regenerating the fixtures: see the end of `../spec/market.md`.
   | `rate-lookup-no-rate`, `rate-lookup-uncached-no-rate` | difference 3 |
   | `rates-sixteen-digits` | difference 4 |
   | `prices-too-large-second-batch` | difference 5 |
+  | `account-edge-letter-case`, `rate-lookup-edge-letter-case` | difference 10 |
 
-- `laws_tests.blood`, with `verify.property`: each price is what a second, day-by-day reading of the
-  specification gives; rows run without a gap; importing again finds nothing to do; without clearing no
+- `laws_tests.blood`, with `verify.property`: the outcome and each price are what a second,
+  day-by-day reading of the specification gives; rows run without a gap; importing again finds nothing to do; without clearing no
   stored value changes; rates and prices agree except for the zeros; the order of the lists does not
   matter; needs cover every conversion once; a snapshot needs the same pairs. One test counts that the
   generator reaches every outcome.
-- `market_tests.blood`: contents of failures, the layers, runs that stop early, the clock, 29 digits.
-- **Mutation check:** 92 one-line breaks of the library. 91 failed a test at once; the last, which of two
-  values counts when the provider lists the starting day twice, now has a case.
-- **More of the same:** 1,200 further generated cases (not kept) were run through Rails and this
+- `market_tests.blood`: contents of failures, the layers, one provider without the other, tables that
+  answer in no order, runs that stop early, the clock, 29 digits.
+- **Mutation check** (by the audit): 183 one-line breaks of the library. 170 failed a test at once, 12 now do,
+  and one changes nothing: a price that overflows while being rounded is too large in any case.
+- **More of the same:** 2,290 further generated cases (not kept) were run through Rails and this
   package, and all agreed.
 
 ## Differences from Ruby
@@ -125,7 +127,11 @@ Regenerating the fixtures: see the end of `../spec/market.md`.
 8. **Only listed records count.** An entry of an account that is not in `accounts`, or a trade in a
    security that is not in `securities`, is passed over. Ruby's foreign keys rule that out.
 9. **Logging is the caller's.** Outcomes carry what Ruby logs or sends to Sentry.
-10. **Not ported:** `Security.search_provider` (a search box), `Security#current_price`, the registry
+10. **Letter case of a currency does not matter.** `money.Code` reads `usd` as `USD`; to Ruby they are two
+    currencies with rates between them.
+11. **Tickers are taken as given.** Ruby turns them into capitals when a security is saved, so stored ones
+    already are.
+12. **Not ported:** `Security.search_provider` (a search box), `Security#current_price`, the registry
     of providers and the Synth client, and the unused `get_first_required_exchange_rate_date`.
 
 The task description says that the start falls back to the provider's first value. The Ruby code does
@@ -177,6 +183,6 @@ the rate 0 that Ruby stores.
 | `blood lint market` | 0 findings |
 | `blood lint --dead market` | 2, the benchmarks. 65 definitions are used by tests only, as no program calls the package yet |
 | `blood map --smells market` | Highest complexity 13, `import_prices` |
-| `blood test market --guard`, `--asan`, `--release` | all 25 pass |
+| `blood test market --guard`, `--asan`, `--release` | all 31 pass |
 | `blood test market --slowest 5` | The oracle fixture, 0.13 s |
 | `blood bench -k market` | Ten years of prices for one security: 0.06 ms. Needs of 1,000 accounts with 100 entries each: 0.7 ms |
