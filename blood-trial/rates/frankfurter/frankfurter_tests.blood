@@ -1,5 +1,6 @@
-/// The adapter against answers recorded from the real server on 2026-12-24 (`recorded/`). Nothing
-/// here uses the network.
+/// The adapter against answers recorded from the real server on 2026-12-24 (`recorded/`), except
+/// `rate_limited.json`, which was rebuilt from the message the server gave (see the README).
+/// Nothing here uses the network.
 namespace rates.frankfurter
 
 priv const FIRST: i64 = 20_804

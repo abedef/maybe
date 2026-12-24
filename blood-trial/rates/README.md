@@ -20,8 +20,8 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
 | File | Holds |
 |---|---|
 | `rate.blood` | `Rate`: positive, at most 13 significant digits; `is_quotable`; `convert` |
-| `quote.blood` | `Quote`, `Pair`, `Refusal`, the `Quotes` store and `Quotes.Memory` |
-| `sqlite.blood` | `Quotes.Sqlite` and `migrations` (version 700, table `rate_quotes`) |
+| `quote.blood` | `Quote`, `Pair`, `Refusal`, `Span`, the `Quotes` store (quotes, and the days a source was asked about) and `Quotes.Memory` |
+| `sqlite.blood` | `Quotes.Sqlite` and `migrations` (versions 700 and 701, tables `rate_quotes` and `rate_asked`) |
 | `rates.blood` | `Answer`, the `Rates` service and its rules, `Rates.Over(pivot)` |
 | `convert.blood` | `convert` for one amount, `convert_series` for a daily series |
 | `import.blood` | the `Source` service, `Source.Memory`, `import`, waiting for a busy source |
@@ -63,6 +63,13 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
   sources revise), 366 days at a time, each stored before the next is asked for. Doing it again changes nothing
   unless the source changed its mind. A currency the source does not know is listed in
   `Report.unserved`.
+- **Days the source has nothing for** (a weekend at a bank, the years before a currency existed) are
+  not asked about again. The store remembers the days of every answered request (`Quotes.asked`,
+  `Quotes.note_asked`; table `rate_asked`), per pair, as spans. A day counts as settled when it has a
+  quote or was asked about, and is more than `SETTLING_DAYS` old. Taking a typed rate back
+  (`Rates.forget`) makes its day one that was never asked about, so the next import fetches it.
+  `Order { refresh: true }` asks for everything regardless. Before this, an import from 1999 asked for
+  all 28 years again every time, because bitcoin has no rates before 2010.
 - **A busy source** (`SourceError.Busy`, status 429) is waited for and asked again: for as long as it
   says (`Retry-After`), or 60 seconds when it does not say, at most 3 times for one request. After
   that, or when it asks for more than 300 seconds, the import fails with `Busy` and keeps the years
@@ -86,11 +93,13 @@ instead of failing. The limit could not be provoked again from the cloud machine
 under a minute were all answered, probably because requests leave it from many addresses), so
 `recorded/rate_limited.json` is the body rebuilt from the message that was seen, in the form of the
 recorded 422, and not a byte-for-byte recording; whether the server sends `Retry-After` is not known.
-Tried once more from the cloud machine later that day: the whole 2015 to 2026 import of four currencies
-finished without a 429 (17,531 rates in 12 requests, 4 seconds), and 16 more old ranges straight after
-were all answered. So the waiting has been tested against the rebuilt answer and a clock that does not
-wait, and has never met a real 429. Answers come with `cache-control: public, max-age=86400`: the same
-request made again within a day may be answered from a cache on the way and not count against the limit.
+Later that day, from the cloud machine, the program met the real limit and got through it: a 1999 to
+2026 import of four currencies took 30 requests, was refused twice, waited 60 seconds each time and
+finished (36,663 rates, 2 minutes 8 seconds). Run again at once it made 1 request, for the last week, in
+half a second. The 2015 to 2026 import (17,531 rates in 12 requests, 4 seconds) was not refused there.
+A 429 could still not be recorded with its headers: requests made with curl from the same machine were
+never refused. Each wait was the 60 seconds used when no `Retry-After` is given, so the server either
+sends none or sends 60. Answers come with `cache-control: public, max-age=86400`.
 
 **It revises its rates, and not only the last week's.** The recording `recorded/rates.json` was
 fetched again a few hours later on 2026-12-24: 21 of its 31 rates had changed (22 at 10:15 UTC, when
@@ -145,10 +154,11 @@ today's rate, as Rails does; that is decided inside it.
 
 ## Tests
 
-57 (46 here, 11 in `frankfurter/`). None uses the network or waits: `frankfurter/recorded/` holds real
+60 (49 here, 11 in `frankfurter/`). None uses the network or waits: `frankfurter/recorded/` holds real
 answers from 2026-12-24 (and one rebuilt, see The source), the fetch program runs on a stubbed client and
 captured output, and waiting is done on `std.sys.Clock.Test`. The contract runs against both stores, and
-generated sessions compare them (60 ordinary, 40 at the bounds). Laws (`verify`): the answer against a scan
+generated sessions compare them (60 ordinary, 40 at the bounds, 40 of asking and taking back checked against
+a plain set of days). Laws (`verify`): the answer against a scan
 of all quotes checked by multiplication, same currency, inverses, nothing from the future, a range against
 its days, there and back, importing twice and in halves.
 `fixtures/currency_formats.json` is written by the running Rails app (`tools/oracle/currencies.rb`): every
@@ -162,10 +172,13 @@ survived each changed something a caller could see, each got a test, and all 11 
 of `FIRST_DAY` and `LAST_DAY`, the 300 second limit, a currency wanted twice, typed rates counted over
 several years, the range of `Source.Memory`, the days asked for when currencies lack different ones (three
 faults), the 200 bytes kept of an answer that is not JSON, and the program's line about waiting.
+A further 30 on the remembered days (joining and parting spans, both stores, the importer): all caught.
+An independent check added 25 of its own: 24 caught; the one left is the arm in the fetch program that
+passes `Unquotable` on to `explain`, which nothing in that program can raise.
 
 ## Integration notes
 
-1. **Migrations.** Add `rates.migrations()` (700) to the list the app migrates with. It touches no other table.
+1. **Migrations.** Add `rates.migrations()` (700 and 701) to the list the app migrates with. It touches no other table.
 2. **Layers.** At the root: `rates.AllCurrencies`, `rates.Quotes.Sqlite`, `rates.Rates.Over(EUR)`. The app needs
    network capabilities only where it provides `Frankfurter`.
 3. **`ledger`.** `ledger.CURRENCY` goes: `NewAccount` gets a currency, and the ledger one reporting currency (a
