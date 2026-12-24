@@ -248,7 +248,7 @@ test "deleting an account says how many transactions go, and shows a neighbour a
         click(mut d, account_button("delete"))
         assert question(d, form) == .Some("Delete “Card” and its 1 transaction?") && d.focused() == account_button("keep")
         click(mut d, account_button("keep"))
-        assert d.state.account_form.name == "Card!" && d.accounts().len() == 3
+        assert d.state.account_form.name == "Card!" && d.accounts().len() == 3 && d.focused() == account_field("name")
         click(mut d, account_button("delete"))
         d.press(.Escape, ui.Mods {})
         assert question(d, form) is .None && d.state.account_form.open
@@ -501,6 +501,8 @@ test "a change that was saved but could not be read back closes its form and say
         let _ = ledger.answer(gone[0].clone(), today())
         tell(mut d, .Answered(.SavedUnread { request: gone[0].clone(), why }))
         assert !d.state.account_form.open && d.state.selected == .Some(CARD) && d.text(balance_id()) is .None
+        // Nor is someone with an account left told to create one.
+        assert d.text(main_id().child("empty")) is .None
         tell(mut d, .Refresh)
         answer_all(mut d)
         assert d.text(balance_id()) == .Some("$$200.00") && d.accounts().len() == 1 && d.text(main_id().child("notice")) is .None
@@ -853,8 +855,11 @@ test "a warning goes when the account is opened for editing, and an account with
         click(mut d, edit_account_id())
         assert d.state.account_form.open && d.text(warning) is .None
 
+        let hint = main_id().child("tools").child("hint")
+        click(mut d, account_button("cancel"))
+        assert d.text(hint) == .Some("Click one to edit or delete it.")
         click(mut d, account_id(1))
-        assert d.text(main_id().child("tools").child("count")) == .Some("0 transactions") && d.rows().is_empty()
+        assert d.text(main_id().child("tools").child("count")) == .Some("0 transactions") && d.rows().is_empty() && d.text(hint) is .None
     }
 }
 
@@ -887,5 +892,61 @@ test "a thousandth is shown to the ledger's four places, and a space typed after
         d.type_text(" ")
         click(mut d, row_button("save"))
         assert d.state.row_form.was is .None && d.state.statement is .Some(s) && s.transactions[1].amount == amount("-610.001")
+    }
+}
+
+test "an amount with cents opens as typed, and only the transaction being edited is filled in" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        assert d.rows().len() == 3 && d.fill(row_id(0)) is .None && d.fill(row_id(1)) is .None && d.fill(row_id(2)) is .None
+        click(mut d, row_id(0))
+        assert d.text(row_field("amount")) == .Some("4.75") && d.text(row_field("name")) == .Some("Corner Coffee")
+        assert d.rows().len() == 3 && d.fill(row_id(0)) is .Some(_) && d.fill(row_id(1)) is .None && d.fill(row_id(2)) is .None
+    }
+}
+
+test "the refresh every minute leaves the first account being typed alone" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        let d = opened_desk()
+        assert d.state.account_form.open && d.focused() == account_field("name")
+        d.type_text("My")
+        assert d.click(account_field("opening"))
+        d.type_text("12")
+        tell(mut d, .Refresh)
+        answer_all(mut d)
+        assert d.text(account_field("name")) == .Some("My") && d.text(account_field("opening")) == .Some("12") && d.focused() == account_field("opening")
+    }
+}
+
+test "an answer about one account leaves the form open on another alone" {
+    let why = ledger.Refusal.Unavailable { detail: "The disk is gone." }
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        // A new account is sent; before it is answered the user opens Checking to edit it.
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Third")
+        assert d.click(create_id())
+        let made = move std.mem.take(mut d.state.outbox)
+        assert made.len() == 1 && d.click(account_id(0))
+        answer_all(mut d)
+        click(mut d, edit_account_id())
+        d.type_text("!")
+        tell(mut d, .Answered(.SavedUnread { request: made[0].clone(), why }))
+        assert d.state.account_form.open && d.state.account_form.was is .Some(a) && a.id == CHECKING && d.text(account_field("name")) == .Some("Checking!")
+        click(mut d, account_button("cancel"))
+
+        // The card's delete is sent; before it is answered the user opens Checking to edit it.
+        click(mut d, account_id(1))
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        assert d.click(account_button("confirm"))
+        let gone = move std.mem.take(mut d.state.outbox)
+        assert gone.len() == 1 && d.click(account_id(0))
+        answer_all(mut d)
+        click(mut d, edit_account_id())
+        d.type_text("?")
+        tell(mut d, answered_now(gone[0]))
+        answer_all(mut d)
+        assert d.accounts().len() == 1 && d.state.account_form.open && d.text(account_field("name")) == .Some("Checking?")
     }
 }

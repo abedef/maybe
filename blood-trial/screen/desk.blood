@@ -75,6 +75,12 @@ pub fn Desk.text(d: Desk, id: ui.Id) -> Option<str> {
     .Some(std.text.from_utf8_lossy(d.scene.slab.v.decl.bytes[from..end]))
 }
 
+/// The colour a node is filled with, as its style says; none for one that is not filled or not there.
+pub fn Desk.fill(d: Desk, id: ui.Id) -> Option<ui.Color> {
+    let .Some(ix) = d.scene.slab.v.decl.find(id) else { return .None }
+    d.scene.slab.v.decl.style_of(ix.to_u64()).bg
+}
+
 /// What a screen reader says for a node.
 pub fn Desk.spoken(d: Desk, id: ui.Id) -> str { d.scene.a11y.speak(id) }
 

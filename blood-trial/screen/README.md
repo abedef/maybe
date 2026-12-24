@@ -62,4 +62,4 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - An empty field draws its hint in the field's own colour, so `field_style` picks a faint one.
 - Amounts are typed as plain digits with at most two decimals; `1,234.56` is refused rather than guessed at.
 
-50 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.
+53 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.
