@@ -11,11 +11,10 @@ enum Ask {
         guard environment["PERHAPS_FOLDER"] != nil, let question = environment["PERHAPS_ASK"], !question.isEmpty else { return nil }
         return question
     }()
-    static var model: AppModel?
 
     static func run(_ question: String) {
         Task {
-            guard let model else { fail("The ledger did not open.") }
+            let model = AppModel.shared
             if model.snapshot == nil {
                 guard let book = try? DemoData.book(), model.open(book) else { fail("The demo data could not be saved.") }
             }

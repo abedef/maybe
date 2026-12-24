@@ -130,7 +130,7 @@ struct EntryInspector: View {
                 Section("Trade") {
                     LabeledContent("Security", value: book.securities[trade.securityID]?.displayName ?? "")
                     LabeledContent("Quantity", value: AmountField.display(trade.quantity))
-                    LabeledContent("Price", value: money(trade.price, entry.currency))
+                    LabeledContent("Price", value: unitPrice(trade.price, entry.currency))
                     LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
                 }
             }
@@ -284,11 +284,8 @@ struct TransactionForm: View {
             if kind == .transfer {
                 try book.addTransfer(from: accountID, to: otherAccountID, amount: amount, date: date, notes: notes, rates: snapshot.rates)
             } else {
-                let entry = Entry(accountID: accountID, date: date, name: name, amount: kind == .income ? -amount : amount, currency: currency, notes: notes,
-                                  locked: categoryID == nil ? [.name] : [.name, .category], payload: .transaction(TransactionInfo(categoryID: categoryID)))
-                try book.saveEntry(entry)
-                book.applyActiveRules(only: [entry.id])
-                book.autoMatchTransfers(rates: snapshot.rates)
+                try book.addTransaction(accountID: accountID, name: name, amount: kind == .income ? -amount : amount, currency: currency, date: date,
+                                        categoryID: categoryID, notes: notes, rates: snapshot.rates)
             }
         }
         if saved {
@@ -332,7 +329,10 @@ struct TradeForm: View {
         guard let quantity, let price else { return }
         if model.perform(isSale ? "Add Sale" : "Add Purchase", {
             try $0.addTrade(accountID: accountID, ticker: ticker, isSale: isSale, quantity: quantity, price: price, date: date)
-        }) { dismiss() }
+        }) {
+            dismiss()
+            model.updateRates()
+        }
     }
 }
 

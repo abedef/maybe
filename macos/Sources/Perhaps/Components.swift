@@ -59,6 +59,7 @@ extension Day {
 }
 
 func money(_ amount: Decimal, _ currency: String) -> String { MoneyFormat.string(amount, currency) }
+func unitPrice(_ price: Decimal, _ currency: String) -> String { MoneyFormat.price(price, currency) }
 
 /// A symbol on a tinted disc.
 struct Badge: View {
