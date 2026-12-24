@@ -1,7 +1,7 @@
 import Foundation
 
 extension Book {
-    public struct TransferCandidate: Equatable, Sendable {
+    public struct TransferCandidate: Hashable, Sendable {
         public let inflowID: String
         public let outflowID: String
         public let daysApart: Int

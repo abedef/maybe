@@ -1,0 +1,221 @@
+import AppKit
+import LedgerCore
+import Observation
+import SwiftUI
+
+enum SidebarItem: Hashable {
+    case dashboard, transactions, budgets, rules
+    case account(String)
+}
+
+enum Sheet: Identifiable, Hashable {
+    case newAccount
+    case editAccount(String)
+    case newTransaction(accountID: String?)
+    case newTrade(accountID: String)
+    case balance(accountID: String, entryID: String?)
+    case rule(String?)
+    case importFile
+
+    var id: Self { self }
+}
+
+/// Holds the open book. Every change goes through `perform`, which saves before it shows anything.
+@MainActor @Observable
+final class AppModel {
+    private(set) var snapshot: Snapshot?
+    var section: SidebarItem? = .dashboard
+    var sheet: Sheet?
+    var filter = TransactionFilter()
+    /// Prefills the next new rule.
+    var ruleDraft: Rule?
+    var errorMessage: String?
+    private(set) var isUpdatingRates = false
+    private(set) var rateProblem: String?
+
+    @ObservationIgnored var undoManager: UndoManager?
+    @ObservationIgnored private let store: Store?
+    @ObservationIgnored private var dayObserver: NSObjectProtocol?
+
+    init(store: Store?, book: Book?) {
+        self.store = store
+        snapshot = book.map { Snapshot(book: $0) }
+        dayObserver = NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let book = self.snapshot?.book else { return }
+                self.snapshot = Snapshot(book: book)
+                self.updateRates()
+            }
+        }
+    }
+
+    static let folder: URL = {
+        if let path = ProcessInfo.processInfo.environment["PERHAPS_FOLDER"] { return URL(fileURLWithPath: path, isDirectory: true) }
+        return URL.applicationSupportDirectory.appending(path: "Perhaps", directoryHint: .isDirectory)
+    }()
+
+    static func launch() -> AppModel {
+        if Screenshots.requestedFolder != nil {
+            let model = AppModel(store: nil, book: try? DemoData.book())
+            Screenshots.model = model
+            return model
+        }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let store = try Store(path: folder.appending(path: "Ledger.sqlite").path(percentEncoded: false))
+            let model = AppModel(store: store, book: try store.load())
+            model.updateRates()
+            return model
+        } catch {
+            // Running on without a file would lose whatever the user enters.
+            let alert = NSAlert()
+            alert.alertStyle = .critical
+            alert.messageText = "Your ledger could not be opened."
+            alert.informativeText = "\(error.localizedDescription)\n\nThe file is in \(folder.path(percentEncoded: false)). It has not been changed."
+            alert.addButton(withTitle: "Quit")
+            alert.runModal()
+            exit(1)
+        }
+    }
+
+    var hasAccounts: Bool { !(snapshot?.book.accounts.isEmpty ?? true) }
+
+    var selectedAccountID: String? {
+        if case .account(let id)? = section { return id } else { return nil }
+    }
+
+    // MARK: Changing the book
+
+    /// Applies a change, saves it and makes it undoable. Returns false, with an alert, if it could not.
+    @discardableResult
+    func perform(_ name: String, _ change: (inout Book) throws -> Void) -> Bool {
+        guard let old = snapshot else { return false }
+        var book = old.book
+        do {
+            try change(&book)
+            guard book != old.book else { return true }
+            try replace(old.book, with: book)
+            registerUndo(name, old: old.book)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private func replace(_ old: Book?, with book: Book) throws {
+        try store?.save(book, replacing: old)
+        snapshot = Snapshot(book: book, previous: snapshot)
+        if let id = selectedAccountID, book.accounts[id] == nil { section = .dashboard }
+    }
+
+    private func registerUndo(_ name: String, old: Book) {
+        undoManager?.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated {
+                guard let current = model.snapshot?.book else { return }
+                // Fetched prices and rates are not the user's doing, so undo leaves them in place.
+                var restored = old
+                restored.rates = current.rates
+                do {
+                    try model.replace(current, with: restored)
+                    model.registerUndo(name, old: current)
+                } catch {
+                    model.errorMessage = error.localizedDescription
+                }
+            }
+        }
+        undoManager?.setActionName(name)
+    }
+
+    /// Replaces everything: first launch, demo data, or data brought over from Maybe.
+    @discardableResult
+    func open(_ book: Book) -> Bool {
+        do {
+            try replace(snapshot?.book, with: book)
+            undoManager?.removeAllActions()
+            section = .dashboard
+            filter = TransactionFilter()
+            updateRates()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    // MARK: Exchange rates
+
+    func updateRates() {
+        guard let snapshot, store != nil, !isUpdatingRates else { return }
+        let requests = RateService.needed(snapshot)
+        guard !requests.isEmpty else { return }
+        isUpdatingRates = true
+        rateProblem = nil
+        Task {
+            var fetched: [ExchangeRate] = []
+            for request in requests {
+                do { fetched += try await RateService().fetch(request) } catch { rateProblem = error.localizedDescription }
+            }
+            isUpdatingRates = false
+            guard !fetched.isEmpty, let current = self.snapshot?.book else { return }
+            var book = current
+            for rate in fetched { book.rates.put(rate) }
+            do { try replace(current, with: book) } catch { errorMessage = error.localizedDescription }
+        }
+    }
+
+    // MARK: Files
+
+    func exportData() {
+        guard let snapshot else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Export Here"
+        panel.message = "A new folder with your data as CSV and JSON files will be made here."
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        do {
+            var folder = parent.appending(path: "Perhaps Export \(Day.today)", directoryHint: .isDirectory)
+            var number = 2
+            while FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) {
+                folder = parent.appending(path: "Perhaps Export \(Day.today) \(number)", directoryHint: .isDirectory)
+                number += 1
+            }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            for (name, text) in Archive.export(snapshot) {
+                try text.write(to: folder.appending(path: name), atomically: true, encoding: .utf8)
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([folder])
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func backUp() {
+        guard let store else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Perhaps Backup \(Day.today).sqlite"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            // SQLite refuses to write over a file; the panel has already asked about replacing it.
+            if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) { try FileManager.default.removeItem(at: url) }
+            try store.backUp(to: url.path(percentEncoded: false))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Asks for the `all.ndjson` file of a Maybe export and reads it. nil when cancelled or unreadable.
+    func chooseMaybeExport(currency: String) -> Book? {
+        let panel = NSOpenPanel()
+        panel.message = "Choose all.ndjson from an unzipped Maybe data export."
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        do {
+            return try Archive.read(String(contentsOf: url, encoding: .utf8), currency: currency)
+        } catch {
+            errorMessage = error.localizedDescription
+            return nil
+        }
+    }
+}
