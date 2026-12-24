@@ -264,14 +264,37 @@ public final class SyncFile {
             CREATE TABLE IF NOT EXISTS rows (name TEXT PRIMARY KEY, server TEXT, base TEXT, system TEXT);
             CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             """)
-        for cells in try database.run("SELECT * FROM rows") {
-            let row = Row(table: "rows", cells: cells)
-            guard let key = SyncKey(name: try row.text("name")) else { continue }
-            rows[key] = Known(server: row.optionalText("server") == nil ? nil : try row.json("server"),
-                              base: row.optionalText("base") == nil || row.optionalText("base") == SyncFile.sameAsServer ? nil : try row.json("base"),
-                              system: row.optionalText("system").flatMap { Data(base64Encoded: $0) })
-            if row.optionalText("base") == SyncFile.sameAsServer { rows[key]?.base = rows[key]?.server }
+        rows = try SyncFile.decode(try database.run("SELECT * FROM rows"))
+    }
+
+    /// Reading the JSON takes most of the time it takes to open a large file, so all cores share it.
+    private static func decode(_ cells: [[String: SQLValue]]) throws -> [SyncKey: Known] {
+        let size = 500
+        var parts = [Result<[(SyncKey, Known)], Error>](repeating: .success([]), count: (cells.count + size - 1) / size)
+        parts.withUnsafeMutableBufferPointer { buffer in
+            // Each pass writes only its own part.
+            nonisolated(unsafe) let buffer = buffer
+            DispatchQueue.concurrentPerform(iterations: buffer.count) { part in
+                buffer[part] = Result { try cells[part * size..<min(cells.count, (part + 1) * size)].compactMap(decode) }
+            }
         }
+        var rows: [SyncKey: Known] = [:]
+        rows.reserveCapacity(cells.count)
+        for part in parts { for (key, known) in try part.get() { rows[key] = known } }
+        return rows
+    }
+
+    private static func decode(_ cells: [String: SQLValue]) throws -> (SyncKey, Known)? {
+        let row = Row(table: "rows", cells: cells)
+        guard let key = SyncKey(name: try row.text("name")) else { return nil }
+        let server: SyncFields? = row.optionalText("server") == nil ? nil : try row.json("server")
+        let base: SyncFields?
+        switch row.optionalText("base") {
+        case nil: base = nil
+        case sameAsServer?: base = server
+        default: base = try row.json("base")
+        }
+        return (key, Known(server: server, base: base, system: row.optionalText("system").flatMap { Data(base64Encoded: $0) }))
     }
 
     // MARK: Settings
