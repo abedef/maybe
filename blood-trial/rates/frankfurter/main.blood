@@ -1,0 +1,55 @@
+namespace rates.frankfurter
+
+const USAGE: str = """
+usage: fetch-rates FILE FROM TO CODE...
+  Puts the rates of the euro in each CODE, from FROM to TO (YYYY-MM-DD), in the SQLite file FILE,
+  which is made if it is not there. Do not point it at the app's ledger.
+"""
+
+/// Fetches real rates over Blood's own TLS. For trying the source by hand; the app will call
+/// `rates.import` itself.
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let args: Vec<str> = std.os.args()
+        if args.len() < 4 { return say(USAGE, 2) }
+        try {
+            provide {
+                sql.sqlite.Open(args[0], .{}), rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, Frankfurter
+            } {
+                sql.migrate(rates.migrations())?
+                let pivot = money.Code.of(rates.PIVOT)?
+                let wanted = [money.Code.of(name)? for name in args[3..]]
+                let first = std.time.days_from_civil(std.time.parse_date(args[1])?)
+                let last = std.time.days_from_civil(std.time.parse_date(args[2])?)
+                let r = rates.import(rates.Order { base: pivot, wanted: wanted.clone(), first, last })?
+                print("${r.saved.written} written, ${r.saved.unchanged} unchanged, ${r.requests} requests, ${r.unserved.len()} not served, ${r.silent.len()} without rates")
+                provide { rates.Rates.Over(pivot) } {
+                    for code in wanted { print("1 ${code.to_str()} = ${describe(rates.Rates.rate(code, pivot, last)?)} ${rates.PIVOT}") }
+                }
+            }
+            0
+        } catch {
+            rates.SourceError.Unreachable { reason } => say("no answer: $reason", 1)
+            rates.SourceError.Refused { status, reason } => say("refused with status $status: $reason", 1)
+            rates.SourceError.Unreadable { reason } => say("unreadable answer: $reason", 1)
+            money.UnknownCurrency { code } => say("there is no currency $code", 2)
+            std.Malformed { .. } => say(USAGE, 2)
+            money.InvalidTable { reason } => say("currency table: $reason", 1)
+            rates.Refusal.Unavailable { detail } => say(detail, 1)
+            rates.Refusal.BadDay { .. } | rates.Refusal.SameCurrency { .. } => say(USAGE, 2)
+            other => say(std.text.show(other), 1)
+        }
+    }
+}
+
+priv fn describe(a: rates.Answer) -> str {
+    let .Some(rate) = a.rate() else { return "(unknown)" }
+    if a.age() > 0 { "${rate.value().to_str()} (${a.age()} days old)" } else { rate.value().to_str() }
+}
+
+priv fn say(text: str, status: u8) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    status
+}
+
+priv fn print(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$text\n") ?? () }

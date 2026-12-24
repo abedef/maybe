@@ -1,0 +1,16 @@
+namespace rates
+
+/// Every currency of the Rails app, from `currencies_data.blood`.
+pub fn all_currencies() -> money.CurrencyTable fails { money.InvalidTable } { money.CurrencyTable.from_json(CURRENCIES_JSON)? }
+
+/// `money.Currencies` with all of them, compiled into the program: there is no file to ship.
+pub layer AllCurrencies: money.Currencies fails { money.InvalidTable } {
+    let table: money.CurrencyTable = all_currencies()?
+    fn get(code: money.Code) -> money.Currency fails { money.UnknownCurrency } { table.get(code)? }
+    fn contains(code: money.Code) -> bool { table.contains(code) }
+    fn len() -> u64 { table.len() }
+    fn all() -> Vec<money.Currency> { table.to_vec() }
+}
+
+/// The currency everything is fetched against and crossed through: the one central banks here quote.
+pub const PIVOT: str = "EUR"

@@ -1,0 +1,163 @@
+/// One body of expectations, run against the quotes in memory and the quotes in SQLite.
+namespace rates
+
+/// Days 10 to 14 are a week: nothing is fetched on 12 and 13.
+priv const WEEK: [str; 6] = ["EUR/USD 10 1.25", "EUR/GBP 10 0.8", "EUR/USD 11 1.2", "EUR/USD 14 1.6", "EUR/GBP 14 0.4", "EUR/JPY 14 150"]
+
+priv fn check_rates() needs { Rates, Quotes, money.Currencies, std.test.Asserts } fails { Refusal } {
+    // Nothing is known, and it says so. The same currency needs nothing to be known.
+    assert asked("EUR", "USD", 10)? == "missing" && asked("USD", "GBP", 10)? == "missing"
+    assert asked("USD", "USD", 10)? == "same" && Rates.rate(code("JPY"), code("JPY"), std.i64.MIN)?.rate() == .Some(Rate.ONE)
+
+    assert Quotes.put(quotes(WEEK))? == Saved { written: 6 }
+
+    // The three routes, on the day itself.
+    assert asked("EUR", "USD", 10)? == "1.25 quoted"
+    assert asked("USD", "EUR", 10)? == "0.8 inverted"
+    assert asked("USD", "GBP", 10)? == "0.64 crossed"
+    assert asked("GBP", "USD", 10)? == "1.5625 crossed"
+    assert asked("USD", "JPY", 14)? == "93.75 crossed"
+
+    // Carried forward, with the day it is from. A cross is as old as its older half.
+    assert asked("EUR", "USD", 13)? == "1.2 quoted, day 11, 2 old"
+    assert asked("USD", "EUR", 12)? == "0.8333333333333 inverted, day 11, 1 old"
+    assert asked("USD", "GBP", 11)? == "0.6666666666667 crossed, day 10, 1 old"
+    assert asked("GBP", "USD", 11)? == "1.5 crossed, day 10, 1 old"
+    assert asked("EUR", "USD", 1000)? == "1.6 quoted, day 14, 986 old"
+
+    // Never from the future.
+    assert asked("EUR", "USD", 9)? == "missing" && asked("EUR", "JPY", 13)? == "missing" && asked("JPY", "USD", 13)? == "missing"
+
+    // Every day of a range, as if asked one by one.
+    assert [told(a) for a in Rates.daily(code("USD"), code("JPY"), 13, 15)?] == ["missing", "93.75 crossed", "93.75 crossed, day 14, 1 old"]
+    assert [told(a) for a in Rates.daily(code("EUR"), code("USD"), 9, 12)?] == ["missing", "1.25 quoted", "1.2 quoted", "1.2 quoted, day 11, 1 old"]
+    assert [told(a) for a in Rates.daily(code("USD"), code("USD"), 9, 10)?] == ["same", "same"]
+    assert Rates.daily(code("EUR"), code("USD"), 10, 9)?.is_empty()
+
+    // A rate typed for a cross stands on its day and until something later is known.
+    Rates.enter(code("GBP"), code("USD"), 11, at("2"))?
+    assert asked("GBP", "USD", 10)? == "1.5625 crossed"
+    assert asked("GBP", "USD", 11)? == "2 quoted" && asked("USD", "GBP", 11)? == "0.5 inverted"
+    assert asked("GBP", "USD", 13)? == "2 quoted, day 11, 2 old"
+    assert asked("GBP", "USD", 14)? == "4 crossed"
+    // On the same day the pair's own rate goes before a cross.
+    Rates.enter(code("GBP"), code("USD"), 14, at("3"))?
+    assert asked("GBP", "USD", 14)? == "3 quoted"
+
+    // Typed the other way round it is still the one rate of that pair and day.
+    Rates.enter(code("USD"), code("GBP"), 14, at("0.25"))?
+    assert asked("GBP", "USD", 14)? == "4 inverted" && asked("USD", "GBP", 14)? == "0.25 quoted"
+
+    // A fetched rate does not replace a typed one; a typed one replaces any.
+    Rates.enter(code("EUR"), code("USD"), 14, at("1.7"))?
+    assert Quotes.put(quotes(["EUR/USD 14 1.6", "EUR/GBP 14 0.4", "EUR/USD 15 1.8", "EUR/GBP 10 0.9"]))? == Saved { written: 2, unchanged: 1, kept_manual: 1 }
+    assert asked("EUR", "USD", 14)? == "1.7 quoted" && asked("EUR", "GBP", 10)? == "0.9 quoted" && asked("EUR", "USD", 15)? == "1.8 quoted"
+    assert Quotes.put(quotes(["EUR/USD 14 1.7 !"]))? == Saved { unchanged: 1 }
+    // The same number is another statement when it is turned round.
+    assert Quotes.put(quotes(["USD/EUR 15 1.8"]))? == Saved { written: 1 }
+    assert asked("USD", "EUR", 15)? == "1.8 quoted"
+    // Of two for one day the later one counts.
+    assert Quotes.put(quotes(["EUR/USD 16 1.1", "EUR/USD 16 1.3"]))? == Saved { written: 2 }
+    assert asked("EUR", "USD", 16)? == "1.3 quoted"
+
+    // Only what was typed can be taken back, either way round, and only that day.
+    assert Rates.forget(code("USD"), code("EUR"), 14)?
+    assert asked("EUR", "USD", 14)? == "1.2 quoted, day 11, 3 old"
+    assert !Rates.forget(code("EUR"), code("USD"), 14)? && !Rates.forget(code("EUR"), code("USD"), 11)? && !Rates.forget(code("CAD"), code("SEK"), 1)?
+    assert asked("EUR", "USD", 11)? == "1.2 quoted"
+
+    // Refusals, none of which changes anything, not even what came before in the same list.
+    let before = Quotes.history(Pair.of(code("EUR"), code("USD")), 0, 100)?
+    let usd = code("USD")
+    assert (try Rates.enter(usd, usd, 10, at("2"))).err() == .Some(Refusal.SameCurrency { code: usd })
+    for day in [FIRST_DAY - 1, LAST_DAY + 1] {
+        assert (try Quotes.put([quote("EUR/USD 50 9"), Quote { day, ..quote("EUR/USD 0 1") }])).err() == .Some(Refusal.BadDay { day })
+    }
+    assert Quotes.history(Pair.of(usd, code("EUR")), 0, 100)? == before
+    assert Quotes.put([Quote { day: FIRST_DAY, ..quote("EUR/CAD 0 1") }, Quote { day: LAST_DAY, ..quote("EUR/CAD 0 2") }])? == Saved { written: 2 }
+    assert asked("EUR", "CAD", LAST_DAY - 1)? == "1 quoted, day $FIRST_DAY, ${LAST_DAY - 1 - FIRST_DAY} old"
+}
+
+/// `history` starts at the last quote on or before the first day, which may be long before it.
+priv fn check_history() needs { Quotes, money.Currencies, std.test.Asserts } fails { Refusal } {
+    let _ = Quotes.put(quotes(["EUR/USD 14 4", "EUR/USD 2 1", "EUR/USD 10 3", "EUR/USD 6 2", "EUR/GBP 5 9"]))?
+    let pair = Pair.of(code("USD"), code("EUR"))
+    let cases: Vec<(i64, i64, str)> = [(6, 10, "6 10"), (7, 9, "6"), (0, 1, ""), (0, 2, "2"), (3, 100, "2 6 10 14"), (100, 100, "14"), (10, 10, "10")]
+    for (first, last, days) in cases {
+        assert std.text.join(["${q.day}" for q in Quotes.history(pair, first, last)?], " ") == days
+    }
+}
+
+test "contract: quotes in memory" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } { check_rates()? }
+    }
+    provide { AllCurrencies, Quotes.Memory } { check_history()? }
+}
+
+test "contract: quotes in SQLite" {
+    provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+        sql.migrate(migrations())?
+        provide { Rates.Over(code(PIVOT)) } { check_rates()? }
+    }
+    provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+        sql.migrate(migrations())?
+        check_history()?
+    }
+}
+
+/// Generated work, with everything it answered.
+priv fn session(seed: u64) -> Vec<str> needs { Quotes, Rates, money.Currencies } fails { Refusal } {
+    let t = std.tape.fresh(seed)
+    let names = ["EUR", "USD", "GBP", "JPY"]
+    let out: Vec<str> = []
+    for _ in 0..30 {
+        let from = code(names[t.pick(4)])
+        let to = code(names[t.pick(4)])
+        let day = t.int_span(1, 12)
+        match t.pick(4) {
+            0 => {
+                let given = [Quote { from, to, day: day + i, rate: Rate.nearest(decimal.Decimal.from_i64_scale(t.int_span(1, 3), 1) ?? decimal.Decimal.ONE) ?? Rate.ONE, origin: if t.pick(3) == 0 { .Manual } else { .Fetched } } for i in 0..t.int_span(1, 4)]
+                out.push(std.text.show(try Quotes.put(given)))
+            }
+            1 => out.push("${Rates.forget(from, to, day)?}")
+            _ => for a in Rates.daily(from, to, day, day + 3)? { out.push(told(a)) }
+        }
+    }
+    out
+}
+
+test "contract: both answer generated work alike" {
+    for seed in 0u64..60 {
+        let memory = provide { AllCurrencies, Quotes.Memory } {
+            provide { Rates.Over(code(PIVOT)) } { session(seed)? }
+        }
+        let file = provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+            sql.migrate(migrations())?
+            provide { Rates.Over(code(PIVOT)) } { session(seed)? }
+        }
+        assert (seed, memory) == (seed, file)
+    }
+}
+
+test "an answer can be refused for its age" {
+    let old = Answer.Carried { rate: at("2"), route: .Quoted, day: 3, age: 4 }
+    assert old.within(4) == old && old.within(3) == .Missing && old.age() == 4 && old.rate() == .Some(at("2"))
+    let fresh = Answer.OnDay { rate: at("2"), route: .Quoted }
+    assert fresh.within(0) == fresh && fresh.age() == 0 && fresh.rate() == .Some(at("2"))
+    assert Answer.Same.within(0) == .Same && Answer.Missing.within(9) == .Missing && Answer.Missing.rate().is_none()
+}
+
+test "the smallest and largest quotes still cross and turn round to thirteen digits" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD 1 0.00000001", "EUR/GBP 1 100000000", "EUR/USD 2 0.00000001234567890123", "EUR/GBP 2 99999999.12345", "JPY/EUR 4 100000000", "GBP/EUR 4 0.00000001"]))?
+            assert asked("USD", "GBP", 1)? == "10000000000000000 crossed" && asked("GBP", "USD", 1)? == "0.0000000000000001 crossed"
+            assert asked("GBP", "USD", 2)? == "0.0000000000000001234567900945 crossed"
+            assert asked("USD", "EUR", 2)? == "81000000.72903 inverted"
+            assert asked("GBP", "EUR", 2)? == "0.00000001000000008766 inverted"
+            // Both halves of a cross turned round.
+            assert asked("GBP", "JPY", 4)? == "0.0000000000000001 crossed" && asked("JPY", "GBP", 4)? == "10000000000000000 crossed"
+        }
+    }
+}

@@ -1,0 +1,57 @@
+namespace rates
+
+/// Nothing is known about what `from` was worth in `to` on or before `day`.
+@derive(Copy, Eq, Show)
+pub struct NoRate { pub from: money.Code, pub to: money.Code, pub day: i64 }
+
+/// An amount in its new currency, and what it was converted with.
+@derive(Eq, Show)
+pub struct Converted { pub amount: money.Money, pub with: Answer }
+
+/// `m` in `to` at the rate of `day`, rounded once to four places (see `Rate.convert`). An amount
+/// that is already in `to` is not touched.
+pub fn convert(m: money.Money, to: money.Code, day: i64) -> Converted needs { Rates } fails { NoRate, Refusal, std.Overflow } {
+    let with = Rates.rate(m.currency, to, day)?
+    if with is .Same { return Converted { amount: m, with } }
+    let .Some(rate) = with.rate() else { fail NoRate { from: m.currency, to, day } }
+    Converted { amount: money.Money.new(rate.convert(m.amount)?, to), with }
+}
+
+/// An amount on a day.
+@derive(Copy, Eq, Show)
+pub struct Point { pub day: i64, pub amount: decimal.Decimal }
+
+/// A series in its new currency.
+@derive(Eq, Show)
+pub struct ConvertedSeries {
+    /// The points that could be converted, in the order given.
+    pub points: Vec<Point>
+    /// The days of those that could not, because no rate is known that early. A chart must say so
+    /// or start later; it must not draw them.
+    pub missing: Vec<i64>
+    /// The age in days of the oldest rate used.
+    pub oldest: i64
+}
+
+/// Each point at the rate of its own day. The points may be in any order.
+pub fn convert_series(points: [Point], from: money.Code, to: money.Code) -> ConvertedSeries needs { Rates } fails { Refusal, std.Overflow } {
+    let done = ConvertedSeries { points: [], missing: [], oldest: 0 }
+    if points.is_empty() { return done }
+    let first = points[0].day
+    let last = first
+    for p in points {
+        first = std.num.min(first, p.day)
+        last = std.num.max(last, p.day)
+    }
+    let answers = Rates.daily(from, to, first, last)?
+    for p in points {
+        let with = answers[(p.day - first).to_u64()]
+        let .Some(rate) = with.rate() else {
+            done.missing.push(p.day)
+            continue
+        }
+        done.points.push(Point { day: p.day, amount: if with is .Same { p.amount } else { rate.convert(p.amount)? } })
+        done.oldest = std.num.max(done.oldest, with.age())
+    }
+    done
+}

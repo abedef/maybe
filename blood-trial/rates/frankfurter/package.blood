@@ -1,0 +1,15 @@
+Package {
+    name: "rates.frankfurter"
+    version: "0.1.0"
+    entry: "rates.frankfurter.main"
+    deps: [
+        Dep { name: "balance", source: .Path { path: "../../balance" } }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "money", source: .Path { path: "../../money" } }
+        Dep { name: "rates", source: .Path { path: ".." }, caps: [.Clock] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

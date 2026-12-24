@@ -1,0 +1,105 @@
+namespace rates
+
+/// What a `Source.Watched` was asked.
+priv service Asked { fn all() -> Vec<str>; }
+
+priv fn new_log() -> Shared<Mutex<Vec<str>>> { Shared.new_mutex<Vec<str>>([]) }
+
+/// A source that remembers what it was asked, and fails for days from `broken_from` on.
+priv layer Source.Watched(move quotes: Vec<Quote>, broken_from: i64): Source, Asked {
+    let log: Shared<Mutex<Vec<str>>> = new_log()
+    fn all() -> Vec<str> { log.with_mutex { l => l.clone() } }
+    fn serves() -> Vec<money.Code> fails { SourceError } {
+        let codes: Vec<money.Code> = []
+        for q in quotes { if !codes.contains(q.to) { codes.push(q.to) } }
+        codes
+    }
+    fn between(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> Vec<Quote> fails { SourceError } {
+        log.with_mutex { l => l.push("${std.text.join([c.to_str() for c in wanted], "+")} $first..$last") }
+        if last >= broken_from { fail .Unreachable { reason: "cut off" } }
+        // More than was asked for: the importer must not let it in.
+        quotes.clone()
+    }
+}
+
+priv const TODAY: i64 = 1000
+
+priv fn order(wanted: [str], first: i64, last: i64) -> Order needs { money.Currencies } {
+    Order { base: code(PIVOT), wanted: [code(w) for w in wanted], first, last }
+}
+
+priv fn days_of(name: str) -> Vec<i64> needs { Quotes, money.Currencies } fails { Refusal } {
+    [q.day for q in Quotes.history(Pair.of(code(PIVOT), code(name)), 0, 5000)?]
+}
+
+/// A quote of the dollar on every day from 1 to `last`.
+priv fn every_day(last: i64) -> Vec<Quote> needs { money.Currencies, std.test.Asserts } {
+    let lines = ["EUR/USD $d 1.${d}1" for d in 1..=last]
+    quotes(lines)
+}
+
+test "a range is filled with what the source says, a week early, and never past today" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+        provide { Source.Memory(quotes(["EUR/USD 92 1.1", "EUR/USD 93 1.2", "EUR/USD 101 1.3", "EUR/USD 104 1.4", "EUR/GBP 1001 0.8", "EUR/JPY 100 150"])), Rates.Over(code(PIVOT)) } {
+            let r = import(order(["USD", "GBP", "USD", "EUR", "SEK"], 100, 5000))?
+            assert r.saved == Saved { written: 3 } && r.requests == 3
+            assert r.unserved == [code("SEK")] && r.silent == [code("GBP")]
+            // Day 92 is more than a week before day 100. Gaps have no rows; reading carries over them.
+            assert days_of("USD")? == [93, 101, 104] && days_of("GBP")?.is_empty() && days_of("JPY")?.is_empty()
+            assert asked("EUR", "USD", 100)? == "1.2 quoted, day 93, 7 old" && asked("EUR", "USD", 103)? == "1.3 quoted, day 101, 2 old"
+        }
+    }
+}
+
+test "only what is missing or still settling is asked for, a year at a time" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+        provide { Source.Watched(every_day(1000), std.i64.MAX) } {
+            let r = import(order(["USD"], 100, 900))?
+            assert r == Report { saved: Saved { written: 808 }, requests: 3 }
+            // All there: not one request.
+            assert import(order(["USD"], 100, 900))? == Report {}
+            // Days up to a week before today are settled; the newer ones are asked for again.
+            assert import(order(["USD"], 900, 993))?.saved == Saved { written: 93 }
+            assert import(order(["USD"], 900, 993))? == Report {}
+            assert import(order(["USD"], 900, 994))?.saved == Saved { written: 1 }
+            assert import(order(["USD"], 900, 994))?.saved == Saved { unchanged: 1 }
+            assert import(Order { refresh: true, ..order(["USD"], 107, 110) })?.saved == Saved { unchanged: 11 }
+            // Nothing to ask about.
+            assert import(order(["USD"], 1001, 2000))? == Report {} && import(order(["USD"], 50, 40))? == Report {}
+            assert import(order(["EUR"], 1, 40))? == Report {} && import(order([], 1, 40))? == Report {}
+            assert Asked.all() == [
+                "USD 93..458", "USD 459..824", "USD 825..900",
+                "USD 901..993", "USD 994..994", "USD 994..994", "USD 100..110",
+            ]
+        }
+    }
+}
+
+test "an import that breaks off keeps the years it has, and doing it again adds the rest" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+        provide { Source.Watched(every_day(900), 500) } {
+            let kept: Option<Report> = try import(order(["USD"], 8, 800))
+            assert kept.is_none()
+            assert days_of("USD")?.len() == 366 && Asked.all() == ["USD 1..366", "USD 367..732"]
+        }
+        provide { Source.Watched(every_day(900), std.i64.MAX) } {
+            assert import(order(["USD"], 8, 800))?.saved == Saved { written: 800 - 366 } && Asked.all() == ["USD 367..732", "USD 733..800"]
+        }
+    }
+}
+
+test "a typed rate survives importing, and a revised one is taken" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(12) } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Rates.enter(code("USD"), code("EUR"), 11, at("0.5"))?
+            provide { Source.Memory(quotes(["EUR/USD 11 1.1", "EUR/USD 12 1.2 !"])) } {
+                assert import(order(["USD"], 11, 12))?.saved == Saved { written: 1, kept_manual: 1 }
+            }
+            // Whatever the source calls it, what comes from a source is fetched: it can be revised.
+            provide { Source.Memory(quotes(["EUR/USD 11 1.1", "EUR/USD 12 1.3"])) } {
+                assert import(order(["USD"], 11, 12))?.saved == Saved { written: 1, kept_manual: 1 }
+            }
+            assert asked("USD", "EUR", 11)? == "0.5 quoted" && asked("EUR", "USD", 12)? == "1.3 quoted"
+        }
+    }
+}

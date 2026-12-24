@@ -1,0 +1,131 @@
+namespace rates
+
+/// Why the outside world gave no rates.
+@derive(Eq, Show)
+pub enum SourceError {
+    /// No answer: no network, no name, no secure connection, too slow.
+    Unreachable { reason: str }
+    /// It answered, but not with rates.
+    Refused { status: u16, reason: str }
+    /// Something other than rates in the expected form.
+    Unreadable { reason: str }
+}
+
+/// Where new rates come from.
+pub service Source {
+    /// The currencies it knows that we know too.
+    fn serves() -> Vec<money.Code> fails { SourceError };
+    /// What one `base` was worth in each of `wanted`, from `first` to `last`, in any order. Days it
+    /// knows nothing about are left out.
+    fn between(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> Vec<Quote> fails { SourceError };
+}
+
+/// A source that knows exactly `quotes`.
+pub layer Source.Memory(move quotes: Vec<Quote>): Source {
+    fn serves() -> Vec<money.Code> {
+        let codes: Vec<money.Code> = []
+        for q in quotes { if !codes.contains(q.to) { codes.push(q.to) } }
+        codes
+    }
+    fn between(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> Vec<Quote> {
+        [q for q in quotes if q.from == base && wanted.any({ c => c == q.to }) && q.day >= first && q.day <= last]
+    }
+}
+
+/// Asks for every rate from `first` to `last`, both included.
+pub struct Order {
+    /// What to ask against, the same as the pivot of `Rates.Over`.
+    pub base: money.Code
+    pub wanted: Vec<money.Code>
+    pub first: i64
+    /// Days after today are left out.
+    pub last: i64
+    /// Ask again for days that are already stored.
+    pub refresh: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Report {
+    pub saved: Saved = Saved {}
+    /// How often the source was asked for rates.
+    pub requests: u64 = 0
+    /// The source does not know these. Only filled in when there was something to ask.
+    pub unserved: Vec<money.Code> = []
+    /// The source knows these, but they still have no rate by the last day.
+    pub silent: Vec<money.Code> = []
+}
+
+/// The days before the first that are asked for as well, so that a range that opens on a holiday has
+/// a rate to carry forward.
+pub const LEAD_DAYS: i64 = 7
+
+/// Rates this recent are asked for again: a source revises them as more banks report.
+pub const SETTLING_DAYS: i64 = 7
+
+/// The most days one request covers. Each is stored before the next is made, so an import that
+/// breaks off keeps what it has.
+pub const CHUNK_DAYS: i64 = 366
+
+/// Fills a range of days. Only what the source says is stored: a day it leaves out has no row, and
+/// `Rates` carries the day before it forward when asked. Doing it again changes nothing, unless the
+/// source has changed its mind. Manual rates are left alone.
+pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar } fails { SourceError, Refusal } {
+    let today = balance.Calendar.today()
+    let last = std.num.min(order.last, std.num.min(today, LAST_DAY))
+    let start = std.num.max(order.first, FIRST_DAY + LEAD_DAYS) - LEAD_DAYS
+    let report = Report {}
+    if order.first > last { return report }
+
+    let open: Vec<Open> = []
+    for code in order.wanted {
+        if code == order.base || open.any({ o => o.code == code }) { continue }
+        open.push(Open { code, days: unsettled(order, code, start, last, today)? })
+    }
+    if !open.any({ o => o.days.is_some() }) { return report }
+
+    let served = Source.serves()?
+    report.unserved = [o.code for o in open if !served.contains(o.code)]
+    open.retain { o => served.contains(o.code) }
+    let asked = [o.code for o in open if o.days.is_some()]
+    let span: Option<(i64, i64)> = .None
+    for o in open {
+        let .Some(d) = o.days else { continue }
+        let known = span ?? d
+        span = .Some((std.num.min(known.0, d.0), std.num.max(known.1, d.1)))
+    }
+    if span is .Some((from, until)) {
+        while from <= until {
+            let end = std.num.min(from + CHUNK_DAYS - 1, until)
+            let told = Source.between(order.base, asked, from, end)?
+            report.requests += 1
+            let fresh = [Quote { origin: .Fetched, ..q } for q in told if q.from == order.base && asked.contains(q.to) && q.day >= from && q.day <= end]
+            report.saved = report.saved.plus(Quotes.put(fresh)?)
+            from = end + 1
+        }
+    }
+    for o in open {
+        if Quotes.history(Pair.of(order.base, o.code), last, last)?.is_empty() { report.silent.push(o.code) }
+    }
+    report
+}
+
+/// A currency and the first and last day it has to be asked for, if any.
+@derive(Copy)
+priv struct Open { code: money.Code, days: Option<(i64, i64)> }
+
+priv fn unsettled(order: Order, code: money.Code, start: i64, last: i64, today: i64) -> Option<(i64, i64)> needs { Quotes } fails { Refusal } {
+    let known: Set<i64> = Set.new()
+    if !order.refresh {
+        for q in Quotes.history(Pair.of(order.base, code), start, last)? { let _ = known.insert(q.day) }
+    }
+    let days: Option<(i64, i64)> = .None
+    for day in start..=last {
+        if known.contains(day) && day <= today - SETTLING_DAYS { continue }
+        days = .Some(((days ?? (day, day)).0, day))
+    }
+    days
+}
+
+priv fn Saved.plus(a: Saved, b: Saved) -> Saved {
+    Saved { written: a.written + b.written, unchanged: a.unchanged + b.unchanged, kept_manual: a.kept_manual + b.kept_manual }
+}

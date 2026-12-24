@@ -1,0 +1,136 @@
+/// The ported calculators, unchanged, on `Rates`.
+namespace rates
+
+// Day 11 is the last with rates before days 12 and 13, a weekend. Everything is quoted against the
+// euro, so a calculator working in dollars always needs an inverse or a cross.
+priv const BOOK: [str; 4] = ["EUR/USD 10 1.25", "EUR/GBP 10 0.5", "EUR/USD 11 1.6", "EUR/GBP 11 0.8"]
+
+priv fn spent(day: i64, amount: str, currency: str) -> balance.Entry {
+    balance.Entry { kind: .Transaction, date: day, amount: dec(amount), currency: currency.clone() }
+}
+
+test "balance: a weekend entry in another currency moves the account at Friday's rate" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(13) } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForBalance } {
+            let account = balance.Account { kind: .Depository, currency: "USD" }
+            let opening = balance.Entry { kind: .OpeningAnchor, date: 9, amount: dec("1000"), currency: "USD" }
+            // 10 EUR at 1.25, 8 GBP at 2 dollars, 10 EUR at 1.6.
+            let entries = [opening, spent(10, "10", "EUR"), spent(11, "8", "GBP"), spent(13, "10", "eur")]
+            let rows = balance.forward(account, entries, [])?
+            assert [r.balance.to_str() for r in rows] == [dec("1000").to_str(), "987.5000", "971.5000", "971.5000", "955.5000"]
+            Gaps.check()?
+        }
+    }
+}
+
+test "balance: an entry with no rate is counted at 1 by the calculator, and reported here" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(13) } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForBalance } {
+            let account = balance.Account { kind: .Depository, currency: "USD" }
+            let entries = [spent(9, "10", "EUR"), spent(10, "10", "CAD"), spent(10, "10", "CAD"), spent(10, "10", "GALLEON")]
+            let _ = balance.forward(account, entries, [])?
+            let gaps: Vec<Gap> = [
+                Gap { from: "EUR", to: "USD", day: 9, reason: .Unknown },
+                Gap { from: "CAD", to: "USD", day: 10, reason: .Unknown },
+                Gap { from: "GALLEON", to: "USD", day: 10, reason: .NotACurrency },
+            ]
+            assert Gaps.all() == gaps && (try Gaps.check()).err() == .Some(Incomplete { gaps: gaps.clone() })
+        }
+    }
+}
+
+test "holding: a share priced in euros is worth dollars" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(12) } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForMoney, holding.SecurityPrices.Empty } {
+            let trades = [holding.Trade { security: "A", date: 11, qty: dec("2"), price: money.Money.new(dec("10"), code("EUR")) }]
+            let rows = holding.forward(holding.Account { currency: code("USD") }, trades)?
+            // The calculator uses today's rate for every day; today is day 12, whose rate is day 11's.
+            assert rows[rows.len() - 1].amount == dec("32") && rows[rows.len() - 1].date == 12
+            Gaps.check()?
+            // Before any rate is known a price cannot be converted.
+            provide { balance.Calendar.Fixed(9) } {
+                let early = [holding.Trade { date: 9, ..trades[0].clone() }]
+                let _ = holding.forward(holding.Account { currency: code("USD") }, early)?
+            }
+            assert Gaps.all() == [Gap { from: "EUR", to: "USD", day: 9, reason: .Unknown }]
+        }
+    }
+}
+
+test "money: exchange_on converts at a carried rate" {
+    provide { AllCurrencies, Quotes.Memory } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForMoney } {
+            let price = money.Money.new(dec("8"), code("GBP"))
+            assert price.exchange_on(code("USD"), std.time.civil_from_days(13), .None)?.amount == dec("16")
+            assert (try { price.exchange_on(code("USD"), std.time.civil_from_days(9), .None)?; false } catch { money.ConversionError { .. } => true, _ => ? })
+        }
+    }
+}
+
+test "income: spending in three currencies adds up in one" {
+    provide { AllCurrencies, Quotes.Memory } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForTransfer } {
+            let all = [
+                income.Transaction { date: series.Day.from_days(10), amount: dec("5"), currency: "USD", category: .None },
+                income.Transaction { date: series.Day.from_days(12), amount: dec("10"), currency: "EUR", category: .None },
+                income.Transaction { date: series.Day.from_days(13), amount: dec("8"), currency: "GBP", category: .None },
+                income.Transaction { date: series.Day.from_days(10), amount: dec("-100"), currency: "EUR", category: .None },
+            ]
+            let t = income.totals(all, code("USD"))?
+            assert t.expense.amount == dec("37") && t.income.amount == dec("125")
+            Gaps.check()?
+        }
+    }
+}
+
+priv fn owned(id: str, currency: str, amount: str) -> sheet.Account {
+    sheet.Account { id: id.clone(), kind: .Depository, currency: currency.clone(), balance: dec(amount) }
+}
+
+test "sheet: net worth and its chart agree, also at a weekend" {
+    provide { AllCurrencies, Quotes.Memory } {
+        Quotes.put(quotes(BOOK))?
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory } {
+            let accounts = [owned("a", "USD", "100"), owned("b", "EUR", "10"), owned("c", "GBP", "8")]
+            let rates = quotes_into("USD", ["EUR", "GBP"], 10, 13)?
+            assert rates.len() == 8
+            Gaps.check()?
+            // Without a rate for the very day the sheet would count euros and pounds as dollars.
+            let today = series.Day.from_days(13)
+            let total = sheet.BalanceSheet.on(today, accounts, "USD", rates)?.net_worth()?
+            assert total.amount == dec("132")
+            let zero = dec("0")
+            let histories = [sheet.History { account: a.clone(), rows: [balance.Row {
+                date: 10, currency: a.currency.clone(), balance: a.balance, cash_balance: a.balance,
+                start_cash_balance: a.balance, start_non_cash_balance: zero, cash_inflows: zero, cash_outflows: zero,
+                non_cash_inflows: zero, non_cash_outflows: zero, net_market_flows: zero, cash_adjustments: zero,
+                non_cash_adjustments: zero, flows_factor: balance.FlowsFactor(1),
+            }] } for a in accounts]
+            let chart = sheet.net_worth_series(histories, series.Period.custom(series.Day.from_days(10), today)?, "USD", rates)?
+            assert [p.value.amount for p in chart.points] == [dec("132.5"), dec("132"), dec("132"), dec("132")]
+
+            // A day too early is left out of the list and reported.
+            assert quotes_into("USD", ["EUR", "USD"], 9, 10)?.len() == 3
+            assert Gaps.all() == [Gap { from: "EUR", to: "USD", day: 9, reason: .Unknown }]
+        }
+    }
+}
+
+test "rates that cannot be read are reported as that, not as unknown" {
+    provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+        provide { Rates.Over(code(PIVOT)), Gaps.Memory, ForBalance, ForTransfer, ForMoney } {
+            assert balance.ExchangeRates.find("EUR", "USD", 1).is_none()
+            assert transfer.ExchangeRates.find("EUR", "USD", 2).is_none()
+            assert money.Rates.find(code("EUR"), code("USD"), std.time.civil_from_days(3)).is_none()
+            assert [g.day for g in Gaps.all() if g.reason is .Refused { .. }] == [1, 2, 3]
+            // The same currency needs no table at all.
+            assert transfer.ExchangeRates.find("USD", "USD", 4) == .Some(decimal.Decimal.ONE)
+            assert Gaps.all().len() == 3
+        }
+    }
+}

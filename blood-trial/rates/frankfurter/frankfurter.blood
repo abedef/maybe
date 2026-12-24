@@ -1,0 +1,74 @@
+/// Exchange rates from https://frankfurter.dev: central bank rates, blended, for some 180
+/// currencies and most days since 1999. No key and no account.
+namespace rates.frankfurter
+
+pub const HOST: str = "https://api.frankfurter.dev"
+
+/// `rates.Source` over the HTTP client that is provided.
+pub layer Frankfurter: rates.Source needs { http.Client, money.Currencies } {
+    fn serves() -> Vec<money.Code> fails { rates.SourceError } { read_currencies(page("$HOST/v2/currencies")?)? }
+    fn between(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> Vec<rates.Quote> fails { rates.SourceError } {
+        read_rates(page(rates_url(base, wanted, first, last))?)?
+    }
+}
+
+pub fn rates_url(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> str {
+    let codes = std.text.join([c.to_str() for c in wanted], ",")
+    "$HOST/v2/rates?base=${base.to_str()}&quotes=$codes&from=${date_text(first)}&to=${date_text(last)}"
+}
+
+priv fn date_text(day: i64) -> str { std.time.format_date(std.time.civil_from_days(day)) }
+
+priv fn page(url: str) -> str needs { http.Client } fails { rates.SourceError } {
+    let reply = http.Client.get(url, http.RequestOptions {}) catch { e => fail .Unreachable { reason: e.describe() } }
+    let text = std.text.from_utf8_slice(reply.bytes()) catch { std.Malformed { .. } => fail .Unreadable { reason: "not UTF-8" } }
+    if reply.status != 200 { fail .Refused { status: reply.status, reason: complaint(text) } }
+    text
+}
+
+/// What `{"status":422,"message":"invalid currency: ZZZ"}` says, or the start of any other text.
+priv fn complaint(text: str) -> str {
+    try { std.json.Cursor.new(text).field("message")?.as_str()? } catch {
+        std.json.Bad { .. } => text[..text.floor_char_boundary(std.num.min(text.len(), 200))].clone()
+    }
+}
+
+/// The codes in `[{"iso_code":"USD", ...}, ...]` that the table of currencies has too.
+priv fn read_currencies(text: str) -> Vec<money.Code> needs { money.Currencies } fails { rates.SourceError } {
+    let codes: Vec<money.Code> = []
+    try {
+        let rows = std.json.Cursor.new(text)
+        while rows.next_elem()? is .Some(row) {
+            let name = row.field("iso_code")?.as_str()?
+            if money.Code.is_known(name) { codes.push(money.Code.of(name)?) }
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail .Unreadable { reason: "currencies, at byte $at" }
+        money.UnknownCurrency { code } => fail .Unreadable { reason: "currency $code" }
+    }
+    codes
+}
+
+/// `[{"date":"2026-12-15","base":"EUR","quote":"USD","rate":1.0749}, ...]`. A number goes from its
+/// digits to a decimal; there is no float on the way.
+priv fn read_rates(text: str) -> Vec<rates.Quote> needs { money.Currencies } fails { rates.SourceError } {
+    let quotes: Vec<rates.Quote> = []
+    try {
+        let rows = std.json.Cursor.new(text)
+        while rows.next_elem()? is .Some(row) {
+            quotes.push(rates.Quote {
+                from: money.Code.of(row.field("base")?.as_str()?)?
+                to: money.Code.of(row.field("quote")?.as_str()?)?
+                day: std.time.days_from_civil(std.time.parse_date(row.field("date")?.as_str()?)?)
+                rate: rates.Rate.nearest(decimal.Decimal.parse_bytes(row.field("rate")?.raw()?)?)?
+            })
+        }
+    } catch {
+        std.json.Bad { at, .. } => fail .Unreadable { reason: "rates, at byte $at" }
+        money.UnknownCurrency { code } => fail .Unreadable { reason: "currency $code" }
+        std.Malformed { .. } | std.Overflow { .. } => fail .Unreadable { reason: "row ${quotes.len() + 1} has a bad date or number" }
+        rates.BadRate.OutOfBounds { value } => fail .Unreadable { reason: "row ${quotes.len() + 1} has the rate ${value.to_str()}" }
+        rates.BadRate.NotANumber { .. } | rates.BadRate.TooPrecise { .. } => fail .Unreadable { reason: "row ${quotes.len() + 1} has a bad rate" }
+    }
+    quotes
+}

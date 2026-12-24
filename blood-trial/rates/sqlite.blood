@@ -1,0 +1,76 @@
+namespace rates
+
+/// The table, for whoever opens the file to add to its own. `inverted` is 0 when `rate` says what
+/// one `low` is worth in `high`, and 1 when it says what one `high` is worth in `low`. A rate is
+/// text because SQLite has no exact decimal.
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 700, name: "exchange rates", up: """
+        CREATE TABLE rate_quotes (
+            low TEXT NOT NULL,
+            high TEXT NOT NULL,
+            day INTEGER NOT NULL,
+            inverted INTEGER NOT NULL CHECK (inverted IN (0, 1)),
+            rate TEXT NOT NULL,
+            origin TEXT NOT NULL CHECK (origin IN ('fetched', 'manual')),
+            PRIMARY KEY (low, high, day),
+            CHECK (low < high)
+        ) STRICT
+        """ }]
+}
+
+@derive(sql.Row)
+priv struct QuoteRow { day: i64, inverted: i64, rate: str, origin: str }
+
+priv fn read(pair: Pair, r: QuoteRow) -> Quote fails { Refusal } {
+    let rate = Rate.parse(r.rate) catch { _ => fail .Unavailable { detail: "The rate stored for day ${r.day} is unreadable: ${r.rate}" } }
+    let (from, to) = if r.inverted == 1 { (pair.high, pair.low) } else { (pair.low, pair.high) }
+    Quote { from, to, day: r.day, rate, origin: if r.origin == "manual" { .Manual } else { .Fetched } }
+}
+
+priv fn failed(what: str, e: sql.Error) -> Refusal { .Unavailable { detail: "The rates could not be $what: ${std.text.show(e)}" } }
+
+priv fn stored(tx: sql.Tx, pair: Pair, day: i64) -> Option<Quote> needs { sql.Db } fails { sql.Error } {
+    let (low, high) = (pair.low.to_str(), pair.high.to_str())
+    let row = tx.query_opt<QuoteRow>(sql"SELECT day, inverted, rate, origin FROM rate_quotes WHERE low = $low AND high = $high AND day = $day")?
+    if row is .Some(r) { .Some(read(pair, r) catch { _ => fail sql.Error.Decode }) } else { .None }
+}
+
+priv fn write(tx: sql.Tx, pair: Pair, q: Quote) needs { sql.Db } fails { sql.Error } {
+    let (low, high) = (pair.low.to_str(), pair.high.to_str())
+    let inverted: i64 = if q.from == pair.high { 1 } else { 0 }
+    let rate = q.rate.value().to_str()
+    let origin = match q.origin { .Manual => "manual", .Fetched => "fetched" }
+    let _ = tx.exec(sql"""
+        INSERT INTO rate_quotes (low, high, day, inverted, rate, origin) VALUES ($low, $high, ${q.day}, $inverted, $rate, $origin)
+        ON CONFLICT (low, high, day) DO UPDATE SET inverted = excluded.inverted, rate = excluded.rate, origin = excluded.origin
+        """)?
+}
+
+/// Quotes in whatever database is provided, which `migrations` must have been run on.
+pub layer Quotes.Sqlite: Quotes needs { sql.Db } {
+    fn history(pair: Pair, first: i64, last: i64) -> Vec<Quote> fails { Refusal } {
+        let (low, high) = (pair.low.to_str(), pair.high.to_str())
+        let rows = sql"""
+            SELECT day, inverted, rate, origin FROM rate_quotes WHERE low = $low AND high = $high AND day <= $last
+            AND day >= COALESCE((SELECT MAX(day) FROM rate_quotes WHERE low = $low AND high = $high AND day <= $first), $first)
+            ORDER BY day
+            """.query_as<QuoteRow>() catch { e => fail failed("read", e) }
+        [read(pair, r)? for r in rows]
+    }
+    fn put(quotes: [Quote]) -> Saved fails { Refusal } {
+        check(quotes)?
+        sql.tx_write({ mut tx =>
+            let saved = Saved {}
+            for q in quotes {
+                let pair = Pair.of(q.from, q.to)
+                if admit(mut saved, stored(tx, pair, q.day)?, q) { write(tx, pair, q)? }
+            }
+            saved
+        }) catch { e => fail failed("written", e) }
+    }
+    fn forget(pair: Pair, day: i64) -> bool fails { Refusal } {
+        let (low, high) = (pair.low.to_str(), pair.high.to_str())
+        let gone = sql"DELETE FROM rate_quotes WHERE low = $low AND high = $high AND day = $day AND origin = 'manual'".exec() catch { e => fail failed("written", e) }
+        gone > 0
+    }
+}

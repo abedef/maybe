@@ -1,0 +1,119 @@
+namespace rates
+
+/// How a rate was arrived at.
+@derive(Copy, Eq, Show)
+pub enum Route {
+    /// As quoted.
+    Quoted
+    /// 1 divided by the quote of the opposite direction.
+    Inverted
+    /// Through the pivot currency: what the pivot is worth in one, divided by its worth in the other.
+    Crossed
+}
+
+/// What is known about the rate of one day.
+@derive(Copy, Eq, Show)
+pub enum Answer {
+    /// Both currencies are the same: exactly 1, whatever is stored.
+    Same
+    OnDay { rate: Rate, route: Route }
+    /// Nothing is known for the day itself. This is the latest rate before it, from `day`, which is
+    /// `age` days earlier.
+    Carried { rate: Rate, route: Route, day: i64, age: i64 }
+    /// Nothing is known on or before the day.
+    Missing
+}
+
+/// The rate, or `.None` when it is missing. It is never made up.
+pub fn Answer.rate(a: Answer) -> Option<Rate> {
+    match a {
+        .Same => .Some(Rate.ONE)
+        .OnDay { rate, .. } => .Some(rate)
+        .Carried { rate, .. } => .Some(rate)
+        .Missing => .None
+    }
+}
+
+/// How many days old the rate is: zero unless it was carried forward.
+pub fn Answer.age(a: Answer) -> i64 { if a is .Carried { age, .. } { age } else { 0 } }
+
+/// The same answer, but `.Missing` when the rate is more than `days` days old.
+pub fn Answer.within(a: Answer, days: i64) -> Answer { if a.age() > days { .Missing } else { a } }
+
+/// The one place to ask what a currency is worth.
+pub service Rates {
+    /// What one unit of `from` was worth in `to` on `day`.
+    fn rate(from: money.Code, to: money.Code, day: i64) -> Answer fails { Refusal };
+    /// The same for every day from `first` to `last`, in order; none when `last` is before `first`.
+    fn daily(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> fails { Refusal };
+    /// Records a rate someone typed. It replaces what was known about the two currencies on that
+    /// day, in both directions, and importing leaves it alone.
+    fn enter(from: money.Code, to: money.Code, day: i64, rate: Rate) fails { Refusal };
+    /// Takes back a typed rate, whichever way round it was typed. False when there is none.
+    fn forget(from: money.Code, to: money.Code, day: i64) -> bool fails { Refusal };
+}
+
+/// The rules over the quotes that are provided. Crosses go through `pivot`, which should be the
+/// currency the source quotes against.
+///
+/// Of the pair's own quote and the cross the later one counts, and the pair's own when they are
+/// equally late. A cross is as old as the older of its two quotes. A quote dated after the day is
+/// never looked at.
+pub layer Rates.Over(pivot: money.Code): Rates needs { Quotes } {
+    fn rate(from: money.Code, to: money.Code, day: i64) -> Answer fails { Refusal } { answers(pivot, from, to, day, day)?[0] }
+    fn daily(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> fails { Refusal } { answers(pivot, from, to, first, last)? }
+    fn enter(from: money.Code, to: money.Code, day: i64, rate: Rate) fails { Refusal } {
+        let _ = Quotes.put([Quote { from, to, day, rate, origin: .Manual }])?
+    }
+    fn forget(from: money.Code, to: money.Code, day: i64) -> bool fails { Refusal } { Quotes.forget(Pair.of(from, to), day)? }
+}
+
+/// A pair's quotes, read once from the oldest to the newest.
+priv struct Reel { quotes: Vec<Quote>, passed: u64 = 0 }
+
+priv fn reel(a: money.Code, b: money.Code, first: i64, last: i64) -> Reel needs { Quotes } fails { Refusal } {
+    // A currency has no quotes against itself.
+    Reel { quotes: if a == b { [] } else { Quotes.history(Pair.of(a, b), first, last)? } }
+}
+
+/// The latest quote on or before `day`. Days must be asked for in order.
+priv fn Reel.wind(mut r: Reel, day: i64) -> Option<Quote> {
+    while r.passed < r.quotes.len() && r.quotes[r.passed].day <= day { r.passed += 1 }
+    if r.passed == 0 { .None } else { .Some(r.quotes[r.passed - 1]) }
+}
+
+priv fn answers(pivot: money.Code, from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> needs { Quotes } fails { Refusal }
+    ensures { r => r.is_empty() == (first > last) }
+{
+    if first > last { return [] }
+    if from == to { return [Answer.Same for _ in first..=last] }
+    let own = reel(from, to, first, last)?
+    let crossing = from != pivot && to != pivot
+    let one = if crossing { reel(pivot, from, first, last)? } else { Reel { quotes: [] } }
+    let other = if crossing { reel(pivot, to, first, last)? } else { Reel { quotes: [] } }
+    [resolve(pivot, from, to, day, own.wind(day), one.wind(day), other.wind(day)) for day in first..=last]
+}
+
+/// How many units of `code` one unit of the quote's other currency is worth, unrounded.
+priv fn Quote.worth_in(q: Quote, code: money.Code) -> decimal.Decimal {
+    if q.to == code { q.rate.value } else { quotient(decimal.Decimal.ONE, q.rate.value) }
+}
+
+/// `own` is the latest quote of the pair, `one` and `other` those of the pivot with each currency.
+priv fn resolve(pivot: money.Code, from: money.Code, to: money.Code, day: i64, own: Option<Quote>, one: Option<Quote>, other: Option<Quote>) -> Answer {
+    let own_day = if own is .Some(q) { q.day } else { std.i64.MIN }
+    if one is .Some(a) && other is .Some(b) {
+        let crossed = std.num.min(a.day, b.day)
+        if crossed > own_day {
+            return dated(Rate { value: significant(quotient(b.worth_in(to), a.worth_in(from))) }, .Crossed, crossed, day)
+        }
+    }
+    let .Some(q) = own else { return .Missing }
+    if q.to == to { dated(q.rate, .Quoted, q.day, day) } else { dated(Rate { value: significant(q.worth_in(to)) }, .Inverted, q.day, day) }
+}
+
+priv fn dated(rate: Rate, route: Route, known: i64, asked: i64) -> Answer
+    requires known <= asked
+{
+    if known == asked { .OnDay { rate, route } } else { .Carried { rate, route, day: known, age: asked - known } }
+}

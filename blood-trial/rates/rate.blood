@@ -1,0 +1,79 @@
+/// Exchange rates: what is known, what follows from it, and what is missing.
+namespace rates
+
+/// The significant digits a rate has at most.
+pub const DIGITS: u64 = 13
+
+/// What one unit of a currency is worth in another: more than zero, at most `DIGITS` significant
+/// digits. One that is quoted lies between 0.00000001 and 100,000,000.
+@derive(Copy, Eq, Ord, Show)
+pub struct Rate { priv value: decimal.Decimal }
+
+/// The rate of a currency to itself.
+pub const Rate.ONE: Rate = Rate { value: decimal.Decimal.ONE }
+
+/// Why a number is not taken as a quoted rate.
+@derive(Eq, Show)
+pub enum BadRate {
+    NotANumber { text: str }
+    /// Zero, negative, or too far from 1 for its inverse and its crosses to keep their digits.
+    OutOfBounds { value: decimal.Decimal }
+    TooPrecise { value: decimal.Decimal }
+}
+
+/// `value` as a quoted rate, refused when it does not fit exactly.
+pub fn Rate.exact(value: decimal.Decimal) -> Rate fails { BadRate } {
+    let rate = Rate.nearest(value)?
+    if rate.value != value { fail .TooPrecise { value } }
+    rate
+}
+
+/// `value` as a quoted rate, rounded to `DIGITS` significant digits, half away from zero.
+pub fn Rate.nearest(value: decimal.Decimal) -> Rate fails { BadRate } {
+    if value.lt(smallest()) || value.gt(decimal.Decimal.from_i64(100_000_000)) { fail .OutOfBounds { value } }
+    Rate { value: significant(value) }
+}
+
+/// Reads plain decimal text such as `1.0689`.
+pub fn Rate.parse(text: str) -> Rate fails { BadRate } {
+    Rate.exact(decimal.Decimal.parse_exact(text) catch { _ => fail .NotANumber { text: text.clone() } })?
+}
+
+pub fn Rate.value(r: Rate) -> decimal.Decimal { r.value }
+
+/// `amount` at this rate, rounded once, half away from zero, to the four places the ledger keeps.
+pub fn Rate.convert(r: Rate, amount: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
+    amount.mul_rounded(r.value, balance.SCALE, .HalfAwayFromZero) catch {
+        // `balance.Scale` admits only scales `Decimal` accepts, so this arm never runs.
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+priv fn smallest() -> decimal.Decimal { decimal.Decimal.from_i64_scale(1, 8) ?? decimal.Decimal.ONE }
+
+/// `a / b` to the 28 decimal places a `Decimal` has. Quoted rates are bounded so that the quotient
+/// of any two, or of their inverses, lies between 1e-16 and 1e16: it fits, with `DIGITS` digits.
+priv fn quotient(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal {
+    a.checked_div(b) catch { _ => {
+        assert false
+        decimal.Decimal.ZERO
+    } }
+}
+
+/// `value` to `DIGITS` significant digits, half away from zero, without trailing zeros. Digits
+/// before the decimal point are never dropped.
+priv fn significant(value: decimal.Decimal) -> decimal.Decimal {
+    let size = digits(value)
+    if size <= DIGITS { return value.normalize() }
+    let drop = std.num.min(size - DIGITS, value.scale().to_u64()).to_u8()
+    // Rounding away decimal places cannot overflow.
+    (value.round_dp_with(value.scale() - drop, .HalfAwayFromZero) ?? value).normalize()
+}
+
+/// How many digits `value` is written with, from the first that is not zero.
+priv fn digits(value: decimal.Decimal) -> u64 {
+    let (low, high, _, _) = value.to_parts()
+    let whole = decimal.Decimal.from_u128_scale(low, high.to_u64(), false, 0) ?? decimal.Decimal.ZERO
+    whole.to_str().len()
+}

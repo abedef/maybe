@@ -1,0 +1,41 @@
+namespace rates
+
+// What Rails says is in `fixtures/currency_formats.json`, written by `tools/oracle/currencies.rb`.
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let from_root = "fixtures/$name"
+    std.sys.Fs.read_text(if std.sys.Fs.exists(from_root)? { from_root } else { "../fixtures/$name" })?
+}
+
+test "every currency has the fields Rails gives it, in the same order" {
+    provide { std.sys.SystemFs } {
+        let root = std.json.Value.parse(fixture("currency_formats.json")?)?
+        let ours = std.json.Value.parse(CURRENCIES_JSON)?
+        let .Some(.Object { keys, values }) = ours.get_view("currencies") else { assert false; return }
+        let .Some(.List { items: rows }) = root.get_view("currencies") else { assert false; return }
+        assert rows.len() == 179 && values.len() == 179 && keys.len() == 179
+        for i in 0..rows.len() {
+            assert rows[i].get("fields")? == values[i]
+            assert rows[i].get("code")?.as_str() == .Some(std.text.ascii_upper_str(keys[i]))
+        }
+    }
+}
+
+test "amounts in every currency are written as Rails writes them" {
+    provide { std.sys.SystemFs, AllCurrencies } {
+        assert money.Currencies.len() == 179
+        let rows = std.json.Cursor.new(fixture("currency_formats.json")?).field("currencies")?
+        let seen: u64 = 0
+        while rows.next_elem()? is .Some(row) {
+            let name = row.field("code")?.as_str()?
+            let expected = row.field("formatted")?
+            for amount in ["1234567.891", "-1234.5", "0.00000049"] {
+                let .Some(text) = expected.next_elem()? else { assert false; return }
+                let shown = money.Money.parse(amount, .Some(name.clone()))?.format("en")?
+                assert (name.clone(), shown) == (name.clone(), text.as_str()?)
+            }
+            seen += 1
+        }
+        assert seen == 179
+    }
+}
