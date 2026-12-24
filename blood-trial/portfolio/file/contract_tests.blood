@@ -268,3 +268,90 @@ test "contract: both portfolios answer generated work alike" {
     }
     assert changed > 100 && refused > 40
 }
+
+/// Where a test says which accounts are gone: the ledger cannot delete one yet.
+priv service Closed {
+    fn close(account: ledger.AccountId);
+    fn all() -> Vec<ledger.AccountId>;
+}
+
+priv fn none_closed() -> Shared<Mutex<Vec<ledger.AccountId>>> { Shared.new_mutex<Vec<ledger.AccountId>>([]) }
+
+priv layer Closed.Memory: Closed {
+    let gone: Shared<Mutex<Vec<ledger.AccountId>>> = none_closed()
+
+    fn close(account: ledger.AccountId) { gone.with_mutex { g => g.push(account) } }
+    fn all() -> Vec<ledger.AccountId> { gone.with_mutex { g => g.clone() } }
+}
+
+priv fn shelved(move b: ledger.Book) -> Shared<Mutex<ledger.Book>> { Shared.new_mutex<ledger.Book>(move b) }
+
+/// A ledger in memory that no longer shows the accounts `Closed` names.
+priv layer Thinned(move start: ledger.Book): ledger.Ledger needs { Closed } {
+    let book: Shared<Mutex<ledger.Book>> = shelved(move start)
+
+    fn overview() -> ledger.Overview fails { ledger.Refusal } {
+        let gone = Closed.all()
+        let whole = book.with_mutex { b => b.overview()? }
+        ledger.Overview { accounts: [a.clone() for a in whole.accounts if !gone.contains(a.account.id)], ..whole }
+    }
+    fn statement(account: ledger.AccountId, until: ledger.Day, days: u64) -> ledger.Statement fails { ledger.Refusal } {
+        book.with_mutex { b => b.statement(account, until, days)? }
+    }
+    fn create_account(account: ledger.NewAccount) -> ledger.Account fails { ledger.Refusal } { book.with_mutex { b => b.create_account(account)? } }
+    fn add_transaction(transaction: ledger.NewTransaction) -> ledger.Transaction fails { ledger.Refusal } { book.with_mutex { b => b.add_transaction(transaction)? } }
+}
+
+/// Trades in two accounts, and a holding in the first so large that its security has no room for a
+/// higher price while the first account exists.
+priv fn before_closing() needs { portfolio.Portfolio } fails { portfolio.Refusal } {
+    let _ = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "10", "10"))?
+    let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-03", "4", "11"))?
+    let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account: SECOND, ..deal(.Buy, "BOLT", "2026-12-02", "3", "5") })?
+    let _ = portfolio.Portfolio.add_trade(deal(.Buy, "VAST", "2026-12-04", "900000000000000", "1"))?
+    let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 1 }, day("2026-12-05"), amount("12"))?
+}
+
+/// Everything that can tell whether the first account's trades are still about, as text.
+priv fn after_closing() -> Vec<str> needs { portfolio.Portfolio } {
+    let out: Vec<str> = []
+    out.push(std.text.show((try portfolio.Portfolio.trades(BROKER)).err()))
+    out.push(std.text.show((try portfolio.Portfolio.history(BROKER, day("2026-12-12"), 90)).err()))
+    out.push(std.text.show(portfolio.answer(.Show { account: BROKER }, day("2026-12-12"))))
+    // Its trades cannot be deleted, edited or moved to an account that is still there.
+    out.push(std.text.show((try portfolio.Portfolio.delete_trade(portfolio.TradeId { n: 1 })).err()))
+    out.push(std.text.show((try portfolio.Portfolio.edit_trade(portfolio.TradeId { n: 2 }, portfolio.NewTrade { account: SECOND, ..deal(.Buy, "ACME", "2026-12-03", "4", "11") })).err()))
+    // Nobody holds VAST any more, so its price may be anything.
+    out.push(std.text.show(try portfolio.Portfolio.set_price(portfolio.SecurityId { n: 3 }, day("2026-12-06"), amount("5000"))))
+    out.push(std.text.show(try portfolio.Portfolio.keep_fetched(portfolio.SecurityId { n: 3 }, [portfolio.DayPrice { day: day("2026-12-07"), price: amount("6000") }])))
+    // The next trade takes the number after the last that is left.
+    out.push(std.text.show(try portfolio.Portfolio.add_trade(portfolio.NewTrade { account: SECOND, ..deal(.Buy, "ACME", "2026-12-08", "1", "13") })))
+    out.push(std.text.show(try portfolio.Portfolio.trades(SECOND)))
+    out.push(std.text.show(try portfolio.Portfolio.history(SECOND, day("2026-12-12"), 90)))
+    // Securities and prices belong to no account.
+    out.push(std.text.show(try portfolio.Portfolio.securities()))
+    out.push(std.text.show(try portfolio.Portfolio.prices(portfolio.SecurityId { n: 1 })))
+    out
+}
+
+test "contract: when an account is deleted its trades are gone from both portfolios alike" {
+    let memory = provide { Closed.Memory, Thinned(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        accounts()?
+        before_closing()?
+        Closed.close(BROKER)
+        after_closing()
+    }
+    let file = provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        let _ = sql.migrate(migrations())?
+        accounts()?
+        before_closing()?
+        assert sql"DELETE FROM accounts WHERE id = ${BROKER.n}".exec()? == 1
+        after_closing()
+    }
+    assert memory.len() == 12
+    for i in 0..memory.len() { assert memory[i] == file[i] }
+    let gone = portfolio.Refusal.UnknownTrade { trade: portfolio.TradeId { n: 1 } }
+    assert memory[0].contains("UnknownAccount") && memory[3] == std.text.show(Option.Some(gone)) && memory[4].contains("UnknownTrade")
+    assert memory[5].contains("Ok") && memory[6].contains("Ok") && memory[7].contains("TradeId { n: 4 }") && !memory[8].contains("VAST")
+}
