@@ -1,0 +1,210 @@
+namespace rules
+
+/// One attribute of a transaction and what it becomes.
+@derive(Eq, Show)
+pub enum Edit {
+    Category { id: std.Uuid }
+    /// The tag replaces every tag the transaction has.
+    Tags { id: std.Uuid }
+    Merchant { id: std.Uuid }
+    Name { text: str }
+}
+
+/// The attribute's name in the app's records of who set what.
+pub fn Edit.attribute(e: Edit) -> str {
+    match e {
+        .Category { .. } => "category_id",
+        .Tags { .. } => "tag_ids",
+        .Merchant { .. } => "merchant_id",
+        .Name { .. } => "name",
+    }
+}
+
+/// An edit a rule made. The app records each as an enrichment with the source `rule`, keeping
+/// the last one for an attribute of a transaction.
+@derive(Eq, Show)
+pub struct Change {
+    pub transaction: std.Uuid,
+    pub edit: Edit,
+    /// False for the name of a transaction dated 30 or more years ago: the app records the
+    /// enrichment, but the entry refuses to be saved and keeps its old name.
+    pub is_saved: bool = true,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AiTask { Categorize, DetectMerchants }
+
+/// Up to 20 transactions for the AI provider, in the order of their ids.
+@derive(Eq, Show)
+pub struct AiBatch { pub task: AiTask, pub transactions: Vec<std.Uuid> }
+
+/// What running a rule comes to.
+@derive(Eq, Show)
+pub struct Outcome {
+    /// In the order they are made.
+    pub changes: Vec<Change> = [],
+    /// To be queued.
+    pub batches: Vec<AiBatch> = [],
+}
+
+/// The rule stopped at an action that can't run. The actions before it stand, as in the app,
+/// which does not take them back: `done` is what they came to.
+@derive(Eq, Show)
+pub struct Stopped { pub fault: Fault, pub done: Outcome }
+
+/// The most transactions in one `AiBatch`.
+pub const BATCH_SIZE: u64 = 20
+
+/// What an action is after its value was looked up.
+priv enum Step {
+    Set { edit: Edit }
+    Ask { task: AiTask }
+    /// The merchant does not exist, or the new name is blank.
+    Skip
+    /// The category or tag does not exist.
+    Missing { kind: ActionKind, value: str }
+}
+
+/// Runs the rule's actions in turn on the family's transactions and returns what they change.
+/// Nothing is written: pass the changes to `record`, or store them.
+///
+/// Each action sees what those before it did. A rule that looks for a name and first changes it
+/// has nothing left for its second action.
+///
+/// An attribute that is locked is never changed, whatever `ignore_locks` says. The flag only
+/// decides whether a locked transaction counts as one to work on, which matters when the
+/// category or tag doesn't exist, and for `Locks.transaction_name`. See the README.
+///
+/// The calendar is asked only when there is a name to set.
+pub fn Rule.apply(r: Rule, transactions: [Transaction], catalog: Catalog, ignore_locks: bool) -> Outcome
+    needs { balance.Calendar }
+    fails { Stopped }
+{
+    let rows = transactions.to_vec()
+    let done = Outcome {}
+    for a in r.actions {
+        run_action(r, a, mut rows, catalog, ignore_locks, mut done) catch {
+            fault => fail Stopped { fault: fault.clone(), done },
+        }
+    }
+    done
+}
+
+priv fn run_action(r: Rule, a: Action, mut rows: Vec<Transaction>, catalog: Catalog, ignore_locks: bool, mut done: Outcome)
+    needs { balance.Calendar }
+    fails { Fault }
+{
+    check_supported(r)?
+    let step = read_step(a, catalog)?
+    if step is .Skip { return }
+    let matcher = read_matcher(r)?
+    let found: Vec<u64> = [i for i in 0..rows.len() if matcher.matches(rows[i])]
+    match step {
+        .Skip => (),
+        .Ask { task } => done.batches.append_move(batches(task, [rows[i].id for i in found if !is_task_locked(rows[i].locks, task)])),
+        .Missing { kind, value } => {
+            for i in found {
+                if ignore_locks || !is_target_locked(rows[i].locks, kind) { fail Fault.TargetMissing { action: kind, value: value.clone() } }
+            }
+        },
+        .Set { edit } => {
+            let oldest = if edit is .Name { .. } && !found.is_empty() { oldest_day(balance.Calendar.today()) } else { 0 }
+            for i in found {
+                if is_locked(rows[i].locks, edit, ignore_locks) || is_same(rows[i], edit) { continue }
+                let change = Change { transaction: rows[i].id, edit: edit.clone(), is_saved: !(edit is .Name { .. }) || rows[i].date > oldest }
+                make(mut rows[i], change)
+                done.changes.push(move change)
+            }
+        },
+    }
+}
+
+priv fn has(list: Vec<Named>, id: Option<std.Uuid>) -> bool {
+    let .Some(wanted) = id else { return false }
+    list.any { n => n.id == wanted }
+}
+
+priv fn read_step(a: Action, catalog: Catalog) -> Step fails { Fault } {
+    let .Some(kind) = ActionKind.from_key(a.kind, catalog.has_ai) else { fail Fault.UnsupportedAction { name: a.kind.clone() } }
+    let target = read_target(a.value)
+    match kind {
+        .SetCategory => if has(catalog.categories, target) && target is .Some(id) { .Set(.Category(id)) } else { .Missing { kind, value: a.value.clone() } },
+        .SetTags => if has(catalog.tags, target) && target is .Some(id) { .Set(.Tags(id)) } else { .Missing { kind, value: a.value.clone() } },
+        .SetMerchant => if has(catalog.merchants, target) && target is .Some(id) { .Set(.Merchant(id)) } else { .Skip },
+        .SetName => if is_blank(a.value) { .Skip } else { .Set(.Name(a.value.clone())) },
+        .AutoCategorize => .Ask(.Categorize),
+        .AutoDetectMerchants => .Ask(.DetectMerchants),
+    }
+}
+
+/// The lock an AI task respects. It respects it always.
+priv fn is_task_locked(l: Locks, task: AiTask) -> bool {
+    match task {
+        .Categorize => l.category,
+        .DetectMerchants => l.merchant,
+    }
+}
+
+priv fn is_target_locked(l: Locks, kind: ActionKind) -> bool { if kind is .SetCategory { l.category } else { l.tags } }
+
+/// Whether locks keep the edit from being made. The Ruby app looks twice, once when it selects
+/// transactions and once when it writes, and `ignore_locks` turns off only the first look. The
+/// two differ for the name: the first is at the transaction, the second at its entry.
+priv fn is_locked(l: Locks, e: Edit, ignore_locks: bool) -> bool {
+    match e {
+        .Category { .. } => l.category,
+        .Tags { .. } => l.tags,
+        .Merchant { .. } => l.merchant,
+        .Name { .. } => l.name || (l.transaction_name && !ignore_locks),
+    }
+}
+
+/// Whether the transaction has the value already. Tags are never compared: the app sets and
+/// records them again every time.
+priv fn is_same(t: Transaction, e: Edit) -> bool {
+    match e {
+        .Category { id } => t.category == Option.Some(id),
+        .Tags { .. } => false,
+        .Merchant { id } => t.merchant == Option.Some(id),
+        .Name { text } => t.name == text,
+    }
+}
+
+priv fn make(mut t: Transaction, c: Change) {
+    if !c.is_saved { return }
+    match c.edit {
+        .Category { id } => t.category = .Some(id),
+        .Tags { id } => t.tags = [id],
+        .Merchant { id } => t.merchant = .Some(id),
+        .Name { text } => t.name = text.clone(),
+    }
+}
+
+/// Makes the changes, in order. Changes to transactions that are not in the list are left out.
+pub fn record(mut transactions: Vec<Transaction>, changes: [Change]) {
+    let places: Map<std.Uuid, u64> = Map.new()
+    for i in 0..transactions.len() { places.insert(transactions[i].id, i) }
+    for c in changes {
+        if places.lookup(c.transaction) is .Some(i) { make(mut transactions[i], c) }
+    }
+}
+
+priv fn batches(task: AiTask, move ids: Vec<std.Uuid>) -> Vec<AiBatch> {
+    ids.sort()
+    let made: Vec<AiBatch> = []
+    let from: u64 = 0
+    while from < ids.len() {
+        let to = std.num.min(from + BATCH_SIZE, ids.len())
+        made.push(AiBatch { task, transactions: ids.slice(from, to) })
+        from = to
+    }
+    made
+}
+
+/// How far back an entry can be dated and still be saved.
+priv const MAX_AGE_MONTHS: i64 = 360
+
+/// The last day that is too old: the same day 30 years earlier, or 28 February for the 29th.
+priv fn oldest_day(today: i64) -> i64 {
+    std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(today), -MAX_AGE_MONTHS))
+}

@@ -1,0 +1,121 @@
+namespace rules
+
+// Builders the test files share.
+
+/// The id fixtures give to record `n` of the kind `letter`.
+priv fn test_id(letter: u8, n: u64) -> std.Uuid {
+    let digits = "$n"
+    let text = ""
+    if letter <= 127 { std.text.push_ascii(mut text, letter) }
+    text.push("0000000-0000-4000-8000-")
+    for _ in digits.len()..12 { text.push("0") }
+    text.push(digits)
+    std.Uuid.parse(text) ?? std.Uuid.nil()
+}
+
+priv fn home() -> std.Uuid { test_id('f', 1) }
+
+/// A transaction of the family `home` for 10 on day 20,000.
+priv fn txn(n: u64, name: str) -> Transaction {
+    Transaction { id: test_id('1', n), family: home(), date: 20_000, amount: decimal.Decimal.TEN, name: name.clone() }
+}
+
+priv fn condition(kind: str, operator: str, value: str) -> Condition { Condition { kind: kind.clone(), operator: operator.clone(), value: value.clone() } }
+
+priv fn group(operator: str, move parts: Vec<Condition>) -> Condition { Condition { kind: COMPOUND, operator: operator.clone(), parts } }
+
+priv fn act(kind: ActionKind, value: str) -> Action { Action { kind: kind.key(), value: value.clone() } }
+
+priv fn rule(move conditions: Vec<Condition>, move actions: Vec<Action>) -> Rule { Rule { family: home(), conditions, actions } }
+
+/// Two categories, two tags, two merchants and an AI provider.
+priv fn catalog() -> Catalog {
+    Catalog {
+        categories: [Named { id: test_id('c', 1), name: "Groceries" }, Named { id: test_id('c', 2), name: "Travel" }],
+        tags: [Named { id: test_id('a', 1), name: "Work" }, Named { id: test_id('a', 2), name: "Shared" }],
+        merchants: [Named { id: test_id('d', 1), name: "Shell" }, Named { id: test_id('d', 2), name: "Whole Foods" }],
+        has_ai: true,
+    }
+}
+
+/// `apply` on day 20,254, when every generated transaction can still be saved.
+priv fn apply_now(r: Rule, rows: [Transaction], ignore_locks: bool) -> Result<Outcome, Stopped> {
+    provide { balance.Calendar.Fixed(20_254) } { try r.apply(rows, catalog(), ignore_locks) }
+}
+
+priv const NAMES: [str; 6] = ["Shell", "shell 12", "Whole Foods", "WHOLE", "new", "100% é"]
+priv const PARTS: [str; 7] = ["shell", "WHOLE", "e", "%", "É", "New", "_"]
+priv const AMOUNTS: [str; 6] = ["0", "10", "9.9999", "60", "60.0001", "-60"]
+priv const COMPARISONS: [str; 5] = [">", ">=", "<", "<=", "="]
+
+priv fn amount_of(text: str) -> decimal.Decimal { decimal.Decimal.parse_exact(text) ?? decimal.Decimal.ZERO }
+
+/// One in `n`.
+priv fn chance(mut t: std.Tape, n: u64) -> bool { t.pick(n) == n - 1 }
+
+priv fn draw_option(mut t: std.Tape, letter: u8) -> Option<std.Uuid> {
+    let n = t.pick(3)
+    if n == 0 { .None } else { .Some(test_id(letter, n)) }
+}
+
+/// Up to `max` transactions with few names and amounts, so that conditions often hold. Some are
+/// locked, some hidden and some of another family.
+priv fn draw_rows(mut t: std.Tape, max: u64) -> Vec<Transaction> {
+    let rows: Vec<Transaction> = []
+    for i in 0..t.pick(max + 1) {
+        // Ids run against the order of the list.
+        let row = txn(1000 - i, NAMES[t.pick(6)])
+        if chance(mut t, 8) { row.family = test_id('f', 2) }
+        if chance(mut t, 6) { row.account_status = t.draw<transfer.AccountStatus>() }
+        row.date += t.int_span(-3, 3)
+        row.amount = amount_of(AMOUNTS[t.pick(6)])
+        row.category = draw_option(mut t, 'c')
+        row.merchant = draw_option(mut t, 'd')
+        if draw_option(mut t, 'a') is .Some(tag) { row.tags = [tag] }
+        if t.bool() { row.locks = t.draw<Locks>() }
+        rows.push(move row)
+    }
+    rows
+}
+
+priv fn draw_test(mut t: std.Tape) -> Condition {
+    match t.pick(3) {
+        0 => if t.bool() { condition("transaction_name", "like", PARTS[t.pick(7)]) } else { condition("transaction_name", "=", NAMES[t.pick(6)]) },
+        1 => condition("transaction_amount", COMPARISONS[t.pick(5)], AMOUNTS[t.pick(6)]),
+        _ => condition("transaction_merchant", "=", test_id('d', 1 + t.pick(2)).text()),
+    }
+}
+
+priv fn draw_conditions(mut t: std.Tape) -> Vec<Condition> {
+    let conditions: Vec<Condition> = []
+    for _ in 0..t.pick(3) {
+        if t.bool() {
+            conditions.push(draw_test(mut t))
+        } else {
+            let parts: Vec<Condition> = []
+            for _ in 0..t.pick(4) { parts.push(draw_test(mut t)) }
+            conditions.push(group(if t.bool() { "or" } else { "and" }, move parts))
+        }
+    }
+    conditions
+}
+
+/// An action whose record exists.
+priv fn draw_action(mut t: std.Tape) -> Action {
+    let kind = t.draw<ActionKind>()
+    let n = 1 + t.pick(2)
+    act(kind, match kind {
+        .SetCategory => test_id('c', n).text(),
+        .SetTags => test_id('a', n).text(),
+        .SetMerchant => test_id('d', n).text(),
+        .SetName => NAMES[t.pick(6)].clone(),
+        .AutoCategorize | .AutoDetectMerchants => "",
+    })
+}
+
+priv fn draw_rule(mut t: std.Tape, max_actions: u64) -> Rule {
+    let r = rule(draw_conditions(mut t), [])
+    if t.bool() { r.effective_date = .Some(20_000 + t.int_span(-3, 3)) }
+    for _ in 0..t.pick(max_actions + 1) { r.actions.push(draw_action(mut t)) }
+    r
+}

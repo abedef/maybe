@@ -1,0 +1,149 @@
+namespace rules
+
+/// What a condition can look at.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum ConditionKind { Name, Amount, Merchant }
+
+/// What an action can do. The last two hand transactions to the AI provider.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum ActionKind { SetCategory, SetTags, SetMerchant, SetName, AutoCategorize, AutoDetectMerchants }
+
+/// How a value is entered: free text, a number, one of a list of records, or not at all.
+@derive(Copy, Eq, Show)
+pub enum ValueType { Text, Number, Select, Nothing }
+
+/// A comparison a condition offers: what a person reads and what is stored.
+@derive(Eq, Show)
+pub struct Operator { pub label: str, pub text: str }
+
+/// A record of the family by name.
+@derive(Eq, Show)
+pub struct Named { pub id: std.Uuid, pub name: str }
+
+/// What a rule can refer to, all of it the rule's family's own.
+pub struct Catalog {
+    pub categories: Vec<Named> = [],
+    pub tags: Vec<Named> = [],
+    /// The merchants the family made. Only these can be set by an action.
+    pub merchants: Vec<Named> = [],
+    /// The merchants on the family's transactions, a provider's included. Only these are offered
+    /// for a condition.
+    pub used_merchants: Vec<Named> = [],
+    /// Whether an AI provider is configured. Without one the two AI actions don't exist.
+    pub has_ai: bool = false,
+}
+
+pub const CONDITION_KINDS: [ConditionKind; 3] = [.Name, .Amount, .Merchant]
+
+/// The name a condition kind is stored under.
+pub fn ConditionKind.key(k: ConditionKind) -> str {
+    match k {
+        .Name => "transaction_name",
+        .Amount => "transaction_amount",
+        .Merchant => "transaction_merchant",
+    }
+}
+
+/// Reads a stored name; a group is no kind.
+pub fn ConditionKind.from_key(key: str) -> Option<ConditionKind> {
+    for k in CONDITION_KINDS {
+        if k.key() == key { return .Some(k) }
+    }
+    .None
+}
+
+pub fn ConditionKind.label(k: ConditionKind) -> str {
+    match k {
+        .Name => "Transaction name",
+        .Amount => "Transaction amount",
+        .Merchant => "Transaction merchant",
+    }
+}
+
+pub fn ConditionKind.value_type(k: ConditionKind) -> ValueType {
+    match k {
+        .Name => .Text,
+        .Amount => .Number,
+        .Merchant => .Select,
+    }
+}
+
+/// The operators the kind can run, in the order they are offered.
+pub fn ConditionKind.operators(k: ConditionKind) -> Vec<Operator> {
+    match k {
+        .Name => [Operator { label: "Contains", text: "like" }, Operator { label: "Equal to", text: "=" }],
+        .Amount => [
+            Operator { label: "Greater than", text: ">" },
+            Operator { label: "Greater or equal to", text: ">=" },
+            Operator { label: "Less than", text: "<" },
+            Operator { label: "Less than or equal to", text: "<=" },
+            Operator { label: "Is equal to", text: "=" },
+        ],
+        .Merchant => [Operator { label: "Equal to", text: "=" }],
+    }
+}
+
+/// The records to choose a value from, or `.None` when it is typed in.
+pub fn ConditionKind.options(k: ConditionKind, catalog: Catalog) -> Option<Vec<Named>> {
+    if k is .Merchant { .Some(catalog.used_merchants.clone()) } else { .None }
+}
+
+/// The actions a rule can have.
+pub fn action_kinds(has_ai: bool) -> Vec<ActionKind> {
+    let kinds: Vec<ActionKind> = [.SetCategory, .SetTags, .SetMerchant, .SetName]
+    if has_ai {
+        kinds.push(.AutoCategorize)
+        kinds.push(.AutoDetectMerchants)
+    }
+    kinds
+}
+
+/// The name an action kind is stored under.
+pub fn ActionKind.key(k: ActionKind) -> str {
+    match k {
+        .SetCategory => "set_transaction_category",
+        .SetTags => "set_transaction_tags",
+        .SetMerchant => "set_transaction_merchant",
+        .SetName => "set_transaction_name",
+        .AutoCategorize => "auto_categorize",
+        .AutoDetectMerchants => "auto_detect_merchants",
+    }
+}
+
+/// Reads a stored name. The AI actions are only known when there is a provider.
+pub fn ActionKind.from_key(key: str, has_ai: bool) -> Option<ActionKind> {
+    for k in action_kinds(has_ai) {
+        if k.key() == key { return .Some(k) }
+    }
+    .None
+}
+
+/// The label in the app. People who host the app themselves are told that AI costs money.
+pub fn ActionKind.label(k: ActionKind, self_hosted: bool) -> str {
+    match k {
+        .SetCategory => "Set transaction category",
+        .SetTags => "Set transaction tags",
+        .SetMerchant => "Set transaction merchant",
+        .SetName => "Set transaction name",
+        .AutoCategorize => if self_hosted { "Auto-categorize transactions with AI ($$$$)" } else { "Auto-categorize transactions" },
+        .AutoDetectMerchants => if self_hosted { "Auto-detect merchants with AI ($$$$)" } else { "Auto-detect merchants" },
+    }
+}
+
+pub fn ActionKind.value_type(k: ActionKind) -> ValueType {
+    match k {
+        .SetCategory | .SetTags | .SetMerchant => .Select,
+        .SetName => .Text,
+        .AutoCategorize | .AutoDetectMerchants => .Nothing,
+    }
+}
+
+/// The records to choose a value from, or `.None` when there is no such list.
+pub fn ActionKind.options(k: ActionKind, catalog: Catalog) -> Option<Vec<Named>> {
+    match k {
+        .SetCategory => .Some(catalog.categories.clone()),
+        .SetTags => .Some(catalog.tags.clone()),
+        .SetMerchant => .Some(catalog.merchants.clone()),
+        .SetName | .AutoCategorize | .AutoDetectMerchants => .None,
+    }
+}

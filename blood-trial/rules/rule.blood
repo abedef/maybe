@@ -1,0 +1,72 @@
+namespace rules
+
+/// A rule as the family wrote it: which transactions it is for, and what to do with them.
+///
+/// The type, operator and value of its parts are text, because the Ruby app stores whatever a
+/// form sent and finds out when the rule runs. `Rule.problems` says why a rule can't be saved,
+/// `Rule.matcher` and `Rule.apply` why one can't run. They are different questions: a rule with
+/// a condition nobody knows can be saved.
+@derive(Eq, Show)
+pub struct Rule {
+    pub family: std.Uuid,
+    /// What the rule is about. Only `"transaction"` can run.
+    pub resource_type: str = "transaction",
+    pub name: Option<str> = .None,
+    /// The first day it applies to, as a day number; `.None` is every day.
+    pub effective_date: Option<i64> = .None,
+    /// A transaction has to pass all of them.
+    pub conditions: Vec<Condition> = [],
+    /// Carried out in this order, each on the transactions that match by then.
+    pub actions: Vec<Action> = [],
+}
+
+/// A test of a transaction, or, when the type is `"compound"`, a group of them.
+@derive(Eq, Show)
+pub struct Condition {
+    /// A `ConditionKind.key`, or `COMPOUND`.
+    pub kind: str,
+    /// One of the kind's operators. A group with `"or"` needs one part to hold, and with
+    /// anything else all of them.
+    pub operator: str,
+    /// What to compare with; a group has none.
+    pub value: str = "",
+    /// The parts of a group.
+    pub parts: Vec<Condition> = [],
+}
+
+/// Something to do with a transaction that matches.
+@derive(Eq, Show)
+pub struct Action {
+    /// An `ActionKind.key`.
+    pub kind: str,
+    /// The id of a category, tag or merchant, or a name.
+    pub value: str = "",
+}
+
+/// The type of a condition that is a group.
+pub const COMPOUND: str = "compound"
+
+pub fn Condition.is_group(c: Condition) -> bool { c.kind == COMPOUND }
+
+/// The name a rule is stored with: `.None` when there is nothing but ASCII spaces and NULs in
+/// it, else the text unchanged.
+pub fn rule_name(text: str) -> Option<str> {
+    let bytes: [u8] = text
+    for c in bytes {
+        if c != '\0' && !is_ascii_space(c) { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// Whether a transaction with this category may be offered a new rule for it: no rule of the
+/// family sets it already (`eligible_for_category_rule?`). The action's text has to be the id as
+/// the database writes it; one in capitals is not seen, though it would run.
+pub fn is_eligible_for_category_rule(rules: [Rule], category: std.Uuid) -> bool {
+    let id = category.text()
+    for r in rules {
+        for a in r.actions {
+            if a.kind == ActionKind.SetCategory.key() && a.value == id { return false }
+        }
+    }
+    true
+}

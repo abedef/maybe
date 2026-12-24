@@ -1,0 +1,176 @@
+namespace rules
+
+/// The number an amount condition compares with, as far as amounts can tell it apart.
+@derive(Copy, Eq, Show)
+priv enum Bound {
+    /// Below every absolute amount: any negative number.
+    Below
+    /// `floor`, or something between it and the next number with 28 digits.
+    At { floor: decimal.Decimal, is_exact: bool }
+    /// Above every amount. NaN is here too, because PostgreSQL sorts it last.
+    Above
+}
+
+/// How the absolute value of an amount compares with the bound.
+priv fn compare_amount(b: Bound, amount: decimal.Decimal) -> Ordering {
+    match b {
+        .Below => .Greater,
+        .Above => .Less,
+        .At { floor, is_exact } => {
+            let order = amount.abs().cmp(floor)
+            if order is .Equal && !is_exact { .Less } else { order }
+        },
+    }
+}
+
+/// How an amount has to compare.
+@derive(Copy, Eq, Show, std.Draw)
+priv enum Comparison { Greater, GreaterOrEqual, Less, LessOrEqual, Equal }
+
+priv fn read_comparison(text: str) -> Option<Comparison> {
+    match text {
+        ">" => .Some(.Greater),
+        ">=" => .Some(.GreaterOrEqual),
+        "<" => .Some(.Less),
+        "<=" => .Some(.LessOrEqual),
+        "=" => .Some(.Equal),
+        _ => .None,
+    }
+}
+
+/// Whether the absolute value of `amount` compares with the bound as asked.
+priv fn compares(c: Comparison, b: Bound, amount: decimal.Decimal) -> bool {
+    let order = compare_amount(b, amount)
+    match c {
+        .Greater => order is .Greater,
+        .GreaterOrEqual => !(order is .Less),
+        .Less => order is .Less,
+        .LessOrEqual => !(order is .Greater),
+        .Equal => order is .Equal,
+    }
+}
+
+/// How many digits a `Decimal` always holds.
+priv const DIGITS: i64 = 28
+
+// PostgreSQL's limits for a number written in a query.
+priv const MAX_WHOLE_DIGITS: i64 = 131_072
+priv const MAX_FRACTION_DIGITS: i64 = 16_383
+
+/// Exponents from here on are infinite, or zero when negative.
+priv const HUGE_EXPONENT: i64 = 1_000_000_000_000_000_000
+
+/// The number at the start of a text: `digits` with a decimal point after the first `whole` of
+/// them, times ten to the `exponent`.
+priv struct Reading { is_negative: bool, digits: str, whole: u64, exponent: i64 }
+
+/// Reads leading spaces, a sign, digits, a fraction and an exponent, and stops at the first
+/// character that doesn't fit. There are no digits when the text doesn't start with a number.
+priv fn read_number(text: str) -> Reading {
+    let bytes: [u8] = text
+    let at: u64 = 0
+    while at < bytes.len() && is_ascii_space(bytes[at]) { at += 1 }
+    let is_negative = at < bytes.len() && bytes[at] == '-'
+    skip_sign(bytes, mut at)
+    let digits = ""
+    push_digits(mut digits, bytes, mut at)
+    let whole = digits.len()
+    if at < bytes.len() && bytes[at] == '.' {
+        at += 1
+        push_digits(mut digits, bytes, mut at)
+    }
+    Reading { is_negative, digits, whole, exponent: read_exponent(bytes, at) }
+}
+
+/// Reads the number at the start of a condition's value like Ruby's `String#to_d`: `"50 USD"` is
+/// 50, `"1,000"` is 1 and `"abc"` is 0. Fails `NumberOutOfRange` for what PostgreSQL refuses.
+priv fn read_bound(text: str) -> Bound fails { Fault } {
+    match text.trim() {
+        "NaN" | "Infinity" | "+Infinity" => return .Above,
+        "-Infinity" => return .Below,
+        _ => (),
+    }
+    let n = read_number(text)
+    // The number is 0.SIGNIFICANT times ten to the `point`.
+    let significant = trim_zeros(n.digits)
+    if significant.is_empty() || n.exponent <= -HUGE_EXPONENT { return .At { floor: decimal.Decimal.ZERO, is_exact: true } }
+    if n.exponent >= HUGE_EXPONENT { return if n.is_negative { .Below } else { .Above } }
+    let point = n.whole.to_i64() - leading_zeros(n.digits).to_i64() + n.exponent
+    if point > MAX_WHOLE_DIGITS || significant.len().to_i64() - point > MAX_FRACTION_DIGITS { fail Fault.NumberOutOfRange { text: text.clone() } }
+    if n.is_negative { return .Below }
+    if point > DIGITS { .Above } else { cut(significant, point) }
+}
+
+priv fn skip_sign(bytes: [u8], mut at: u64) {
+    if at < bytes.len() && (bytes[at] == '-' || bytes[at] == '+') { at += 1 }
+}
+
+/// Appends the digits at `at`, without the single underscores Ruby allows between them. Stops at
+/// an underscore that is not between digits, and with it the whole number.
+priv fn push_digits(mut out: str, bytes: [u8], mut at: u64) {
+    let start = at
+    while at < bytes.len() {
+        if std.text.is_ascii_digit(bytes[at]) {
+            std.text.push_ascii(mut out, std.text.Ascii(bytes[at]))
+        } else if bytes[at] == '_' && at > start {
+            if at + 1 >= bytes.len() || !std.text.is_ascii_digit(bytes[at + 1]) { return }
+        } else {
+            return
+        }
+        at += 1
+    }
+}
+
+/// The exponent at `at`, or 0 when there is none. Ruby takes `d` for `e`.
+priv fn read_exponent(bytes: [u8], from: u64) -> i64 {
+    if from >= bytes.len() { return 0 }
+    let mark = std.text.ascii_lower(bytes[from])
+    if mark != 'e' && mark != 'd' { return 0 }
+    let at = from + 1
+    let is_negative = at < bytes.len() && bytes[at] == '-'
+    skip_sign(bytes, mut at)
+    let digits = ""
+    push_digits(mut digits, bytes, mut at)
+    if digits.is_empty() { return 0 }
+    let size = std.num.min(std.num.parse_i64(digits) ?? HUGE_EXPONENT, HUGE_EXPONENT)
+    if is_negative { -size } else { size }
+}
+
+priv fn leading_zeros(digits: str) -> u64 {
+    let bytes: [u8] = digits
+    for at in 0..bytes.len() {
+        if bytes[at] != '0' { return at }
+    }
+    bytes.len()
+}
+
+/// `digits` without the zeros at both ends.
+priv fn trim_zeros(digits: str) -> str {
+    let bytes: [u8] = digits
+    let from = leading_zeros(digits)
+    let to = bytes.len()
+    while to > from && bytes[to - 1] == '0' { to -= 1 }
+    digits[from..to].clone()
+}
+
+/// The bound of 0.`digits` times ten to the `point`, cut after 28 digits, which are counted
+/// from the decimal point when the number is below 1.
+priv fn cut(digits: str, point: i64) -> Bound {
+    let kept: i64 = if point < 0 { DIGITS + point } else { DIGITS }
+    if kept <= 0 { return .At { floor: decimal.Decimal.ZERO, is_exact: false } }
+    let plain = ""
+    let size = digits.len().to_i64()
+    let bytes: [u8] = digits
+    if point <= 0 {
+        plain.push("0.")
+        for _ in point..0 { plain.push("0") }
+    }
+    let end = std.num.min(kept, std.num.max(size, point))
+    for i in 0..end {
+        if i == point && point > 0 { plain.push(".") }
+        if i < size { std.text.push_ascii(mut plain, std.text.Ascii(bytes[i.to_u64()])) } else { plain.push("0") }
+    }
+    // Never more than 28 digits and never none, so it always reads.
+    let floor = decimal.Decimal.parse_exact(plain) ?? decimal.Decimal.ZERO
+    .At { floor, is_exact: size <= kept }
+}

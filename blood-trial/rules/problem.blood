@@ -1,0 +1,80 @@
+namespace rules
+
+/// A part of a condition that has to be filled in.
+@derive(Copy, Eq, Show)
+pub enum ConditionField { Kind, Operator, Value }
+
+/// A reason a rule can't be saved.
+@derive(Eq, Show)
+pub enum Problem {
+    /// The field is blank in a condition `depth` groups down.
+    ConditionBlank { field: ConditionField, depth: u64 }
+    ActionKindBlank
+    ResourceTypeBlank
+    NestedGroup
+    NoActions
+    /// Two actions have the same type; these are the types of all of them.
+    DuplicateActions { kinds: Vec<str> }
+}
+
+/// The app's error text.
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .ConditionBlank { field, depth } => {
+            let text = "Conditions "
+            for _ in 0..depth { text.push("sub conditions ") }
+            text.push(match field {
+                .Kind => "condition type",
+                .Operator => "operator",
+                .Value => "value",
+            })
+            text.push(" can't be blank")
+            text
+        },
+        .ActionKindBlank => "Actions action type can't be blank",
+        .ResourceTypeBlank => "Resource type can't be blank",
+        .NestedGroup => "Compound conditions cannot be nested",
+        .NoActions => "must have at least one action",
+        .DuplicateActions { kinds } => {
+            let text = "Rule cannot have duplicate actions ["
+            for i in 0..kinds.len() {
+                if i > 0 { text.push(", ") }
+                push_inspected(mut text, kinds[i])
+            }
+            text.push("]")
+            text
+        },
+    }
+}
+
+/// Everything that keeps the rule from being saved, each thing once and in the order the app
+/// lists it; empty for a valid rule. Unknown types, operators that don't go with the condition
+/// and values that make no sense are not problems: the app saves those.
+pub fn Rule.problems(r: Rule) -> Vec<Problem> {
+    let found: Vec<Problem> = []
+    for c in r.conditions { check_condition(c, 0, mut found) }
+    for a in r.actions {
+        if is_blank(a.kind) { add(mut found, .ActionKindBlank) }
+    }
+    if is_blank(r.resource_type) { add(mut found, .ResourceTypeBlank) }
+    for c in r.conditions {
+        if c.is_group() && (c.parts.any { p => p.is_group() }) { add(mut found, .NestedGroup) }
+    }
+    if r.actions.is_empty() { found.push(.NoActions) }
+    let kinds: Set<str> = Set.new()
+    for a in r.actions { let _ = kinds.insert(a.kind.clone()) }
+    if kinds.len() != r.actions.len() { found.push(.DuplicateActions([a.kind.clone() for a in r.actions])) }
+    found
+}
+
+/// Parts are checked before the condition that holds them, and also when it is no group.
+priv fn check_condition(c: Condition, depth: u64, mut found: Vec<Problem>) {
+    for p in c.parts { check_condition(p, depth + 1, mut found) }
+    if is_blank(c.kind) { add(mut found, .ConditionBlank { field: .Kind, depth }) }
+    if is_blank(c.operator) { add(mut found, .ConditionBlank { field: .Operator, depth }) }
+    if !c.is_group() && is_blank(c.value) { add(mut found, .ConditionBlank { field: .Value, depth }) }
+}
+
+priv fn add(mut found: Vec<Problem>, move p: Problem) {
+    if !found.contains(p) { found.push(move p) }
+}
