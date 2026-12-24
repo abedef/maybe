@@ -106,8 +106,10 @@ struct ImportView: View {
             }
         }
         .padding(16)
-        .confirmationDialog("The rows don't match the statement's balances", isPresented: $confirmsMismatch) {
-            Button("Import Anyway", action: finish)
+        .alert("The rows don't match the statement's balances", isPresented: $confirmsMismatch) {
+            // Return also presses Import, so pressing it twice must not get past this question.
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Import Anyway", role: .destructive, action: finish)
         } message: {
             Text("Transactions may be missing or wrong. Compare the rows with the PDF first.")
         }
@@ -310,8 +312,9 @@ struct ImportView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             let remarks = notices(value)
-            if !remarks.isEmpty {
+            if !(value.warnings + remarks).isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
+                    ForEach(value.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
                     ForEach(remarks, id: \.self) { Label($0, systemImage: "info.circle") }
                 }
                 .font(.callout)
@@ -358,8 +361,7 @@ struct ImportView: View {
 
     private func notices(_ draft: ImportDraft) -> [String] {
         func rows(_ count: Int, _ one: String, _ many: String) -> [String] { count == 0 ? [] : ["\(count) \(count == 1 ? one : many)"] }
-        return draft.warnings
-            + rows(draft.duplicates.values.filter(\.isCertain).count, "row is in the ledger already and is left out.", "rows are in the ledger already and are left out.")
+        return rows(draft.duplicates.values.filter(\.isCertain).count, "row is in the ledger already and is left out.", "rows are in the ledger already and are left out.")
             + rows(draft.duplicates.values.filter { !$0.isCertain }.count, "row might be in the ledger already. Check it under Duplicates.", "rows might be in the ledger already. Check them under Duplicates.")
             + rows(draft.empty.count, "row of 0.00 is left out.", "rows of 0.00 are left out.")
             + rows(draft.pending.count, "row is still pending at the bank and is left out.", "rows are still pending at the bank and are left out.")

@@ -234,7 +234,7 @@ public enum StatementParser {
             var hasAmount: Bool { withdrawal != nil || deposit != nil || balance != nil }
             var line: Line
             /// Rows that state a balance and are not transactions, even if totals stand beside it.
-            func says(_ first: String, _ second: String) -> Bool { text.count >= 2 && plain(text[0]) == first && plain(text[1]) == second }
+            func says(_ first: String, _ second: String) -> Bool { text.count >= 2 && StatementParser.plain(text[0]) == first && StatementParser.plain(text[1]) == second }
             var isOpening: Bool { says("opening", "balance") }
             var isClosing: Bool { says("closing", "balance") }
             var isForward: Bool { says("balance", "forward") }
@@ -310,7 +310,7 @@ public enum StatementParser {
             // The balance is printed once a day. Checking each one shows where a misread is.
             if let printed = row.balance {
                 if let running, running != printed, let current {
-                    mismatches.append("The balance on \(current) should be \(printed.plain), but the rows give \(running.plain).")
+                    mismatches.append("The balance on \(current) should be \(shown(printed)), but the rows give \(shown(running)).")
                 }
                 running = printed
             }
@@ -406,6 +406,9 @@ public enum StatementParser {
 
     // MARK: Shared
 
+    /// An amount the way statements print it. Every account read here is in Canadian or US dollars.
+    private static func shown(_ amount: Decimal) -> String { MoneyFormat.string(amount, "USD") }
+
     /// Says what is wrong when the rows don't lead from the opening balance to the closing one.
     private static func check(_ period: DaySpan, _ statement: Statement) -> Statement {
         var statement = statement
@@ -418,7 +421,7 @@ public enum StatementParser {
             return statement
         }
         if !statement.addsUp {
-            statement.warnings.append("The rows don't add up. The balance went from \(opening.plain) to \(closing.plain), a change of \((closing - opening).plain), but the rows add up to \(change.plain). A row may be missing or misread.")
+            statement.warnings.append("The rows don't add up. The balance went from \(shown(opening)) to \(shown(closing)), a change of \(shown(closing - opening)), but the rows add up to \(shown(change)). A row may be missing or misread.")
         }
         return statement
     }
