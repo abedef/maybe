@@ -26,6 +26,11 @@ enum Ask {
             case nil: fail("No access: there is no API key, and App Attest is not available in this build.")
             }
             let chat = model.chat
+            // The ledger is not the user's own, so there is nobody to ask. What would be shown to them is printed instead.
+            chat.decider = { answer in
+                note("Shared: \(answer.text)")
+                return .once(rows: Set(answer.rows.map(\.id)))
+            }
             chat.select(nil)
             chat.ask(question)
             await chat.finish()

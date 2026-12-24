@@ -15,7 +15,7 @@ struct SettingsView: View {
                 TagSettings(book: snapshot.book).tabItem { Label("Tags", systemImage: "tag") }.tag(Tab.tags)
                 MerchantSettings(book: snapshot.book).tabItem { Label("Merchants", systemImage: "storefront") }.tag(Tab.merchants)
                 RateSettings(snapshot: snapshot).tabItem { Label("Prices & Rates", systemImage: "dollarsign.arrow.circlepath") }.tag(Tab.rates)
-                ClaudeSettings(chat: model.chat).tabItem { Label("Claude", systemImage: "bubble.left.and.text.bubble.right") }.tag(Tab.claude)
+                ClaudeSettings(chat: model.chat, book: snapshot.book).tabItem { Label("Claude", systemImage: "bubble.left.and.text.bubble.right") }.tag(Tab.claude)
                 DataSettings(book: snapshot.book).tabItem { Label("Data", systemImage: "externaldrive") }.tag(Tab.data)
             }
             .frame(width: 620, height: 480)

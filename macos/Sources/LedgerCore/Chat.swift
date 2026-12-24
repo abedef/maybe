@@ -7,11 +7,16 @@ public struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     public var role: Role
     /// Markdown when written by the assistant.
     public var text: String
+    /// Everything from the ledger that Claude had seen in this chat when it wrote this.
+    public var sources: Set<SharingScope>
+    public var createdAt: Double
 
-    public init(id: String = newID(), role: Role, text: String) {
+    public init(id: String = newID(), role: Role, text: String, sources: Set<SharingScope> = [], createdAt: Double = Date().timeIntervalSince1970) {
         self.id = id
         self.role = role
         self.text = text
+        self.sources = sources
+        self.createdAt = createdAt
     }
 }
 

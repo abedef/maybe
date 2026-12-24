@@ -72,7 +72,7 @@ final class FakeClaude: @unchecked Sendable {
             let text = "HTTP/1.1 \(status)\r\nContent-Type: \(type)\r\nConnection: close\r\n\r\n" + body
             connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in if close { connection.cancel() } })
         }
-        let start = event("message_start", ["message": ["id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-6", "content": [Any](),
+        let start = event("message_start", ["message": ["id": "msg_1", "type": "message", "role": "assistant", "model": "claude-opus-5-5", "content": [Any](),
                                                         "stop_reason": NSNull(), "stop_sequence": NSNull(), "usage": ["input_tokens": 1, "output_tokens": 1]]])
         func block(_ content: [String: Any], _ delta: [String: Any]) -> String {
             event("content_block_start", ["index": 0, "content_block": content]) + event("content_block_delta", ["index": 0, "delta": delta])

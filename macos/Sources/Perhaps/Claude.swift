@@ -28,8 +28,8 @@ enum ClaudeAccess {
 }
 
 extension ClaudeModel {
-    /// The model behind the chat.
-    static let chat = ClaudeModel.opus5_6
+    /// The model behind the chat. Opus 5.6 needs an Anthropic workspace that keeps what is sent for 30 days, so it is not used here.
+    static let chat = ClaudeModel.opus5_5
 }
 
 extension ClaudeLanguageModel {
@@ -82,6 +82,14 @@ enum ChatPrompt {
         How to use the tools:
         - Look the numbers up. Never guess them, and don't assume things about the user's situation.
         - Use the income statement for totals over a period, and transactions for finding particular ones.
+        - The user sees and approves what a tool returns before you get it, and can hold back all or part of it. Ask only for what the \
+        question needs: narrow dates, and single transactions rather than whole lists. If they refuse, don't try to get the same thing \
+        another way. Say briefly what you can't answer without it.
+        - Accounts the user has not opened to you appear under a label such as "Savings #2" instead of their name. list_accounts gives every \
+        account's label and type, and needs no approval. Use the type to treat such an account properly, for example to say that an answer \
+        leaves out a loan. Always write the label in full: the app shows the user the real name next to it. If the user mentions a name you \
+        don't know, it still works as an account filter in get_transactions; otherwise ask which label they mean. Never try to find out a name.
+        - Name accounts, categories, merchants and tags in a filter only as the user or an earlier answer wrote them.
         - If the data may not fully answer the question, say exactly what it covers (dates, accounts).
         - You can only read the ledger. If the user asks for a change, tell them where in the app to make it: Transactions, Budgets, Rules, \
         or an account's page.
@@ -94,49 +102,55 @@ enum ChatPrompt {
 
 // MARK: What Claude can look up
 
-/// Reads the ledger as it is when the question is asked, not when the chat began.
-typealias Ledger = @Sendable () async -> Snapshot?
+/// The only way from the ledger to Claude. It looks something up in the ledger as it is now, asks the user unless they
+/// have already agreed, and returns the text to send.
+typealias Share = @Sendable (@escaping @Sendable (Lookup) -> LookupAnswer) async -> String
 
-private func look(_ ledger: Ledger, _ answer: (Lookup) -> String) async -> String {
-    guard let snapshot = await ledger() else { return #"{"error":"No ledger is open."}"# }
-    return answer(Lookup(snapshot))
+struct AccountTypesTool: Tool {
+    let share: Share
+    let name = "list_accounts"
+    let description = "Every account's label and type, and which of its data is open to you or kept private. No amounts. Needs no approval."
+
+    @Generable struct Arguments {}
+
+    func call(arguments: Arguments) async throws -> String { await share { $0.accountTypes() } }
 }
 
 struct AccountsTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_accounts"
-    let description = "Lists the user's accounts with their current balances, and month-end balances for up to five years if asked."
+    let description = "The user's accounts with their current balances, and month-end balances for up to five years if asked."
 
     @Generable struct Arguments {
         @Guide(description: "Whether to add month-end balances. Leave it off unless the question is about change over time.")
         var includeHistory: Bool
     }
 
-    func call(arguments: Arguments) async throws -> String { await look(ledger) { $0.accounts(includeHistory: arguments.includeHistory) } }
+    func call(arguments: Arguments) async throws -> String { await share { $0.accounts(includeHistory: arguments.includeHistory) } }
 }
 
 struct BalanceSheetTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_balance_sheet"
     let description = "Net worth, assets and debts: today's totals by kind of account, and month-end history for up to five years."
 
     @Generable struct Arguments {}
 
-    func call(arguments: Arguments) async throws -> String { await look(ledger) { $0.balanceSheet() } }
+    func call(arguments: Arguments) async throws -> String { await share { $0.balanceSheet() } }
 }
 
 struct HoldingsTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_holdings"
     let description = "The user's open investment positions with quantity, value, average cost and return."
 
     @Generable struct Arguments {}
 
-    func call(arguments: Arguments) async throws -> String { await look(ledger) { $0.holdings() } }
+    func call(arguments: Arguments) async throws -> String { await share { $0.holdings() } }
 }
 
 struct IncomeStatementTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_income_statement"
     let description = "Income and spending by category for a period, with net income, savings rate and usual monthly figures. Best for any total over time."
 
@@ -146,12 +160,12 @@ struct IncomeStatementTool: Tool {
     }
 
     func call(arguments: Arguments) async throws -> String {
-        await look(ledger) { $0.incomeStatement(start: arguments.startDate, end: arguments.endDate) }
+        await share { $0.incomeStatement(start: arguments.startDate, end: arguments.endDate) }
     }
 }
 
 struct BudgetTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_budget"
     let description = "One month's budget by category, next to what was really spent and what is usual."
 
@@ -159,22 +173,23 @@ struct BudgetTool: Tool {
         @Guide(description: "Any day in the month, as YYYY-MM-DD") var month: String
     }
 
-    func call(arguments: Arguments) async throws -> String { await look(ledger) { $0.budget(month: arguments.month) } }
+    func call(arguments: Arguments) async throws -> String { await share { $0.budget(month: arguments.month) } }
 }
 
 struct TransactionsTool: Tool {
-    let ledger: Ledger
+    let share: Share
     let name = "get_transactions"
     let description = """
         Searches transactions, \(Lookup.pageSize) to a page, with totals over all pages. Use filters to keep the result small. \
-        For totals by category over a long period, use get_income_statement instead.
+        For totals by category over a long period, use get_income_statement instead. To find one particular transaction, \
+        search by its text, dates and amount.
         """
 
     @Generable struct Arguments {
         @Guide(description: "Text in the name, notes or merchant") var search: String?
         @Guide(description: "First day, as YYYY-MM-DD") var startDate: String?
         @Guide(description: "Last day, as YYYY-MM-DD") var endDate: String?
-        @Guide(description: "Account names") var accounts: [String]?
+        @Guide(description: "Account names or labels") var accounts: [String]?
         @Guide(description: "Category names. Subcategories are included. \"Uncategorized\" finds those without one.") var categories: [String]?
         @Guide(description: "Merchant names") var merchants: [String]?
         @Guide(description: "Tag names") var tags: [String]?
@@ -199,6 +214,6 @@ struct TransactionsTool: Tool {
         query.maximumAmount = arguments.maximumAmount
         query.oldestFirst = arguments.oldestFirst ?? false
         query.page = arguments.page ?? 1
-        return await look(ledger) { $0.transactions(query) }
+        return await share { [query] in $0.transactions(query) }
     }
 }

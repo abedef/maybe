@@ -41,6 +41,9 @@ struct ChatView: View {
             }
         }
         .onAppear { if chat.isEnabled && !chat.hasAccess { chat.refreshAccess() } }
+        .sheet(item: Binding(get: { chat.requests.first }, set: { _ in })) { request in
+            SharingView(chat: chat, request: request, accounts: model.snapshot?.book.sortedAccounts ?? []).id(request.id)
+        }
     }
 }
 
@@ -52,13 +55,14 @@ private struct ConsentView: View {
             Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 44)).foregroundStyle(Color.accentColor)
             Text("Ask Claude about your money").font(.title2.weight(.semibold))
             Text("""
-                To answer, Claude looks things up in your ledger. Your questions, and the account names, balances, transactions, holdings and \
-                budgets that each answer needs, are sent from this Mac to Anthropic. Claude can't change anything in your ledger.
+                To answer, Claude looks things up in your ledger. Before anything from it is sent to Anthropic, Perhaps shows you exactly \
+                what, and you allow it once, always or not at all. It always knows how many accounts you have and their types, such as savings or loan, \
+                but gets a number in place of each name until you open the account. Claude can't change anything in your ledger.
                 """)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button("Turn On Claude") { chat.setEnabled(true) }.buttonStyle(.borderedProminent).controlSize(.large)
-            Text("Nothing is sent until you ask a question. You can turn this off in Settings.").font(.callout).foregroundStyle(.secondary)
+            Text("What you type is sent as it is. You can turn this off in Settings.").font(.callout).foregroundStyle(.secondary)
         }
         .frame(maxWidth: 440)
         .padding()
@@ -77,12 +81,18 @@ private struct Conversation: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 if let selected = chat.selected {
-                    ForEach(selected.messages) { MessageView(message: $0) }
+                    if chat.hasForgottenPart(selected) {
+                        Label("Claude no longer sees some of this chat, because you took back a permission it relied on.", systemImage: "eye.slash")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(selected.messages) { MessageView(text: $0.role == .user ? $0.text : chat.revealing($0.text), role: $0.role) }
                     if let partial = chat.partial {
-                        if !partial.isEmpty { MarkdownView(text: partial) }
+                        if !partial.isEmpty { MarkdownView(text: chat.revealing(partial)) }
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            if partial.isEmpty { Text("Looking at your data…").foregroundStyle(.secondary) }
+                            if !chat.requests.isEmpty { Text("Waiting for your permission…").foregroundStyle(.secondary) }
+                            else if partial.isEmpty { Text("Thinking…").foregroundStyle(.secondary) }
                         }
                     }
                 } else {
@@ -144,12 +154,13 @@ private struct Conversation: View {
 }
 
 private struct MessageView: View {
-    let message: ChatMessage
+    let text: String
+    let role: ChatMessage.Role
 
     var body: some View {
-        switch message.role {
+        switch role {
         case .user:
-            Text(message.text)
+            Text(text)
                 .textSelection(.enabled)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -157,7 +168,7 @@ private struct MessageView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.leading, 80)
         case .assistant:
-            MarkdownView(text: message.text)
+            MarkdownView(text: text)
         }
     }
 }
@@ -202,6 +213,7 @@ struct MarkdownView: View {
 
 struct ClaudeSettings: View {
     let chat: ChatModel
+    let book: Book
     @State private var key = ""
     @State private var hasKey = false
     @State private var problem: String?
@@ -211,7 +223,26 @@ struct ClaudeSettings: View {
             Section {
                 Toggle("Chat with Claude", isOn: Binding(get: { chat.isEnabled }, set: { chat.setEnabled($0) }))
             } footer: {
-                FormNote("Your questions, and the parts of your ledger that each answer needs, are sent from this Mac to Anthropic. Claude can't change your ledger.")
+                FormNote("Your questions are sent to Anthropic. Data from your ledger is sent only as you allow below. Claude can't change your ledger.")
+            }
+            Section {
+                SharingPicker(title: "All accounts", chat: chat, scopes: book.sortedAccounts.flatMap(scopes)).fontWeight(.medium)
+                ForEach(book.sortedAccounts) { account in
+                    DisclosureGroup {
+                        ForEach(SharedKind.allCases.filter { $0.applies(to: account) }) { kind in
+                            SharingPicker(title: kind.title, chat: chat, scopes: [SharingScope(account.id, kind)])
+                        }
+                    } label: {
+                        SharingPicker(title: account.name, chat: chat, scopes: scopes(account))
+                    }
+                }
+                if chat.sharing.rowCount > 0 {
+                    LabeledContent("Single transactions always allowed: \(chat.sharing.rowCount)") { Button("Forget Them") { chat.forgetSharedRows() } }
+                }
+            } header: {
+                Text("What Claude may see")
+            } footer: {
+                FormNote("Ask shows you the exact data each time. Never also leaves the account out of totals and net worth. Claude always sees the type of each account, such as Savings #2, but its name only with data you set to Always. If you take a permission back, earlier answers that used that data are not sent again. What was already sent can't be recalled.")
             }
             Section {
                 if hasKey {
@@ -228,6 +259,8 @@ struct ClaudeSettings: View {
         .formStyle(.grouped)
         .onAppear { hasKey = APIKey.load() != nil }
     }
+
+    private func scopes(_ account: Account) -> [SharingScope] { SharedKind.allCases.filter { $0.applies(to: account) }.map { SharingScope(account.id, $0) } }
 
     private func save(_ value: String?) {
         do {

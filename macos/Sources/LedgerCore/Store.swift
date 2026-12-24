@@ -365,6 +365,19 @@ public final class Store {
         try database.runMany(sql, changed.map { [.text($0.id)] + $0.values })
     }
 
+    /// What the user lets the chat send. Kept apart from the book, so undo never brings a permission back.
+    public func sharing() throws -> Sharing {
+        guard case .text(let text)? = try database.run("SELECT value FROM settings WHERE key = 'sharing'").first?["value"] else { return Sharing() }
+        guard let sharing = try? JSONDecoder().decode(Sharing.self, from: Data(text.utf8)) else {
+            throw LedgerError("What you allowed Claude to see could not be read, so you will be asked again.")
+        }
+        return sharing
+    }
+
+    public func save(_ sharing: Sharing) throws {
+        try database.run("INSERT INTO settings (key, value) VALUES ('sharing', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.json(sharing)])
+    }
+
     /// Writes a complete, compact copy of the ledger to a new file.
     public func backUp(to path: String) throws {
         try database.run("VACUUM INTO ?", [.text(path)])

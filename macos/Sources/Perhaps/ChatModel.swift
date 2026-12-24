@@ -5,6 +5,23 @@ import LedgerCore
 import Observation
 import SwiftUI
 
+/// Something Claude asked for, waiting for the user's decision.
+struct SharingRequest: Identifiable {
+    let id = newID()
+    let answer: LookupAnswer
+    fileprivate let reply: CheckedContinuation<String, Never>
+}
+
+enum SharingDecision {
+    case deny
+    /// Sends these rows, or the whole answer if it has none.
+    case once(rows: Set<String>)
+    /// The same, and these rows never need asking about again.
+    case alwaysRows(Set<String>)
+    /// Sends everything, now and from now on, for the accounts and the kind of data in the request.
+    case always
+}
+
 /// The conversations with Claude, and the answer being written.
 @MainActor @Observable
 final class ChatModel {
@@ -19,6 +36,11 @@ final class ChatModel {
     /// The user has to agree before anything leaves the Mac.
     private(set) var isEnabled = UserDefaults.standard.bool(forKey: "claudeEnabled")
     private(set) var hasAccess = false
+    /// What Claude is waiting to be allowed to see, oldest first.
+    private(set) var requests: [SharingRequest] = []
+    private(set) var sharing = Sharing()
+    /// Decides in place of the user, for `PERHAPS_ASK` and tests.
+    @ObservationIgnored var decider: ((LookupAnswer) -> SharingDecision)?
 
     @ObservationIgnored private let store: Store?
     /// nil when this copy of the app has no way to reach Claude.
@@ -26,13 +48,22 @@ final class ChatModel {
     @ObservationIgnored private let ledger: @MainActor () -> Snapshot?
     @ObservationIgnored private var task: Task<Void, Never>?
     /// Kept between questions so that Claude remembers what it has looked up.
-    @ObservationIgnored private var session: (chatID: String, session: LanguageModelSession)?
+    @ObservationIgnored private var session: Session?
+
+    private struct Session {
+        let id: String
+        let chatID: String
+        let session: LanguageModelSession
+        /// Everything from the ledger that is part of the conversation.
+        var sources: Set<SharingScope>
+    }
 
     init(store: Store?, claude: @escaping () -> ClaudeLanguageModel? = { ClaudeAccess.current?.model }, ledger: @escaping @MainActor () -> Snapshot?) {
         self.store = store
         self.claude = claude
         self.ledger = ledger
         do { chats = try store?.chats() ?? [] } catch { problem = error.localizedDescription }
+        do { sharing = try store?.sharing() ?? Sharing() } catch { problem = error.localizedDescription }
         selectedID = chats.first?.id
     }
 
@@ -94,6 +125,7 @@ final class ChatModel {
         partial = ""
         task = Task {
             var text = ""
+            var sources: Set<SharingScope> = []
             do {
                 let session = self.session(for: chat, claude: claude)
                 for try await snapshot in session.streamResponse(to: question) {
@@ -102,6 +134,7 @@ final class ChatModel {
                     partial = text
                 }
                 try Task.checkCancellation()
+                sources = self.session?.sources ?? []
                 guard !text.isEmpty else { throw LedgerError("Claude sent an empty answer.") }
             } catch {
                 // Its memory may end halfway through an answer, so the next question starts from the saved messages.
@@ -116,7 +149,7 @@ final class ChatModel {
             partial = nil
             // The chat may have been deleted meanwhile.
             guard var chat = chats.first(where: { $0.id == chat.id }) else { return }
-            chat.messages.append(ChatMessage(role: .assistant, text: text))
+            chat.messages.append(ChatMessage(role: .assistant, text: text, sources: sources))
             keep(chat)
         }
     }
@@ -133,6 +166,8 @@ final class ChatModel {
         task = nil
         session = nil
         partial = nil
+        for request in requests { request.reply.resume(returning: ChatModel.refusal) }
+        requests = []
     }
 
     @discardableResult
@@ -147,30 +182,109 @@ final class ChatModel {
         return true
     }
 
+    // MARK: Permission
+
+    nonisolated private static let refusal = #"{"error":"The user chose not to share this."}"#
+
+    /// Every lookup goes through here. `sessionID` keeps one that was left running from an abandoned answer from getting anything.
+    private func share(_ look: (Lookup) -> LookupAnswer, sessionID: String) async -> String {
+        guard isAnswering, session?.id == sessionID else { return ChatModel.refusal }
+        guard let snapshot = ledger() else { return #"{"error":"No ledger is open."}"# }
+        // The labels Claude gets have to stay the same from now on.
+        if sharing.number(snapshot.book.accounts.all) { changeSharing { _ in } }
+        let answer = look(Lookup(snapshot, sharing: sharing))
+        guard answer.needsApproval(sharing) else {
+            session?.sources.formUnion(answer.scopes)
+            return answer.text
+        }
+        if let decider { return settle(answer, decider(answer)) }
+        return await withCheckedContinuation { requests.append(SharingRequest(answer: answer, reply: $0)) }
+    }
+
+    func decide(_ request: SharingRequest, _ decision: SharingDecision) {
+        // A second click, or one after the answer was stopped, finds nothing.
+        guard let index = requests.firstIndex(where: { $0.id == request.id }) else { return }
+        requests.remove(at: index)
+        request.reply.resume(returning: settle(request.answer, decision))
+        // The new permission may cover others that are waiting.
+        let covered = requests.filter { !$0.answer.needsApproval(sharing) }
+        requests.removeAll { waiting in covered.contains { $0.id == waiting.id } }
+        for other in covered { other.reply.resume(returning: settle(other.answer, .once(rows: Set(other.answer.rows.map(\.id))))) }
+    }
+
+    /// Returns the text to send: the very text the user was shown, whatever has happened to the ledger since.
+    private func settle(_ answer: LookupAnswer, _ decision: SharingDecision) -> String {
+        let text: String
+        switch decision {
+        case .deny: return ChatModel.refusal
+        case .once(let rows): text = answer.text(sending: rows)
+        case .alwaysRows(let rows):
+            text = answer.text(sending: rows)
+            changeSharing { $0.allowRows(answer.rows.filter { rows.contains($0.id) }) }
+        case .always:
+            text = answer.text
+            changeSharing { $0.set(.always, for: answer.scopes) }
+        }
+        session?.sources.formUnion(answer.scopes)
+        return text
+    }
+
+    func setSharing(_ choice: SharingChoice, for scopes: [SharingScope]) {
+        var isWithdrawal = false
+        changeSharing { isWithdrawal = $0.set(choice, for: scopes) }
+        if isWithdrawal { forget() }
+    }
+
+    func forgetSharedRows() {
+        changeSharing { $0.forgetRows() }
+        forget()
+    }
+
+    /// Ends the running conversation, so that the next question starts without anything the user has taken back.
+    private func forget() {
+        stop()
+        session = nil
+    }
+
+    private func changeSharing(_ change: (inout Sharing) -> Void) {
+        change(&sharing)
+        // Until it can be saved, the change counts while the app is open.
+        do { try store?.save(sharing) } catch { problem = "Your choice could not be saved: \(error.localizedDescription)" }
+    }
+
+    /// Text from Claude, or on its way there, with the real names next to the labels. Only for showing.
+    func revealing(_ text: String) -> String { sharing.revealing(text, ledger()?.book.sortedAccounts ?? []) }
+
+    /// Whether some of this chat is no longer sent, because the user took a permission back.
+    func hasForgottenPart(_ chat: Chat) -> Bool { chat.messages.contains { !sharing.allowsAgain($0) } }
+
     // MARK: Claude
 
     /// `chat` ends with the question about to be asked.
     private func session(for chat: Chat, claude: ClaudeLanguageModel) -> LanguageModelSession {
         if let session, session.chatID == chat.id { return session.session }
-        let ledger = self.ledger
-        let read: Ledger = { await MainActor.run { ledger() } }
-        let tools: [any Tool] = [AccountsTool(ledger: read), BalanceSheetTool(ledger: read), HoldingsTool(ledger: read),
-                                 IncomeStatementTool(ledger: read), BudgetTool(ledger: read), TransactionsTool(ledger: read)]
+        let id = newID()
+        let share: Share = { [weak self] look in await self?.share(look, sessionID: id) ?? ChatModel.refusal }
+        let tools: [any Tool] = [AccountTypesTool(share: share), AccountsTool(share: share), BalanceSheetTool(share: share), HoldingsTool(share: share),
+                                 IncomeStatementTool(share: share), BudgetTool(share: share), TransactionsTool(share: share)]
         let instructions = ChatPrompt.instructions(currency: ledger()?.book.currency ?? "USD", today: .today)
         func segments(_ text: String) -> [Transcript.Segment] { [.text(Transcript.TextSegment(content: text))] }
         var entries: [Transcript.Entry] = [
             .instructions(Transcript.Instructions(segments: segments(instructions), toolDefinitions: tools.map { Transcript.ToolDefinition(tool: $0) })),
         ]
+        var sources: Set<SharingScope> = []
         var earlier = chat.messages.dropLast()[...]
         while let message = earlier.popFirst() {
             // A question that never got an answer is left out, so that the two sides keep taking turns.
             guard message.role == .user, let reply = earlier.first, reply.role == .assistant else { continue }
             earlier.removeFirst()
+            guard sharing.allowsAgain(reply) else { continue }
+            sources.formUnion(reply.sources)
             entries.append(.prompt(Transcript.Prompt(segments: segments(message.text))))
             entries.append(.response(Transcript.Response(assetIDs: [], segments: segments(reply.text))))
         }
         let created = LanguageModelSession(model: claude, tools: tools, transcript: Transcript(entries: entries))
-        session = (chat.id, created)
+        session = Session(id: id, chatID: chat.id, session: created, sources: sources)
         return created
     }
 
@@ -200,9 +314,19 @@ final class ChatModel {
 
     /// Shows made-up conversations without a store or a connection.
     func showSample(_ chat: Chat?) {
+        stop()
         isEnabled = chat != nil
         hasAccess = chat != nil
         chats = chat.map { [$0] } ?? []
         selectedID = chat?.id
+    }
+
+    /// Shows the question whether an answer may be sent, which then goes nowhere. `showSample` takes it away again.
+    func showSampleRequest(_ look: (Lookup) -> LookupAnswer) {
+        guard let snapshot = ledger() else { return }
+        sharing.number(snapshot.book.accounts.all)
+        partial = ""
+        let answer = look(Lookup(snapshot, sharing: sharing))
+        Task { _ = await withCheckedContinuation { requests.append(SharingRequest(answer: answer, reply: $0)) } }
     }
 }

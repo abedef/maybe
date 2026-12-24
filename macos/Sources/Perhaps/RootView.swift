@@ -70,7 +70,7 @@ struct Sidebar: View {
                 Label("Transactions", systemImage: "list.bullet").tag(SidebarItem.transactions)
                 Label("Budgets", systemImage: "chart.pie").tag(SidebarItem.budgets)
                 Label("Rules", systemImage: "wand.and.stars").tag(SidebarItem.rules)
-                Label("Ask Claude", systemImage: "bubble.left.and.text.bubble.right").tag(SidebarItem.chat)
+                Label("Ask Claude", systemImage: "bubble.left.and.text.bubble.right").badge(model.chat.requests.count).tag(SidebarItem.chat)
             }
             ForEach(sheet.assets.groups + sheet.liabilities.groups) { group in
                 Section {

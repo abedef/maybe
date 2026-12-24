@@ -2,6 +2,8 @@ import XCTest
 @testable import LedgerCore
 
 final class ChatTests: XCTestCase {
+    private func parse(_ answer: LookupAnswer) throws -> [String: Any] { try parse(answer.text) }
+
     private func parse(_ text: String) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
     }
@@ -16,7 +18,7 @@ final class ChatTests: XCTestCase {
         f.transaction(checking, Day(2025, 1, 3), 150, category: food)
         f.transaction(checking, Day(2025, 1, 4), 50, category: eatingOut)
         f.transaction(checking, Day(2025, 1, 5), 500, kind: .fundsMovement)
-        let lookup = Lookup(f.snapshot)
+        let lookup = Lookup(f.snapshot, sharing: Sharing())
 
         let answer = try parse(lookup.incomeStatement(start: "2025-01-01", end: "2025-01-31"))
         XCTAssertEqual(answer["net_income"] as? String, "$800.00")
@@ -38,7 +40,7 @@ final class ChatTests: XCTestCase {
         f.book.categories.put(eatingOut)
         for index in 0..<60 { f.transaction(checking, Day(2025, 1, 1), Decimal(index + 1), category: eatingOut) }
         f.transaction(savings, Day(2025, 1, 2), 5)
-        let lookup = Lookup(f.snapshot)
+        let lookup = Lookup(f.snapshot, sharing: Sharing())
 
         var query = Lookup.TransactionQuery()
         query.accounts = ["checking"]
@@ -57,7 +59,9 @@ final class ChatTests: XCTestCase {
         XCTAssertEqual(answer["total_expenses"] as? String, "$119.00")
 
         query.accounts = ["Chequing"]
-        XCTAssertTrue(try XCTUnwrap(parse(lookup.transactions(query))["error"] as? String).contains("Checking, Savings"))
+        answer = try parse(lookup.transactions(query))
+        XCTAssertEqual(answer["unknown_names"] as? [String], ["Chequing"])
+        XCTAssertEqual(answer["total_results"] as? Int, 0)
     }
 
     func testNetWorthHistory() throws {
@@ -66,7 +70,7 @@ final class ChatTests: XCTestCase {
         f.valuation(cash, Day(2024, 11, 10), 1000, .openingAnchor)
         f.valuation(card, Day(2024, 11, 10), 200, .openingAnchor)
         f.transaction(card, Day(2024, 12, 15), 100)
-        let answer = try parse(Lookup(f.snapshot).balanceSheet())
+        let answer = try parse(Lookup(f.snapshot, sharing: Sharing()).balanceSheet())
         XCTAssertEqual(answer["net_worth"] as? String, "$700.00")
         XCTAssertEqual(answer["net_worth_history"] as? [String: String],
                        ["2024-11-30": "$800.00", "2024-12-31": "$700.00", "2025-01-15": "$700.00"])

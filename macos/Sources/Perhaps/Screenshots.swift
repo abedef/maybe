@@ -55,6 +55,17 @@ enum Screenshots {
         try await snap("chat-consent")
         model.chat.showSample(sampleChat)
         try await snap("chat")
+        model.chat.showSampleRequest { $0.balanceSheet() }
+        try await snap("chat-permission")
+        model.chat.showSample(sampleChat)
+        model.chat.showSampleRequest {
+            var query = Lookup.TransactionQuery()
+            query.minimumAmount = 700
+            query.start = (Day.today - 45).description
+            return $0.transactions(query)
+        }
+        try await snap("chat-permission-rows")
+        model.chat.showSample(sampleChat)
         model.chat.select(nil)
         try await snap("chat-new")
         let sheets: [(String, Sheet)] = [("new-account", .newAccount), ("new-transaction", .newTransaction(accountID: nil)),
