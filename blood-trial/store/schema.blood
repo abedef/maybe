@@ -1,9 +1,9 @@
 namespace store
 
-// The slice of the Rails schema (db/schema.rb) this package reads and writes: `accounts`,
-// `entries` and `balances`, with the same column types, defaults, generated columns and the
-// unique index the balance upsert relies on. Rails owns the real schema; this copy exists so the
-// tests have tables to run against.
+// The slice of the Rails schema (db/schema.rb) this package reads and writes, with the same
+// column types, defaults, generated columns, foreign keys and unique indexes. Rails owns the real
+// schema; this copy exists so the tests have tables to run against, and one of them compares it
+// with what Postgres says of the tables Rails made (../fixtures/materialize_schema.json).
 
 priv const ACCOUNTS: str = """
     CREATE TABLE accounts (
@@ -80,8 +80,93 @@ priv const BALANCES: str = """
     CREATE INDEX index_balances_on_account_id_and_date ON balances (account_id, date DESC)
     """
 
-/// Creates the three tables in the current schema and records them in `schema_migrations`.
-/// Returns how many migrations ran: 3 the first time, 0 after that.
+priv const VALUATIONS: str = """
+    CREATE TABLE valuations (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        locked_attributes jsonb DEFAULT '{}'::jsonb,
+        kind character varying DEFAULT 'reconciliation' NOT NULL
+    )
+    """
+
+priv const SECURITIES: str = """
+    CREATE TABLE securities (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        ticker character varying NOT NULL,
+        name character varying,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        country_code character varying,
+        exchange_mic character varying,
+        exchange_acronym character varying,
+        logo_url character varying,
+        exchange_operating_mic character varying,
+        offline boolean DEFAULT false NOT NULL,
+        failed_fetch_at timestamp(6) without time zone,
+        failed_fetch_count integer DEFAULT 0 NOT NULL,
+        last_health_check_at timestamp(6) without time zone
+    );
+    CREATE UNIQUE INDEX index_securities_on_ticker_and_exchange_operating_mic_unique ON securities (upper((ticker)::text), COALESCE(upper((exchange_operating_mic)::text), ''::text))
+    """
+
+priv const SECURITY_PRICES: str = """
+    CREATE TABLE security_prices (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        date date NOT NULL,
+        price numeric(19,4) NOT NULL,
+        currency character varying DEFAULT 'USD' NOT NULL,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        security_id uuid REFERENCES securities (id)
+    );
+    CREATE UNIQUE INDEX index_security_prices_on_security_id_and_date_and_currency ON security_prices (security_id, date, currency)
+    """
+
+priv const EXCHANGE_RATES: str = """
+    CREATE TABLE exchange_rates (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        from_currency character varying NOT NULL,
+        to_currency character varying NOT NULL,
+        rate numeric NOT NULL,
+        date date NOT NULL,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL
+    );
+    CREATE UNIQUE INDEX index_exchange_rates_on_base_converted_date_unique ON exchange_rates (from_currency, to_currency, date)
+    """
+
+priv const TRADES: str = """
+    CREATE TABLE trades (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        security_id uuid NOT NULL REFERENCES securities (id),
+        qty numeric(19,4),
+        price numeric(19,4),
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL,
+        currency character varying,
+        locked_attributes jsonb DEFAULT '{}'::jsonb
+    )
+    """
+
+priv const HOLDINGS: str = """
+    CREATE TABLE holdings (
+        id uuid DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+        account_id uuid NOT NULL REFERENCES accounts (id),
+        security_id uuid NOT NULL REFERENCES securities (id),
+        date date NOT NULL,
+        qty numeric(19,4) NOT NULL,
+        price numeric(19,4) NOT NULL,
+        amount numeric(19,4) NOT NULL,
+        currency character varying NOT NULL,
+        created_at timestamp(6) without time zone NOT NULL,
+        updated_at timestamp(6) without time zone NOT NULL
+    );
+    CREATE UNIQUE INDEX idx_on_account_id_security_id_date_currency_5323e39f8b ON holdings (account_id, security_id, date, currency)
+    """
+
+/// Creates the nine tables in the current schema and records them in `schema_migrations`.
+/// Returns how many migrations ran: 9 the first time, 0 after that.
 ///
 /// `sql.migrate` keeps its own `schema_migrations (version, name, checksum)` table. Rails has a
 /// table of the same name with a different shape, so this must never run in a schema Rails owns.
@@ -90,5 +175,11 @@ pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
         sql.Migration { version: 1, name: "create_accounts", up: ACCOUNTS },
         sql.Migration { version: 2, name: "create_entries", up: ENTRIES },
         sql.Migration { version: 3, name: "create_balances", up: BALANCES },
+        sql.Migration { version: 4, name: "create_valuations", up: VALUATIONS },
+        sql.Migration { version: 5, name: "create_securities", up: SECURITIES },
+        sql.Migration { version: 6, name: "create_security_prices", up: SECURITY_PRICES },
+        sql.Migration { version: 7, name: "create_exchange_rates", up: EXCHANGE_RATES },
+        sql.Migration { version: 8, name: "create_trades", up: TRADES },
+        sql.Migration { version: 9, name: "create_holdings", up: HOLDINGS },
     ])?
 }

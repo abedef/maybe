@@ -1,0 +1,35 @@
+namespace store
+
+// The Blood half of ../tools/oracle/materialize_interop.sh, which has Rails and Blood work on the
+// same real tables. That script sets `STORE_INTEROP` to the ids of the accounts to sync and
+// `DATABASE_URL` to a database of its own. In an ordinary run the variable is not set, and the same
+// steps are taken in this session's private schema.
+
+/// Syncs each account and answers how many balances were written.
+priv fn sync_each(ids: [str]) -> i64 needs { sql.Db, money.Currencies } fails { sql.Error, std.Overflow, LedgerError, money.UnknownCurrency } {
+    let written: i64 = 0
+    for id in ids { written += sync_at(Uuid.parse(id)?, 1)?.balances.upserted }
+    written
+}
+
+test "interop: every account listed is synced" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("STORE_INTEROP") is .Some(list) {
+            let ids = list.split(" ")
+            provide { sql.pg.Open(one_connection()?), money.Currencies.File(fixture_path("currencies_full.json")) } {
+                assert sync_each(ids)? >= ids.len().to_i64()
+            }
+            return
+        }
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let _ = migrate()?
+            let ids: Vec<str> = []
+            for kind in ["Depository", "Loan"] {
+                let account = open_account(kind, kind, noon(today()?, 0, 0))?.id
+                let _ = add_transaction(account, today()?, num("5")?, "USD")?
+                ids.push(account.value.to_text())
+            }
+            assert sync_each(ids)? == 4
+        }
+    }
+}

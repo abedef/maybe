@@ -1,0 +1,650 @@
+namespace store
+
+// Runs every case of ../fixtures/materialize.json (from the Ruby tests), and of
+// ../fixtures/materialize_oracle.json and ../fixtures/materialize_edges.json (from running the Ruby
+// materializers), against Postgres. The ledger and the rows the account starts with are inserted,
+// each sync is run, and after each the whole contents of `balances` and `holdings` are compared with what Rails left behind: every
+// column, as Postgres prints it, the generated ones included, and which rows were kept, written or
+// new. The format is described in ../spec/materialize.md.
+
+/// A case this port refuses and Rails does not, and how it refuses.
+priv struct Refusal {
+    id: str
+    error: str
+    reason: str
+}
+
+/// A case may only differ from Rails by being listed here. It must fail as listed and change nothing.
+priv fn refusals() -> Vec<Refusal> {
+    [
+        Refusal { id: "load-zero-rate-entry", error: "unusable_rate", reason: "`balance.Rate` is above zero; Rails multiplies by 0" },
+        Refusal { id: "load-negative-rate-entry", error: "unusable_rate", reason: "`balance.Rate` is above zero; Rails multiplies by it" },
+        Refusal { id: "load-negative-rate-price", error: "unusable_rate", reason: "`money.Rate` is not negative; Rails multiplies by it" },
+        Refusal { id: "err-trade-currency-unused", error: "unknown_currency", reason: "every trade's currency is read; Rails raises only when a day uses the price" },
+        Refusal { id: "edge-rate-40-digits", error: "unreadable", reason: "`decimal.Decimal` holds 28 digits and does not round what it reads; Rails has no limit" },
+    ]
+}
+
+/// What was compared. The totals are pinned, so a case, row or column that is dropped fails.
+@derive(Eq, Show)
+priv struct Compared {
+    cases: u64 = 0
+    syncs: u64 = 0
+    refused: u64 = 0
+    balances: u64 = 0
+    holdings: u64 = 0
+    cells: u64 = 0
+    unknown_currency: u64 = 0
+    overflow: u64 = 0
+    missing: u64 = 0
+}
+
+/// The items of the list at `key`; none when there is no such member.
+priv fn listed(v: std.json.Value, key: str) -> Vec<std.json.Value> fails { NotFound } {
+    let .Some(list) = v.get_view(key) else { return [] }
+    let found: Vec<std.json.Value> = []
+    for i in 0..list.len() { found.push(list.at(i)?) }
+    found
+}
+
+priv fn whole(v: std.json.Value, key: str) -> i64 fails { NotFound } {
+    let .Some(field) = v.get_view(key) else { fail NotFound {} }
+    let .Some(n) = field.as_i64() else { fail NotFound {} }
+    n
+}
+
+/// Null and absent both read as `.None`.
+priv fn maybe_text(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(field) = v.get_view(key) else { return .None }
+    field.as_str()
+}
+
+priv fn maybe_num(v: std.json.Value, key: str) -> Option<Numeric> fails { sql.Error } {
+    let .Some(s) = maybe_text(v, key) else { return .None }
+    .Some(Numeric.parse(s)?)
+}
+
+priv fn num_of(v: std.json.Value, key: str) -> Numeric fails { sql.Error, NotFound } {
+    Numeric.parse(text(v, key)?)?
+}
+
+/// A JSON scalar as the text Postgres would print.
+priv fn cell(v: std.json.Value) -> str {
+    if v.as_str() is .Some(s) { return s }
+    if v.as_i64() is .Some(n) { return "$n" }
+    "null"
+}
+
+/// `2026-06-15`, the day the Ruby script stops the clock on.
+priv fn fixture_today() -> i64 fails { sql.Error } { Date.from_ymd(2026, 6, 15)?.days() }
+
+/// `second` seconds after noon on `day`, plus `micros`.
+priv fn noon(day: i64, second: i64, micros: i64) -> Timestamp {
+    Timestamp { micros: ((day * 86_400 + 43_200 + second) * 1_000_000) + micros }
+}
+
+/// One case's place in the database, and what the rows it started with are called.
+priv struct Bench {
+    account: Uuid
+    today: i64
+    serial: i64 = 0
+    names: Vec<str> = []
+    entries: Vec<Uuid> = []
+    /// The sync that first saved each row, by id: 0 for those the case started with.
+    origins: Map<str, i64> = Map.new()
+}
+
+priv fn numbered(group: str, n: i64) -> Uuid fails { sql.Error } {
+    let digits = "$n"
+    let zeros = "000000000000"
+    let pad: view str = zeros[digits.len()..]
+    Uuid.parse("00000000-0000-4000-${group}-${pad}${digits}")?
+}
+
+/// Ids rise in the order rows are listed, as in the Ruby script: the lowest valuation id wins.
+priv fn next_id(mut b: Bench) -> Uuid fails { sql.Error } {
+    b.serial += 1
+    numbered("9000", b.serial)?
+}
+
+priv fn security_id(b: Bench, v: std.json.Value) -> Uuid fails { sql.Error, NotFound } {
+    let name = text(v, "security")?
+    for i in 0..b.names.len() {
+        if b.names[i] == name { return numbered("8000", i.to_i64() + 1)? }
+    }
+    fail NotFound {}
+}
+
+priv fn date_of(b: Bench, v: std.json.Value) -> Date fails { sql.Error, NotFound } {
+    Date.from_days(b.today + whole(v, "day")?)?
+}
+
+/// Runs the statements in one round trip.
+priv fn run_all(statements: Vec<sql.Query>) needs { sql.Db } fails { sql.Error } {
+    let batch = sql.Batch.with_capacity(statements.len())
+    for s in statements { let _ = batch.exec(s) }
+    let _ = sql.Batch.run(move batch)?
+}
+
+/// Inserts the entries, prices, rates and saved rows listed in `v` for `account`.
+priv fn insert_listed(mut b: Bench, account: Uuid, v: std.json.Value) needs { sql.Db } fails { sql.Error, NotFound } {
+    let todo: Vec<sql.Query> = []
+    for p in listed(v, "prices")? {
+        let (id, security, on, price, currency) = (next_id(mut b)?, security_id(b, p)?, date_of(b, p)?, num_of(p, "price")?, text(p, "currency")?)
+        let at = noon(b.today, 0, b.serial)
+        todo.push(sql"INSERT INTO security_prices (id, security_id, date, price, currency, created_at, updated_at) VALUES ($id, $security, $on, $price, $currency, $at, $at)")
+    }
+    for r in listed(v, "exchange_rates")? {
+        // The rate goes as text: the column holds more digits than `Numeric` does.
+        let (id, from, to, on, rate) = (next_id(mut b)?, text(r, "from")?, text(r, "to")?, date_of(b, r)?, text(r, "rate")?)
+        let at = noon(b.today, 0, b.serial)
+        todo.push(sql"INSERT INTO exchange_rates (id, from_currency, to_currency, date, rate, created_at, updated_at) VALUES ($id, $from, $to, $on, $rate::text::numeric, $at, $at)")
+    }
+    for e in listed(v, "entries")? {
+        let kind = text(e, "type")?
+        let entryable = next_id(mut b)?
+        let id = next_id(mut b)?
+        let at = noon(b.today, 0, b.serial)
+        let currency = text(e, "currency")?
+        let entryable_type = match kind {
+            "transaction" => "Transaction",
+            "trade" => {
+                let (security, qty, price) = (security_id(b, e)?, num_of(e, "qty")?, num_of(e, "price")?)
+                let price_currency = maybe_text(e, "price_currency") ?? currency.clone()
+                todo.push(sql"INSERT INTO trades (id, security_id, qty, price, currency, created_at, updated_at) VALUES ($entryable, $security, $qty, $price, $price_currency, $at, $at)")
+                "Trade"
+            },
+            _ => {
+                todo.push(sql"INSERT INTO valuations (id, kind, created_at, updated_at) VALUES ($entryable, $kind, $at, $at)")
+                "Valuation"
+            },
+        }
+        let (on, amount) = (date_of(b, e)?, num_of(e, "amount")?)
+        let excluded = match e.get_view("excluded") { .Some(x) => x.as_bool() ?? false, .None => false }
+        todo.push(sql"INSERT INTO entries (id, account_id, entryable_type, entryable_id, amount, currency, date, name, excluded, created_at, updated_at) VALUES ($id, $account, $entryable_type, $entryable, $amount, $currency, $on, 'Entry', $excluded, $at, $at)")
+        if account == b.account { b.entries.push(id) }
+    }
+    for h in listed(v, "holdings")? {
+        let (id, security, on, currency) = (next_id(mut b)?, security_id(b, h)?, date_of(b, h)?, text(h, "currency")?)
+        let (qty, price, amount) = (num_of(h, "qty")?, num_of(h, "price")?, num_of(h, "amount")?)
+        let at = noon(b.today, 0, b.serial)
+        b.origins.insert(id.value.to_text(), 0)
+        todo.push(sql"INSERT INTO holdings (id, account_id, security_id, date, qty, price, amount, currency, created_at, updated_at) VALUES ($id, $account, $security, $on, $qty, $price, $amount, $currency, $at, $at)")
+    }
+    for r in listed(v, "balances")? {
+        let id = next_id(mut b)?
+        let at = noon(b.today, 0, b.serial)
+        let row = given_row(b, r)?
+        b.origins.insert(id.value.to_text(), 0)
+        todo.push(upsert_one(account, row, at)?)
+        let on = Date.from_days(row.date)?
+        todo.push(sql"UPDATE balances SET id = $id WHERE account_id = $account AND date = $on AND currency = ${row.currency}")
+    }
+    run_all(todo)?
+}
+
+/// A balance row a case lists. Amounts left out are zero.
+priv fn given_row(b: Bench, v: std.json.Value) -> balance.Row fails { sql.Error, NotFound } {
+    let factor = if v.get_view("flows_factor").is_some() { whole(v, "flows_factor")? } else { 1 }
+    balance.Row {
+        date: b.today + whole(v, "day")?,
+        currency: maybe_text(v, "currency") ?? "USD",
+        balance: num_of(v, "balance")?.value,
+        cash_balance: amount_or_zero(v, "cash_balance")?,
+        start_cash_balance: amount_or_zero(v, "start_cash_balance")?,
+        start_non_cash_balance: amount_or_zero(v, "start_non_cash_balance")?,
+        cash_inflows: amount_or_zero(v, "cash_inflows")?,
+        cash_outflows: amount_or_zero(v, "cash_outflows")?,
+        non_cash_inflows: amount_or_zero(v, "non_cash_inflows")?,
+        non_cash_outflows: amount_or_zero(v, "non_cash_outflows")?,
+        net_market_flows: amount_or_zero(v, "net_market_flows")?,
+        cash_adjustments: amount_or_zero(v, "cash_adjustments")?,
+        non_cash_adjustments: amount_or_zero(v, "non_cash_adjustments")?,
+        flows_factor: balance.FlowsFactor(factor),
+    }
+}
+
+priv fn amount_or_zero(v: std.json.Value, key: str) -> decimal.Decimal fails { sql.Error } {
+    match maybe_num(v, key)? { .Some(n) => n.value, .None => decimal.Decimal.ZERO }
+}
+
+priv fn link(account: Uuid, linked: bool) needs { sql.Db } fails { sql.Error } {
+    let provider: Option<Uuid> = if linked { .Some(numbered("7000", 1)?) } else { .None }
+    let _ = sql"UPDATE accounts SET plaid_account_id = $provider WHERE id = $account".exec()?
+}
+
+/// Empties the tables and sets the case up: its account, ledger and saved rows, and an account next
+/// door with rows on days and in a security the case uses too.
+priv fn set_up(c: std.json.Value) -> Bench needs { sql.Db } fails { sql.Error, NotFound, std.json.Bad } {
+    let todo: Vec<sql.Query> = []
+    // Not TRUNCATE, which makes new files for nine tables and their indexes, hundreds of times.
+    for table in ["balances", "holdings", "trades", "valuations", "entries", "security_prices", "securities", "exchange_rates", "accounts"] {
+        todo.push(sql"DELETE FROM ${sql.ident(table)}")
+    }
+    let b = Bench { account: numbered("a000", 1)?, today: fixture_today()? }
+    let at = noon(b.today, 0, 0)
+    for name in listed(c, "securities")? {
+        b.names.push(cell(name))
+        let (id, ticker) = (numbered("8000", b.names.len().to_i64())?, cell(name))
+        todo.push(sql"INSERT INTO securities (id, ticker, created_at, updated_at) VALUES ($id, $ticker, $at, $at)")
+    }
+    let a = c.get("account")?
+    let name: Option<str> = if a.get_view("name").is_some() { maybe_text(a, "name") } else { .Some("Oracle") }
+    let (id, kind, currency) = (b.account, text(a, "type")?, maybe_text(a, "currency"))
+    let (total, cash) = (maybe_num(a, "balance")?, maybe_num(a, "cash_balance")?)
+    let family = Uuid.parse(FAMILY)?
+    todo.push(sql"INSERT INTO accounts (id, family_id, name, accountable_type, currency, balance, cash_balance, created_at, updated_at) VALUES ($id, $family, $name, $kind, $currency, $total, $cash, $at, $at)")
+    let other = numbered("a000", 2)?
+    todo.push(sql"INSERT INTO accounts (id, family_id, name, accountable_type, currency, balance, cash_balance, created_at, updated_at) VALUES ($other, $family, 'Next door', 'Investment', 'USD', 7, 7, $at, $at)")
+    run_all(todo)?
+    let linked = a.get("linked")?
+    link(id, linked.as_bool() ?? false)?
+    insert_listed(mut b, id, c)?
+
+    let rows = r#"{"entries": [{"type": "transaction", "day": -30, "amount": "7", "currency": "USD"}],
+        "balances": [{"day": -40, "balance": "7"}, {"day": 0, "balance": "7"}, {"day": 40, "balance": "7"}]}"#
+    insert_listed(mut b, other, std.json.Value.parse(rows)?)?
+    if !b.names.is_empty() {
+        let security = numbered("8000", 1)?
+        let _ = sql"INSERT INTO holdings (account_id, security_id, date, qty, price, amount, currency, created_at, updated_at) SELECT $other, $security, '2026-06-15'::date + d, 7, 1, 7, 'USD', $at, $at FROM unnest(ARRAY[-40, 0, 40]) AS d".exec()?
+    }
+    b
+}
+
+/// Everything in the database that no sync of `account` may change.
+priv fn everything_else(account: Uuid) -> str needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT concat_ws('/',
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM balances t WHERE account_id <> $account),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM holdings t WHERE account_id <> $account),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM accounts t WHERE id <> $account),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM entries t),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM trades t),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM security_prices t),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM exchange_rates t))
+        """.scalar<str>()?
+}
+
+/// Applies what happened to the account since the sync before.
+priv fn change(mut b: Bench, sync: std.json.Value) needs { sql.Db } fails { sql.Error, NotFound } {
+    let id = b.account
+    if maybe_text(sync, "currency") is .Some(currency) {
+        let _ = sql"UPDATE accounts SET currency = $currency WHERE id = $id".exec()?
+    }
+    if sync.get_view("linked") is .Some(linked) { link(id, linked.as_bool() ?? false)? }
+    for i in listed(sync, "remove_entries")? {
+        let entry = b.entries[(i.as_i64() ?? -1).to_u64()]
+        let _ = sql"DELETE FROM entries WHERE id = $entry".exec()?
+    }
+    insert_listed(mut b, id, sync)?
+}
+
+/// Runs one sync the way the case asks for. `.None` when it worked, or else the name the fixtures
+/// give the failure.
+priv fn attempt(b: Bench, sync: std.json.Value, today: i64, now: Timestamp) -> Option<str> needs { sql.Db, sql.pg.Pg, money.Currencies } fails { sql.Error, NotFound } {
+    let id = b.account
+    provide { balance.Calendar.Fixed(today) } {
+        try {
+            if sync.get_view("given_rows").is_some() {
+                let rows: Vec<balance.Row> = []
+                for r in listed(sync, "given_rows")? { rows.push(given_row(b, r)?) }
+                let _ = materialize(id, rows, now)?
+            } else if maybe_text(sync, "strategy") is .Some(named) {
+                let strategy: Strategy = if named == "reverse" { .Reverse } else { .Forward }
+                if sync.get_view("only").is_some() {
+                    let _ = materialize_holdings(id, strategy, now)?
+                } else {
+                    let _ = materialize_account(id, strategy, now)?
+                }
+            } else {
+                let _ = sync_account(id, now)?
+            }
+            Option<str>.None
+        } catch {
+            money.UnknownCurrency { .. } => .Some("unknown_currency"),
+            std.Overflow { .. } => .Some("numeric_overflow"),
+            LedgerError.Missing { .. } => .Some("missing"),
+            LedgerError.UnusableRate { .. } => .Some("unusable_rate"),
+            LedgerError.NoAccount { .. } | LedgerError.UnknownKind { .. } => .Some("unexpected"),
+            sql.Error.Decode => server_failure(),
+            _ => ?,
+        }
+    }
+}
+
+/// `sql.Error.Decode` covers a number too large for its column and a value that could not be read.
+/// Only Postgres's own code tells them apart.
+priv fn server_failure() -> Option<str> needs { sql.pg.Pg } {
+    let .Some(server) = sql.pg.Pg.last_server_error() else { return .Some("unreadable") }
+    if server.code == "22003" { .Some("numeric_overflow") } else { .Some("unreadable") }
+}
+
+/// Which failure of this port stands for one of Rails.
+priv fn expected_error(ruby: str) -> str {
+    match ruby {
+        "unknown_currency" | "numeric_overflow" => ruby.clone(),
+        // A nil balance, a nil currency or a blank name: all are a column that is not filled.
+        "nil_amount" | "no_currency" | "not_null" | "invalid_account" => "missing",
+        _ => "no such error: $ruby",
+    }
+}
+
+/// Checks the identity of a stored row and gives the last two cells of the fixture's: the sync that
+/// first saved it and the last that wrote it.
+priv fn provenance(mut b: Bench, label: str, id: Uuid, created: Timestamp, updated: Timestamp, n: i64) -> (str, str) needs { std.test.Asserts } {
+    let key = id.value.to_text()
+    let origin = b.origins.get_cloned(key) ?? n
+    b.origins.insert(key, origin)
+    let second = (created.micros / 1_000_000) % 60
+    std.test.assert_eq("$label created_at is from the sync that saved the row", second, origin)
+    ("$origin", "${(updated.micros / 1_000_000) % 60}")
+}
+
+priv fn balance_cells(mut b: Bench, label: str, row: Balance, n: i64) -> Vec<str> needs { std.test.Asserts } {
+    let (origin, written) = provenance(mut b, label, row.id, row.created_at, row.updated_at, n)
+    let cash = match row.cash_balance { .Some(c) => c.value.to_str(), .None => "null" }
+    let cells: Vec<str> = ["${row.date.days() - b.today}", row.currency.clone(), row.balance.value.to_str(), cash]
+    for amount in [row.start_cash_balance, row.start_non_cash_balance, row.cash_inflows, row.cash_outflows, row.non_cash_inflows, row.non_cash_outflows, row.net_market_flows, row.cash_adjustments, row.non_cash_adjustments] {
+        cells.push(amount.value.to_str())
+    }
+    cells.push("${row.flows_factor}")
+    for amount in [row.start_balance, row.end_cash_balance, row.end_non_cash_balance, row.end_balance] {
+        cells.push(amount.value.to_str())
+    }
+    cells.push(origin)
+    cells.push(written)
+    cells
+}
+
+priv fn holding_cells(mut b: Bench, label: str, row: Holding, n: i64) -> Vec<str> needs { std.test.Asserts } fails { sql.Error } {
+    let (origin, written) = provenance(mut b, label, row.id, row.created_at, row.updated_at, n)
+    let name = "?"
+    for i in 0..b.names.len() {
+        if row.security_id == numbered("8000", i.to_i64() + 1)? { name = b.names[i].clone() }
+    }
+    [name, "${row.date.days() - b.today}", row.currency.clone(), row.qty.value.to_str(), row.price.value.to_str(), row.amount.value.to_str(), origin, written]
+}
+
+/// Compares stored rows with the fixture's, both in the fixture's order. Answers how many cells
+/// were equal; each that is not is reported with its column.
+priv fn compare_rows(label: str, columns: [str], got: [Vec<str>], want: [std.json.Value]) -> u64 needs { std.test.Asserts } {
+    std.test.assert_eq("$label row count", got.len(), want.len())
+    if got.len() != want.len() { return 0 }
+    let equal: u64 = 0
+    for i in 0..got.len() {
+        std.test.assert_eq("$label row $i width", want[i].len(), columns.len())
+        std.test.assert_eq("$label row $i width here", got[i].len(), columns.len())
+        for k in 0..columns.len() {
+            let .Some(wanted) = want[i].at_view(k) else { continue }
+            std.test.assert_eq_str("$label row $i (${got[i][0]} ${got[i][1]} ${got[i][2]}) ${columns[k]}", got[i][k], cell(wanted))
+            equal += 1
+        }
+    }
+    equal
+}
+
+/// Every column of the account's rows, in the order of the fixture.
+priv fn stored_balances(account: Uuid) -> Vec<Balance> needs { sql.Db } fails { sql.Error } {
+    let currencies = sql.column<str>(sql"SELECT DISTINCT currency FROM balances WHERE account_id = $account")?
+    let rows: Vec<Balance> = []
+    for currency in currencies {
+        for row in Balance.for_account(account, currency)? { rows.push(row.clone()) }
+    }
+    rows.sort_by { a, b => if a.date != b.date { a.date.days().cmp(b.date.days()) } else { std.text.cmp(a.currency, b.currency) } }
+    rows
+}
+
+priv fn stored_holdings(account: Uuid) -> Vec<Holding> needs { sql.Db } fails { sql.Error } {
+    let rows = Holding.for_account(account)?
+    rows.sort_by { a, b =>
+        if a.security_id != b.security_id {
+            std.text.cmp(a.security_id.value.to_text(), b.security_id.value.to_text())
+        } else if a.date != b.date {
+            a.date.days().cmp(b.date.days())
+        } else {
+            std.text.cmp(a.currency, b.currency)
+        }
+    }
+    rows
+}
+
+/// The columns of a row in each table, as the file lists them.
+priv struct Columns {
+    balances: Vec<str>
+    holdings: Vec<str>
+}
+
+/// Compares the account and all its rows with what Rails left after the same sync.
+priv fn check_contents(mut b: Bench, label: str, want: std.json.Value, columns: Columns, n: i64, mut tally: Compared) needs { sql.Db, std.test.Asserts } fails { sql.Error, NotFound } {
+    let balances: Vec<Vec<str>> = []
+    for row in stored_balances(b.account)? { balances.push(balance_cells(mut b, label, row, n)) }
+    tally.cells += compare_rows("$label balances", columns.balances, balances, listed(want, "balances")?)
+    tally.balances += balances.len()
+    let holdings: Vec<Vec<str>> = []
+    for row in stored_holdings(b.account)? { holdings.push(holding_cells(mut b, label, row, n)?) }
+    tally.cells += compare_rows("$label holdings", columns.holdings, holdings, listed(want, "holdings")?)
+    tally.holdings += holdings.len()
+
+    let .Some(account) = Account.find(b.account)? else { fail NotFound {} }
+    let after = want.get("account")?
+    let got = [
+        match account.balance { .Some(x) => x.value.to_str(), .None => "null" },
+        match account.cash_balance { .Some(x) => x.value.to_str(), .None => "null" },
+        "${(account.updated_at.micros / 1_000_000) % 60}",
+    ]
+    let keys: [str; 3] = ["balance", "cash_balance", "written"]
+    std.test.assert_eq("$label account width", after.len(), 3u64)
+    for k in 0..3 {
+        std.test.assert_eq_str("$label account ${keys[k]}", got[k], cell(after.get(keys[k])?))
+        tally.cells += 1
+    }
+}
+
+/// Everything about the account a sync could change, to see that a refused one changed nothing.
+priv fn own_rows(account: Uuid) -> str needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT concat_ws('/',
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM balances t WHERE account_id = $account),
+            (SELECT md5(string_agg(t::text, ',' ORDER BY t.id)) FROM holdings t WHERE account_id = $account),
+            (SELECT t::text FROM accounts t WHERE id = $account))
+        """.scalar<str>()?
+}
+
+priv fn run_case(c: std.json.Value, columns: Columns, mut tally: Compared) needs { sql.Db, sql.pg.Pg, money.Currencies, std.test.Asserts } fails { sql.Error, NotFound, std.json.Bad } {
+    let id = text(c, "id")?
+    let b = set_up(c)?
+    let syncs = listed(c, "syncs")?
+    let expected = listed(c, "expected")?
+    std.test.assert_eq("$id has an expectation for each sync", expected.len(), syncs.len())
+    for i in 0..syncs.len() {
+        let n = i.to_i64() + 1
+        let label = "$id sync $n"
+        change(mut b, syncs[i])?
+        let others = everything_else(b.account)?
+        let before = own_rows(b.account)?
+        let later = if syncs[i].get_view("days_later").is_some() { whole(syncs[i], "days_later")? } else { 0 }
+        let failure = attempt(b, syncs[i], b.today + later, noon(b.today + later, n, 0))?
+        std.test.assert_eq_str("$label changed something else", everything_else(b.account)?, others)
+        if failure.is_some() { std.test.assert_eq_str("$label failed and left something behind", own_rows(b.account)?, before) }
+        tally.syncs += 1
+
+        let refused = false
+        for r in refusals() {
+            if r.id != id { continue }
+            std.test.assert_eq_str("$label is refused (${r.reason})", failure ?? "worked", r.error)
+            tally.refused += 1
+            refused = true
+        }
+        if refused { continue }
+        let wanted = match maybe_text(expected[i], "error") { .Some(e) => expected_error(e), .None => "worked" }
+        std.test.assert_eq_str("$label outcome", failure ?? "worked", wanted)
+        match wanted {
+            "unknown_currency" => { tally.unknown_currency += 1 },
+            "numeric_overflow" => { tally.overflow += 1 },
+            "missing" => { tally.missing += 1 },
+            _ => {},
+        }
+        if expected[i].get_view("account").is_some() {
+            check_contents(mut b, label, expected[i], columns, n, mut tally)?
+        } else {
+            check_asserted(b, label, expected[i], mut tally)?
+        }
+    }
+    tally.cases += 1
+}
+
+/// Compares what a Ruby test asserts: how many rows there are, and the columns it lists.
+priv fn check_asserted(b: Bench, label: str, want: std.json.Value, mut tally: Compared) needs { sql.Db, std.test.Asserts } fails { sql.Error, NotFound } {
+    let counts: u64 = 0
+    if want.get_view("balance_count").is_some() {
+        std.test.assert_eq("$label balances", stored_balances(b.account)?.len().to_i64(), whole(want, "balance_count")?)
+        counts += 1
+    }
+    if want.get_view("holding_count").is_some() {
+        std.test.assert_eq("$label holdings", Holding.for_account(b.account)?.len().to_i64(), whole(want, "holding_count")?)
+        counts += 1
+    }
+    assert counts == 1
+    let stored = stored_balances(b.account)?
+    for row in listed(want, "balances")? {
+        let day = b.today + whole(row, "day")?
+        let found: u64 = 0
+        for s in stored {
+            if s.date.days() != day { continue }
+            let given = given_row(b, row)?
+            check_matches(s, given) catch { std.Overflow { .. } => fail NotFound {} }
+            found += 1
+        }
+        std.test.assert_eq("$label rows on day ${day - b.today}", found, 1u64)
+        tally.balances += 1
+        tally.cells += row.len()
+    }
+}
+
+priv fn column_names(root: std.json.Value, key: str) -> Vec<str> fails { NotFound } {
+    [cell(c) for c in listed(root, key)?]
+}
+
+/// Which cases of a file a test runs. The file is split so that no test comes near the runner's
+/// limit of a minute, and so that its parts run side by side.
+@derive(Copy)
+priv enum Part { All, Chosen, RandomForward, RandomReverse, Edges, EdgesRandom }
+
+priv fn Part.takes(p: Part, id: str) -> bool {
+    match p {
+        .All => true,
+        .Chosen => !id.contains("-random-"),
+        .RandomForward => id.starts_with("fwd-random-"),
+        .RandomReverse => id.starts_with("rev-random-") || id.starts_with("mix-random-"),
+        .Edges => !id.starts_with("edge-random-"),
+        .EdgesRandom => id.starts_with("edge-random-"),
+    }
+}
+
+priv fn run_file(name: str, part: Part) -> Compared needs { sql.Db, sql.pg.Pg, money.Currencies, std.sys.Fs, std.test.Asserts } fails { sql.Error, NotFound, std.Malformed, std.json.Bad, std.sys.IoError } {
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(name))?)?
+    let columns = Columns { balances: column_names(root, "balance_columns")?, holdings: column_names(root, "holding_columns")? }
+    let _ = migrate()?
+    let tally = Compared {}
+    for c in listed(root, "cases")? {
+        if part.takes(text(c, "id")?) { run_case(c, columns, mut tally)? }
+    }
+    tally
+}
+
+test "fixture: the cases from the Ruby materializer tests" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize.json", .All)?
+            assert tally == Compared { cases: 4, syncs: 4, balances: 5, cells: 70 }
+        }
+    }
+}
+
+test "fixture: the tables hold what Rails leaves in them, column for column" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_oracle.json", .Chosen)?
+            assert tally == Compared { cases: 132, syncs: 153, refused: 4, balances: 453, holdings: 203, cells: 11131, unknown_currency: 5, overflow: 3, missing: 7 }
+        }
+    }
+}
+
+test "fixture: the same for generated ledgers of accounts that are not linked" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_oracle.json", .RandomForward)?
+            assert tally == Compared { cases: 90, syncs: 139, balances: 916, holdings: 799, cells: 25129 }
+        }
+    }
+}
+
+test "fixture: the same for generated ledgers of linked accounts" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_oracle.json", .RandomReverse)?
+            assert tally == Compared { cases: 120, syncs: 177, balances: 1159, holdings: 2480, cells: 43551 }
+        }
+    }
+}
+
+test "fixture: edge cases, chosen" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_edges.json", .Edges)?
+            assert tally == Compared { cases: 119, syncs: 136, refused: 1, balances: 354, holdings: 179, cells: 8917, unknown_currency: 14, overflow: 1, missing: 9 }
+        }
+    }
+}
+
+test "fixture: edge cases, generated ledgers with up to four syncs" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_edges.json", .EdgesRandom)?
+            assert tally == Compared { cases: 120, syncs: 312, balances: 2799, holdings: 4760, cells: 94996 }
+        }
+    }
+}
+
+/// What Postgres says of one table, in the words `materialize_schema.json` uses.
+priv fn table_shape(table: str) -> str needs { sql.Db } fails { sql.Error } {
+    // The names of foreign tables carry this session's schema, and Rails' do not.
+    sql"""
+        SELECT concat_ws(E'\n',
+            (SELECT string_agg(concat_ws(' | ', a.attname, format_type(a.atttypid, a.atttypmod), CASE WHEN a.attnotnull THEN 'not null' ELSE 'null' END,
+                    CASE WHEN a.attgenerated = 's' THEN 'generated' WHEN d.oid IS NULL THEN '' ELSE 'default' END,
+                    COALESCE(pg_get_expr(d.adbin, d.adrelid), '')), E'\n' ORDER BY a.attname)
+             FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+             WHERE a.attrelid = to_regclass($table) AND a.attnum > 0 AND NOT a.attisdropped),
+            (SELECT string_agg('unique ' || regexp_replace(pg_get_indexdef(indexrelid), '^.* USING ', ''), E'\n' ORDER BY regexp_replace(pg_get_indexdef(indexrelid), '^.* USING ', ''))
+             FROM pg_index WHERE indrelid = to_regclass($table) AND indisunique),
+            (SELECT string_agg('foreign ' || pg_get_constraintdef(oid), E'\n' ORDER BY pg_get_constraintdef(oid))
+             FROM pg_constraint WHERE conrelid = to_regclass($table) AND contype = 'f'))
+        """.scalar<str>()?
+}
+
+test "fixture: every table has the columns, defaults, keys and generated expressions of the Rails one" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox } {
+            let _ = migrate()?
+            let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path("materialize_schema.json"))?)?
+            let tables = listed(root, "tables")?
+            let columns: u64 = 0
+            for t in tables {
+                let lines: Vec<str> = []
+                for c in listed(t, "columns")? {
+                    let parts: Vec<str> = []
+                    for i in 0..c.len() { parts.push(cell(c.at(i)?)) }
+                    lines.push(std.text.join(parts, " | "))
+                    columns += 1
+                }
+                for u in listed(t, "unique")? { lines.push("unique ${cell(u)}") }
+                for f in listed(t, "foreign")? { lines.push("foreign ${cell(f)}") }
+                let name = text(t, "table")?
+                std.test.assert_eq_str(name, table_shape(name)?, std.text.join(lines, "\n"))
+            }
+            assert tables.len() == 9
+            assert columns == 104
+        }
+    }
+}
