@@ -139,7 +139,7 @@ test "law: a colour reads back as it was written, in either case" {
 }
 
 test "what is not a colour is refused" {
-    for bad in ["", "#", "tomato", "e99537", "#e9953", "#e995377", "#e9953g", "#e9953 ", "#é9953", "#E9:537", "#e9@537", "#e9/537", "#e9`537"] {
+    for bad in ["", "#", "tomato", "e99537", "#e9953", "#e995377", "#e9953g", "#e9953 ", "#é9953", "#E9:537", "#e9@537", "#e9/537", "#e9`537", "0e99537", "e995377", " e99537"] {
         assert (try Color.parse(bad)).is_err()
     }
     assert Color.parse("#0a9Ff0")?.to_rgb() == 0x0a9ff0 && UNCATEGORIZED.to_text() == "#737373"

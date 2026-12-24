@@ -187,6 +187,21 @@ priv fn check_tags_merchants_defaults() needs { Categories, std.test.Asserts } f
     assert Categories.create_category(expense("Next", .None))?.id == c(15)
 }
 
+/// Names that differ only in case come in one order, whichever was made first.
+priv fn check_order() needs { Categories, std.test.Asserts } fails { Refusal } {
+    for name in ["food", "FOOD", "Food", "apple", "Zoo"] {
+        Categories.create_category(expense(name, .None))?
+        Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })?
+        Categories.create_merchant(name)?
+    }
+    let shown = Categories.catalog()?
+    let wanted = ["apple", "FOOD", "Food", "food", "Zoo"]
+    assert [x.name.clone() for x in shown.categories] == wanted && [x.name.clone() for x in shown.tags] == wanted && [x.name.clone() for x in shown.merchants] == wanted
+}
+
+test "contract: order of names in memory" { provide { Categories.Memory(stocked()) } { check_order()? } }
+test "contract: order of names in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_order()? } }
+
 test "contract: categories in memory" { provide { Categories.Memory(stocked()) } { check_categories()? } }
 test "contract: assigning in memory" { provide { Categories.Memory(stocked()) } { check_assigning()? } }
 test "contract: deleting in memory" { provide { Categories.Memory(stocked()) } { check_deleting()? } }

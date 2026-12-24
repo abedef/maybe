@@ -50,6 +50,13 @@ priv fn within(d: Desk, inner: ui.Id, outer: ui.Id) -> bool {
     i.w > 0.0 && i.x >= o.x - 0.5 && i.x + i.w <= o.x + o.w + 0.5
 }
 
+/// Whether `inner` is wholly inside `outer`, from side to side and from top to bottom.
+priv fn inside(d: Desk, inner: ui.Id, outer: ui.Id) -> bool {
+    let .Some(i) = d.scene.rect_of(inner) else { return false }
+    let .Some(o) = d.scene.rect_of(outer) else { return false }
+    within(d, inner, outer) && i.y >= o.y - 0.5 && i.y + i.h <= o.y + o.h + 0.5
+}
+
 priv fn height(d: Desk, id: ui.Id) -> f32 { if d.scene.rect_of(id) is .Some(r) { r.h } else { 0.0 } }
 
 test "at 760 points, long, emoji and right-to-left names stay inside the list" {
@@ -100,7 +107,7 @@ test "at 760 points, the question before a deletion and its buttons stay inside 
             for part in ["question", "consequence", "buttons"] { assert (n, part.clone(), within(d, removal_at().child(part), removal_at())) == (n, part.clone(), true) }
             assert (n, within(d, replacement_at(), removal_at())) == (n, true)
             assert (n, within(d, buttons.child("confirm"), buttons), within(d, buttons.child("keep"), buttons)) == (n, true, true)
-            assert (n, within(d, replacement_at().child("current").child("name"), replacement_at().child("current"))) == (n, true)
+            assert (n, inside(d, replacement_at().child("current").child("name"), replacement_at().child("current"))) == (n, true)
             assert (text(d, buttons.child("confirm")) ?? "").starts_with("Delete and move to ") && within(d, removal_at(), body())
             assert d.state.panel.outbox.is_empty() && !d.state.panel.removal.sent
         }
@@ -138,7 +145,10 @@ test "at 760 points, the form, its refusal and both pickers hold long names" {
         assert offers(d, at).len() == 1 && crowded(d) == Vec<str>.new()
         assert within(d, found.child("name"), found) && within(d, found.child("under"), found) && within(d, found, at)
         key(mut d, .Enter)
-        assert d.state.category.chosen == .Some(c(7)) && crowded(d) == Vec<str>.new() && within(d, at.child("current").child("name"), at.child("current"))
+        assert d.state.category.chosen == .Some(c(7)) && crowded(d) == Vec<str>.new() && inside(d, at.child("current").child("name"), at.child("current"))
+        update_demo(mut d.state, .Category(.Choose(.Some(c(6)))), mut ui.Cmds.new<DemoMsg>())
+        step(mut d)
+        assert inside(d, at.child("current").child("name"), at.child("current")) && crowded(d) == Vec<str>.new()
 
         let tags = tags_at()
         assert tag_rows(d).len() == 4 && crowded(d) == Vec<str>.new()
@@ -212,4 +222,30 @@ test "a badge shows the first character as a person sees it" {
     assert initial("Food") == "F" && initial("é") == "é" && initial("🍕 Pizza") == "🍕" && initial("م") == "م"
     assert initial("$family Family") == family && initial("${flag}Berlin") == flag && initial("${accented}clair") == accented
     assert initial("W") == "W" && initial("日本") == "日"
+    provide { categories.Categories.Memory(categories.Book {}) } {
+        categories.Categories.create_category(draft("$family Family", .Expense, .None))?
+        categories.Categories.create_category(draft("${accented}clair", .Income, .None))?
+        let d = open_desk()
+        assert text(d, listed(0).child("badge").child("letter")) == .Some(std.text.upper(accented)) && text(d, listed(1).child("badge").child("letter")) == .Some(family)
+    }
+}
+
+test "in a form narrower than the demo's, a picker's button grows with the chosen name" {
+    let choices = stress()?.catalog().categories
+    let scene = ui.Scene.open<CategoryPick>(1024, 400.0, 400.0)
+    let shell = ui.Window.headless(.Light)
+    scene.prefer(.Instant)
+    for _ in 0u64..5 {
+        scene.invalidate()
+        let _ = scene.step_with(0u64, mut shell, ui.OutlineText {}) { _, mut v: ui.View<CategoryPick> =>
+            v.row("frame", ui.Box { h: .Fill }) { mut v =>
+                v.col("root", ui.Box { w: .Fixed(150.0), h: .Fill }) { mut v => draw_category_picker(CategoryPicker { chosen: .Some(c(6)) }, choices, "None", false, mut v) }
+            }
+        }
+    }
+    let current = ui.key("frame").child("root").child("picker").child("current")
+    let .Some(button) = scene.rect_of(current) else { std.test.fail_msg("no button"); return }
+    let .Some(name) = scene.rect_of(current.child("name")) else { std.test.fail_msg("no name"); return }
+    assert name.h > 40.0 && button.h >= name.h && name.y >= button.y && name.y + name.h <= button.y + button.h + 0.5
+    assert button.x + button.w <= 150.5 && name.x + name.w <= button.x + button.w
 }

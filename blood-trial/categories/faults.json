@@ -577,12 +577,6 @@
  },
  {
   "file": "categories/sqlite.blood",
-  "find": "let book = load(tx, .Of(transactions.clone()), transactions)?",
-  "replace": "let book = load(tx, .Nothing, transactions)?",
-  "note": "equivalent: the file is written by upsert"
- },
- {
-  "file": "categories/sqlite.blood",
   "find": "read(.Under { category, reach })?.transactions_in(category, reach)?",
   "replace": "read(.Under { category, reach: .Itself })?.transactions_in(category, reach)?",
   "note": ""

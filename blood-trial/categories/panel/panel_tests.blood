@@ -302,3 +302,71 @@ test "every refusal is a sentence" {
     }
     assert refusal_text(.OtherSide { parent: .Income }).contains("income") && refusal_text(.OtherSide { parent: .Expense }).contains("expense")
 }
+
+test "a new category starts with the next colour of the palette" {
+    provide { categories.Categories.Memory(categories.Book {}) } {
+        let d = open_desk()
+        update_demo(mut d.state, .Panel(.New), mut ui.Cmds.new<DemoMsg>())
+        assert d.state.panel.form.color == categories.PALETTE[0] && d.state.panel.form.icon == categories.PLAIN_ICON
+    }
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        assert d.state.panel.form.color == categories.PALETTE[5]
+    }
+}
+
+test "a refusal's words go away when it is tried again, and the button can be pressed again" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Rent")
+        click(mut d, form_button("save"))
+        assert text(d, form_at().child("error")) is .Some(_)
+        press(mut d, form_button("save"))
+        assert text(d, form_at().child("error")) is .None && d.state.panel.outbox.len() == 1
+        settle(mut d)
+        press(mut d, form_button("cancel"))
+
+        // Food goes to Rent, which was deleted elsewhere and is still listed here.
+        press(mut d, listed(1).child("delete"))
+        update_demo(mut d.state, .Panel(.Replacement(.Choose(.Some(c(4))))), mut ui.Cmds.new<DemoMsg>())
+        categories.Categories.delete_category(c(4), .None)?
+        let confirm = removal_at().child("buttons").child("confirm")
+        click(mut d, confirm)
+        assert text(d, removal_at().child("error")) == .Some("That category does not exist any more.") && text(d, confirm) == .Some("Delete and move to Rent")
+        assert !d.state.panel.removal.sent && d.state.panel.removal.id == .Some(c(1)) && rows(d).len() == 5
+        press(mut d, confirm)
+        assert d.state.panel.outbox.len() == 1 && text(d, removal_at().child("error")) is .None && text(d, confirm) == .Some("Deleting…")
+    }
+}
+
+test "a deletion that was not asked for here leaves the question about another category open" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(4).child("delete"))
+        assert d.state.panel.removal.id == .Some(c(4))
+        let elsewhere = categories.answer(.DeleteCategory { id: c(5), replacement: .None })
+        update_demo(mut d.state, .Panel(.Answered(elsewhere)), mut ui.Cmds.new<DemoMsg>())
+        step(mut d)
+        assert d.state.panel.removal.id == .Some(c(4)) && rows(d).len() == 4 && text(d, removal_at().child("question")) == .Some("Delete \"Rent\"?")
+    }
+}
+
+test "a refusal that arrives after its form was closed is a notice, until something works" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Rent")
+        press(mut d, form_button("save"))
+        press(mut d, form_button("cancel"))
+        settle(mut d)
+        assert text(d, body().child("notice")) == .Some("There is already one called \"Rent\".")
+        assert !d.state.panel.form.open && !d.state.panel.form.sent && d.state.panel.form.error == ""
+        press(mut d, body().child("heading").child("new"))
+        assert text(d, form_at().child("error")) is .None
+        type_text(mut d, "Fresh")
+        click(mut d, form_button("save"))
+        assert rows(d).contains("Fresh | ") && text(d, body().child("notice")) is .None
+    }
+}

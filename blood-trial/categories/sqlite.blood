@@ -351,7 +351,7 @@ pub layer Categories.Sqlite: Categories needs { sql.Db } {
     fn categorize(transactions: Vec<i64>, category: Option<CategoryId>) fails { Refusal } {
         settled(sql.tx_write { tx =>
             let made = try {
-                let book = load(tx, .Of(transactions.clone()), transactions)?
+                let book = load(tx, .Nothing, transactions)?
                 book.categorize(transactions, category)?
             }
             if made is .Ok(_) {
