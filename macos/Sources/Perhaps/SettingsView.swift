@@ -290,8 +290,14 @@ private struct RateSettings: View {
     var body: some View {
         Form {
             Section {
+                HStack {
+                    Button("Update Now") { model.updateRates(retry: true) }.disabled(model.isUpdatingRates)
+                    if model.isUpdatingRates { ProgressView().controlSize(.small) }
+                }
+            }
+            Section {
                 ForEach(coins, id: \.id) { coin in
-                    LabeledContent(coin.ticker, value: "\(money(coin.latest.price, coin.latest.currency)) on \(coin.latest.date.medium)")
+                    LabeledContent(coin.ticker, value: "\(unitPrice(coin.latest.price, coin.latest.currency)) on \(coin.latest.date.medium)")
                 }
                 if coins.isEmpty { Text("None needed yet").foregroundStyle(.secondary) }
                 if let problem = model.priceProblem { Text(problem).foregroundStyle(Color.loss) }
@@ -306,10 +312,6 @@ private struct RateSettings: View {
                 }
                 if pairs.isEmpty { Text("None needed yet").foregroundStyle(.secondary) }
                 if let problem = model.rateProblem { Text(problem).foregroundStyle(Color.loss) }
-                HStack {
-                    Button("Update Now") { model.updateRates(retry: true) }.disabled(model.isUpdatingRates)
-                    if model.isUpdatingRates { ProgressView().controlSize(.small) }
-                }
             } header: {
                 Text("Known rates")
             } footer: {
