@@ -104,7 +104,8 @@ today's rate, as Rails does; that is decided inside it.
 (`verify`): the answer against a scan of all quotes checked by multiplication, same currency, inverses,
 nothing from the future, a range against its days, there and back, importing twice and in halves.
 `fixtures/currency_formats.json` is written by the running Rails app (`tools/oracle/currencies.rb`): every
-field of every currency, and three amounts formatted in each.
+field of every currency, and three amounts formatted in each. Fault injection (`bin/dx mutate`, 54 one-line
+faults) caught 53; the last, storing currencies nobody asked for, was caught once a test was added for it.
 
 ## Integration notes
 

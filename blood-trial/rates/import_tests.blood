@@ -32,9 +32,10 @@ priv fn days_of(name: str) -> Vec<i64> needs { Quotes, money.Currencies } fails 
     [q.day for q in Quotes.history(Pair.of(code(PIVOT), code(name)), 0, 5000)?]
 }
 
-/// A quote of the dollar on every day from 1 to `last`.
+/// A quote of the dollar on every day from 1 to `last`, and one of the pound that nobody asks for.
 priv fn every_day(last: i64) -> Vec<Quote> needs { money.Currencies, std.test.Asserts } {
     let lines = ["EUR/USD $d 1.${d}1" for d in 1..=last]
+    lines.push("EUR/GBP 300 0.8")
     quotes(lines)
 }
 
@@ -67,6 +68,7 @@ test "only what is missing or still settling is asked for, a year at a time" {
             // Nothing to ask about.
             assert import(order(["USD"], 1001, 2000))? == Report {} && import(order(["USD"], 50, 40))? == Report {}
             assert import(order(["EUR"], 1, 40))? == Report {} && import(order([], 1, 40))? == Report {}
+            assert days_of("GBP")?.is_empty()
             assert Asked.all() == [
                 "USD 93..458", "USD 459..824", "USD 825..900",
                 "USD 901..993", "USD 994..994", "USD 994..994", "USD 100..110",
