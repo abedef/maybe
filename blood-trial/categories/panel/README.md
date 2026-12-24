@@ -42,4 +42,5 @@ xkbcommon headers, so there the program builds and writes nothing. `narrow_tests
 scenes without pictures: `ui.lint_layout` reports no text wider than its box, nothing cut off and nothing
 overlapping, and every part of a row is inside its row.
 
-21 tests, by clicks and keys on the demo in `ui`'s headless window (`desk_tests.blood`).
+35 tests, by clicks and keys on the demo in `ui`'s headless window (`desk_tests.blood` holds the helpers):
+`panel_tests.blood` (20), `picker_tests.blood` (8) and `narrow_tests.blood` (7).

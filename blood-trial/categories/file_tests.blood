@@ -67,10 +67,10 @@ test "the tables refuse what the rules would never write" {
             "INSERT INTO assignments VALUES (9, NULL, NULL, '')",
             "INSERT INTO assignments VALUES (2, 9, NULL, '')",
             "INSERT INTO assignments VALUES (2, NULL, 9, '')",
-            "INSERT INTO tags VALUES (2, 'Trip', '#000000')",
-            "INSERT INTO tags VALUES (2, '', '#000000')",
-            "INSERT INTO merchants VALUES (2, 'Shop')",
-            "INSERT INTO merchants VALUES (2, '')",
+            "INSERT INTO tags VALUES (7, 'Trip', '#000000')",
+            "INSERT INTO tags VALUES (7, '', '#000000')",
+            "INSERT INTO merchants VALUES (7, 'Shop')",
+            "INSERT INTO merchants VALUES (7, '')",
             "DELETE FROM tags WHERE id = 1",
             "DELETE FROM merchants WHERE id = 1",
             "INSERT INTO assignment_tags VALUES (1, 9)",
@@ -103,5 +103,24 @@ test "a change that was saved but could not be read back is not reported as refu
         let request: Request = .CreateMerchant { name: "Shop" }
         assert answer(request.clone()) == Reply.SavedUnread { request, why: .Unavailable { detail: "gone" } }
         assert Categories.rename_merchant(m(1), "Store")?.name == "Store"
+    }
+}
+
+test "once the categories are in a file, a ledger step with a lower version is refused" {
+    // Integration note 2 in the README: `sql.migrate` goes by the highest version in the file.
+    provide { sql.sqlite.Memory } {
+        check_prepare()?
+        let ledger = db.migrations()
+        let next = ledger[ledger.len() - 1].version + 1
+        assert next < 100
+        let later = all_migrations()
+        // In its place among the ledger's steps, below 100: refused, and nothing is applied.
+        let _ = (try later.insert(ledger.len(), sql.Migration { version: next, name: "a later ledger step", up: "CREATE TABLE later_step (id INTEGER PRIMARY KEY)" })).ok()
+        assert later[later.len() - 1].version == 100 && (try sql.migrate(later)).err() == .Some(sql.Error.Usage)
+        assert (try sql.exec("SELECT id FROM later_step", [])).is_err()
+        // Above every version in the file it is applied.
+        let above = all_migrations()
+        above.push(sql.Migration { version: 101, name: "a later step", up: "CREATE TABLE later_step (id INTEGER PRIMARY KEY)" })
+        assert sql.migrate(above)? == 1 && sql.scalar<i64>("SELECT count(*) FROM later_step", [])? == 0
     }
 }
