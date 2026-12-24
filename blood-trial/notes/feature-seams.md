@@ -47,7 +47,7 @@ keep their work mergeable. They bind every feature branch until the integration 
 
 See DECISIONS.md. Rails is the reference for behaviour worth keeping and the source of test
 values (`bin/dx rails`, `tools/oracle/`); where Rails is wrong the native app is right and the
-difference is written down. Single user: no families, no memberships, no tenancy.
+difference is written down. One person first, a family later (DECISIONS.md section 8); no memberships or tenancy code yet.
 
 ## Tests and tools
 

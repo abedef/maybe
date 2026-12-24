@@ -37,7 +37,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha language, in `blood-trial/` (a Blood workspace; one folder per package). The Rails app is the frozen reference and benchmark: do not change Rails code to suit the port.
 
-**Read `blood-trial/DECISIONS.md` first.** In short: this is an experimental, Blood-native, single-user rebuild with its own schema and Blood's own UI toolkit, self-hosted on Linux. It is not a drop-in replacement, Rails is only a reference and benchmark, and pre-alpha Blood packages (TLS, crypto, UI) are to be used, not avoided.
+**Read `blood-trial/DECISIONS.md` first.** In short: this is an experimental, Blood-native rebuild with its own schema, designed for a family and built for one person first, moving to a journal of every change (DECISIONS.md sections 8 to 15) and Blood's own UI toolkit, self-hosted on Linux. It is not a drop-in replacement, Rails is only a reference and benchmark, and pre-alpha Blood packages (TLS, crypto, UI) are to be used, not avoided.
 
 **Before writing any Blood, load the `blood` skill** (`.claude/skills/blood/`, copied from the installed toolchain). No model was trained on Blood: do not guess syntax from Rust or Swift. Use `blood guide <topic>`, `blood map --sig 'pkg.*'` and `blood show --docs SYM`.
 

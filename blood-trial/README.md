@@ -20,7 +20,7 @@ bin/dx app -- ~/some/ledger.db  # on another file
 bin/dx app-shoot /some/dir      # pictures of a scripted session, without a display
 ```
 
-One program with the ledger inside: no server and no network. It keeps everything in one SQLite file,
+One program with the ledger inside: no server and no network (today; [DECISIONS.md](DECISIONS.md) sections 9 and 12 set the direction towards a journal held by a server). It keeps everything in one SQLite file,
 by default `~/Library/Application Support/Maybe/ledger.db`. You can create accounts, add and filter
 transactions, and see balances, net worth and a 90-day chart. Nothing can be edited or deleted yet.
 
