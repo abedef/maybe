@@ -1,0 +1,148 @@
+namespace income
+
+/// A category of the family's transactions. A category with a parent is a subcategory, and those
+/// have no subcategories of their own.
+@derive(Eq, Show)
+pub struct Category {
+    pub id: str,
+    pub name: str,
+    pub color: str = "#6172F3",
+    pub icon: str = "shapes",
+    pub classification: Classification = .Expense,
+    /// The id of its parent.
+    pub parent: Option<str> = .None,
+}
+
+/// The colours offered for a new category.
+pub const Category.COLORS: [str; 10] = [
+    "#e99537", "#4da568", "#6471eb", "#db5a54", "#df4e92", "#c44fe9", "#eb5429", "#61c9ea", "#805dee", "#6ad28a",
+]
+
+/// The icons offered for a category, by their Lucide names.
+pub const Category.ICONS: [str; 41] = [
+    "bus", "circle-dollar-sign", "ambulance", "apple", "award", "baby", "battery", "lightbulb", "bed-single", "beer",
+    "bluetooth", "book", "briefcase", "building", "credit-card", "camera", "utensils", "cooking-pot", "cookie", "dices",
+    "drama", "dog", "drill", "drum", "dumbbell", "gamepad-2", "graduation-cap", "house", "hand-helping", "ice-cream-cone",
+    "phone", "piggy-bank", "pill", "pizza", "printer", "puzzle", "ribbon", "shopping-cart", "shield-plus", "ticket", "trees",
+]
+
+/// How the bucket of transactions without a category is shown.
+pub const UNCATEGORIZED_NAME: str = "Uncategorized"
+pub const UNCATEGORIZED_COLOR: str = "#737373"
+pub const UNCATEGORIZED_ICON: str = "circle-dashed"
+
+/// The colours of transfers, payments and trades, which have no category.
+pub const TRANSFER_COLOR: str = "#444CE7"
+pub const PAYMENT_COLOR: str = "#db5a54"
+pub const TRADE_COLOR: str = "#e99537"
+
+/// A category every family is offered to start with.
+@derive(Eq, Show)
+pub struct Category.Default {
+    pub name: str,
+    pub color: str,
+    pub icon: str,
+    pub classification: Classification = .Expense,
+}
+
+pub const Category.DEFAULTS: [Category.Default; 14] = [
+    Category.Default { name: "Income", color: "#e99537", icon: "circle-dollar-sign", classification: .Income },
+    Category.Default { name: "Loan Payments", color: "#6471eb", icon: "credit-card" },
+    Category.Default { name: "Fees", color: "#6471eb", icon: "credit-card" },
+    Category.Default { name: "Entertainment", color: "#df4e92", icon: "drama" },
+    Category.Default { name: "Food & Drink", color: "#eb5429", icon: "utensils" },
+    Category.Default { name: "Shopping", color: "#e99537", icon: "shopping-cart" },
+    Category.Default { name: "Home Improvement", color: "#6471eb", icon: "house" },
+    Category.Default { name: "Healthcare", color: "#4da568", icon: "pill" },
+    Category.Default { name: "Personal Care", color: "#4da568", icon: "pill" },
+    Category.Default { name: "Services", color: "#4da568", icon: "briefcase" },
+    Category.Default { name: "Gifts & Donations", color: "#61c9ea", icon: "hand-helping" },
+    Category.Default { name: "Transportation", color: "#df4e92", icon: "bus" },
+    Category.Default { name: "Travel", color: "#df4e92", icon: "plane" },
+    Category.Default { name: "Rent & Utilities", color: "#db5a54", icon: "lightbulb" },
+]
+
+/// The defaults to create for a family that has the categories `stored`: those whose exact name
+/// is not in use (`Category.bootstrap!`).
+pub fn missing_defaults(stored: [Category]) -> Vec<Category.Default> {
+    [d.clone() for d in Category.DEFAULTS if !is_name_taken(stored, d.name, "")]
+}
+
+/// Whether a category other than `except` has this name, letter case included.
+priv fn is_name_taken(stored: [Category], name: str, except: str) -> bool {
+    for c in stored {
+        if c.name == name && c.id != except { return true }
+    }
+    false
+}
+
+/// The parent of `c` among `stored`. `.None` also when its parent is no longer there.
+pub fn Category.parent_in(c: Category, stored: [Category]) -> Option<Category> {
+    let .Some(parent) = c.parent else { return .None }
+    for other in stored {
+        if other.id == parent { return .Some(other.clone()) }
+    }
+    .None
+}
+
+/// Whether any of `stored` has `c` as its parent.
+pub fn Category.has_children_in(c: Category, stored: [Category]) -> bool {
+    for other in stored {
+        if other.parent is .Some(parent) && parent == c.id { return true }
+    }
+    false
+}
+
+/// One reason a category cannot be saved.
+@derive(Copy, Eq, Show)
+pub enum InvalidCategory.Problem { BlankName, BlankColor, BlankIcon, NameTaken, TooDeep, OtherClassification }
+
+pub fn InvalidCategory.Problem.message(p: InvalidCategory.Problem) -> str {
+    match p {
+        .BlankName => "Name can't be blank",
+        .BlankColor => "Color can't be blank",
+        .BlankIcon => "Lucide icon can't be blank",
+        .NameTaken => "Name has already been taken",
+        .TooDeep => "Parent can't have more than 2 levels of subcategories",
+        .OtherClassification => "Parent must have the same classification as its parent",
+    }
+}
+
+/// A category that breaks the rules, with every rule it breaks.
+@derive(Eq, Show)
+pub struct InvalidCategory { pub problems: Vec<InvalidCategory.Problem> }
+
+pub fn InvalidCategory.message(e: InvalidCategory) -> str {
+    let texts = [p.message() for p in e.problems]
+    "Validation failed: ${std.text.join(texts, ", ")}"
+}
+
+/// `c` as it is saved: a subcategory gets its parent's colour. `stored` is what the family has
+/// now, with `c` as it was when this is a change.
+///
+/// Two things pass, as in the Ruby app: a category without subcategories may become its own
+/// parent, and a parent may change its classification away from its subcategories'.
+pub fn Category.validate(move c: Category, stored: [Category]) -> Category fails { InvalidCategory } {
+    let problems: Vec<InvalidCategory.Problem> = []
+    if is_blank(c.name) { problems.push(.BlankName) }
+    if is_blank(c.color) { problems.push(.BlankColor) }
+    if is_blank(c.icon) { problems.push(.BlankIcon) }
+    if is_name_taken(stored, c.name, c.id) { problems.push(.NameTaken) }
+    let parent = c.parent_in(stored)
+    if parent is .Some(p) {
+        if p.parent_in(stored).is_some() || c.has_children_in(stored) { problems.push(.TooDeep) }
+        if p.classification != c.classification { problems.push(.OtherClassification) }
+    }
+    if !problems.is_empty() { fail InvalidCategory { problems } }
+    if parent is .Some(p) { c.color = p.color.clone() }
+    c
+}
+
+/// Whether `text` is empty or only spaces, Unicode ones included (`blank?` in Rails).
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        let is_space = std.text.Char.check(c) is .Some(known) && std.text.is_whitespace(known)
+        if !is_space { return false }
+    }
+    true
+}
