@@ -207,4 +207,25 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(book.entries["edited"]?.transaction?.categoryID, food.id)
         XCTAssertThrowsError(try book.saveRule(Rule(actions: [])))
     }
+
+    func testAddTransactionRunsRulesAndMatchesTransfers() throws {
+        var f = Fixture()
+        let checking = f.account(name: "Checking"), savings = f.account(name: "Savings", currency: "EUR")
+        let food = LedgerCore.Category(name: "Food"), fun = LedgerCore.Category(name: "Fun")
+        f.book.categories.put(food)
+        f.book.categories.put(fun)
+        try f.book.saveRule(Rule(groups: [Rule.Group(conditions: [Rule.Condition(field: .name, op: .contains, value: "cafe")])],
+                                 actions: [Rule.Action(kind: .setCategory, value: food.id)]))
+        let rates = RateTable([])
+        let ruled = try f.book.addTransaction(accountID: checking.id, name: "Cafe", amount: 5, date: today, rates: rates, today: today)
+        XCTAssertEqual(ruled.transaction?.categoryID, food.id)
+        let chosen = try f.book.addTransaction(accountID: checking.id, name: "Cafe", amount: 6, date: today, categoryID: fun.id, rates: rates, today: today)
+        XCTAssertEqual(chosen.transaction?.categoryID, fun.id, "the user's category wins over a rule")
+
+        try f.book.addTransaction(accountID: checking.id, name: "Out", amount: 50, date: today, rates: rates, today: today)
+        let inflow = try f.book.addTransaction(accountID: savings.id, name: "In", amount: -50, currency: "USD", date: today, rates: rates, today: today)
+        XCTAssertEqual(inflow.transaction?.kind, .fundsMovement)
+        XCTAssertEqual(try f.book.addTransaction(accountID: savings.id, name: "Own currency", amount: 1, date: today, rates: rates, today: today).currency, "EUR")
+        XCTAssertThrowsError(try f.book.addTransaction(accountID: "nowhere", name: "X", amount: 1, date: today, rates: rates, today: today))
+    }
 }

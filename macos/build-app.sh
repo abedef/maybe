@@ -7,7 +7,8 @@ swift build -c release --product Perhaps
 app=dist/Perhaps.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$(swift build -c release --show-bin-path)/Perhaps" "$app/Contents/MacOS/Perhaps"
+bin=$(swift build -c release --show-bin-path)
+cp "$bin/Perhaps" "$app/Contents/MacOS/Perhaps"
 cp ../LICENSE "$app/Contents/Resources/LICENSE"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -28,5 +29,39 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# Shortcuts reads the app's actions from Metadata.appintents. Xcode makes it for app projects but not for
+# packages, so make it here, the way Xcode does, from the values the compiler saved during the build.
+arch=$(uname -m)
+objects="$bin/../../Intermediates.noindex/Perhaps.build/Release/Perhaps-p.build/Objects-normal/$arch"
+values="$objects/Perhaps-primary.swiftconstvalues"
+if [ ! -f "$values" ]; then
+    echo "error: no App Intents values at $values. This Xcode may keep them elsewhere." >&2
+    exit 1
+fi
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+echo "$values" > "$work/values.txt"
+find "$PWD/Sources/Perhaps" -name '*.swift' > "$work/sources.txt"
+xcrun appintentsmetadataprocessor \
+    --toolchain-dir "$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain" \
+    --module-name Perhaps \
+    --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
+    --xcode-version "$(xcodebuild -version | awk '/Build version/ { print $3 }')" \
+    --platform-family macOS \
+    --deployment-target 27.0 \
+    --target-triple "$arch-apple-macos27.0" \
+    --bundle-identifier "$BUNDLE_ID" \
+    --binary-file "$bin/Perhaps" \
+    --source-file-list "$work/sources.txt" \
+    --swift-const-vals-list "$work/values.txt" \
+    --force --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization \
+    --output "$work"
+if ! grep -q AddTransactionIntent "$work/Metadata.appintents/extract.actionsdata"; then
+    echo "error: the App Intents metadata does not list the app's actions." >&2
+    exit 1
+fi
+cp -R "$work/Metadata.appintents" "$app/Contents/Resources/"
+
 codesign --force --sign - "$app"
 echo "Built $PWD/$app"

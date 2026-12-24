@@ -36,8 +36,9 @@ Two environment variables help while developing:
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-Exchange rates come from frankfurter.dev, only when you use more than one currency. Those requests hold
-currency codes and dates.
+Network requests are made only when they are needed. Exchange rates come from
+frankfurter.dev when you use more than one currency, and are asked for by currency code and date. Daily
+prices of the coins in your crypto accounts come from Coinbase, and are asked for by ticker and date.
 
 The chat is off until you turn it on. Then each question goes to Anthropic, together with the account names,
 balances, transactions, holdings and budgets that Claude looks up to answer it. Claude can read the ledger but
@@ -49,6 +50,12 @@ The app calls the Claude API through [App Attest](https://platform.claude.com/do
 Apple confirms that a copy is genuine, and Anthropic gives it a short-lived token. There is no key in the app.
 This works only in a build signed by the team in `identity.sh`, and all of its use is billed to that team's
 Anthropic workspace. Other builds need the user's own API key, in Settings > Claude.
+
+## Shortcuts
+
+Perhaps has actions for the Shortcuts app, Spotlight and Siri, in place of the Rails app's web API: Get
+Accounts, Get Net Worth, and Find, Add, Edit and Delete Transaction. From a script, make a shortcut with one
+of them and use `shortcuts run "Its Name"`. They need the built app, not `swift run`.
 
 ## How it is organized
 
@@ -62,9 +69,11 @@ As in the Rails app, a negative amount is money coming into an account.
 
 ## What is not here
 
-Bank connections through Plaid, sign-in and family sharing, billing, and the web API.
-Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
-prices you enter.
+Bank connections through Plaid, family sharing, and billing. There is no sign-in, because the
+ledger belongs to whoever uses the Mac.
+Maybe's price and rate provider, Synth, has closed. Exchange rates and crypto prices have new sources (see
+above). Stock prices come from your trades and from prices you enter, as does a coin whose ticker you
+also trade in an investment account, because some funds share a coin's ticker.
 
 ## Differences from the Rails app
 

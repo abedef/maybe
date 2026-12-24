@@ -30,6 +30,7 @@ public struct RateService: Sendable {
             for entry in entries {
                 need(entry.currency, account.currency, entry.date)
                 need(entry.currency, book.currency, entry.date)
+                for currency in snapshot.priceCurrencies[entry.trade?.securityID ?? ""] ?? [] { need(currency, account.currency, entry.date) }
             }
         }
         let known = Dictionary(grouping: book.rates.all) { [$0.from, $0.to] }.mapValues { rates in

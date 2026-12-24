@@ -180,6 +180,8 @@ public struct Snapshot: Sendable {
     public let entries: [String: [Entry]]
     public let holdings: [String: [Holding]]
     public let balances: [String: [DailyBalance]]
+    /// The currencies each security has prices in.
+    let priceCurrencies: [String: Set<String>]
 
     public init(book: Book, today: Day = .today, previous: Snapshot? = nil) {
         self.book = book
@@ -191,6 +193,7 @@ public struct Snapshot: Sendable {
 
         let grouped = Dictionary(grouping: book.entries.all, by: \.accountID)
         let prices = Dictionary(grouping: book.prices.all, by: \.securityID)
+        priceCurrencies = prices.mapValues { Set($0.map(\.currency)) }
         var entries: [String: [Entry]] = [:]
         var holdings: [String: [Holding]] = [:]
         var balances: [String: [DailyBalance]] = [:]
@@ -248,9 +251,10 @@ public struct Snapshot: Sendable {
         for (id, list) in entries {
             guard let account = book.accounts[id], account.isActive else { continue }
             pairs.insert([account.currency, book.currency])
-            for entry in list where entry.currency != account.currency || entry.currency != book.currency {
+            for entry in list {
                 pairs.insert([entry.currency, account.currency])
                 pairs.insert([entry.currency, book.currency])
+                for currency in priceCurrencies[entry.trade?.securityID ?? ""] ?? [] { pairs.insert([currency, account.currency]) }
             }
         }
         return pairs.filter { rates.rate(from: $0[0], to: $0[1], on: today) == nil }

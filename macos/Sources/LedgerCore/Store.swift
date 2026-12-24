@@ -178,10 +178,11 @@ extension Security: Stored {
 
 extension SecurityPrice: Stored {
     static let table = "security_prices"
-    static let columns = ["security_id", "date", "price", "currency"]
-    var values: [SQLValue] { [.text(securityID), .text(date.description), .decimal(price), .text(currency)] }
+    static let columns = ["security_id", "date", "price", "currency", "is_downloaded"]
+    var values: [SQLValue] { [.text(securityID), .text(date.description), .decimal(price), .text(currency), .bool(isDownloaded)] }
     init(row: Row) throws {
-        try self.init(securityID: row.text("security_id"), date: row.day("date"), price: row.decimal("price"), currency: row.text("currency"))
+        try self.init(securityID: row.text("security_id"), date: row.day("date"), price: row.decimal("price"), currency: row.text("currency"),
+                      isDownloaded: row.bool("is_downloaded"))
     }
 }
 
@@ -280,6 +281,7 @@ public final class Store {
         CREATE TABLE budgets (id TEXT PRIMARY KEY, month TEXT NOT NULL, currency TEXT NOT NULL, spending TEXT, expected_income TEXT, allocations TEXT NOT NULL);
         CREATE TABLE imports (id TEXT PRIMARY KEY, kind TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, created_at REAL NOT NULL);
         """,
+        "ALTER TABLE security_prices ADD COLUMN is_downloaded INTEGER NOT NULL DEFAULT 0;",
         "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, messages TEXT NOT NULL, created_at REAL NOT NULL);",
     ]
 

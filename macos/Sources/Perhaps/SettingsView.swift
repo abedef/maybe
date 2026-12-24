@@ -14,7 +14,7 @@ struct SettingsView: View {
                 CategorySettings(book: snapshot.book).tabItem { Label("Categories", systemImage: "square.grid.2x2") }.tag(Tab.categories)
                 TagSettings(book: snapshot.book).tabItem { Label("Tags", systemImage: "tag") }.tag(Tab.tags)
                 MerchantSettings(book: snapshot.book).tabItem { Label("Merchants", systemImage: "storefront") }.tag(Tab.merchants)
-                RateSettings(snapshot: snapshot).tabItem { Label("Exchange Rates", systemImage: "dollarsign.arrow.circlepath") }.tag(Tab.rates)
+                RateSettings(snapshot: snapshot).tabItem { Label("Prices & Rates", systemImage: "dollarsign.arrow.circlepath") }.tag(Tab.rates)
                 ClaudeSettings(chat: model.chat).tabItem { Label("Claude", systemImage: "bubble.left.and.text.bubble.right") }.tag(Tab.claude)
                 DataSettings(book: snapshot.book).tabItem { Label("Data", systemImage: "externaldrive") }.tag(Tab.data)
             }
@@ -260,7 +260,7 @@ private struct BottomBar<Content: View>: View {
     }
 }
 
-// MARK: Exchange rates
+// MARK: Prices and exchange rates
 
 private struct RateSettings: View {
     @Environment(AppModel.self) private var model
@@ -283,18 +283,36 @@ private struct RateSettings: View {
         }.sorted { $0.id < $1.id }
     }
 
+    private var coins: [(id: String, ticker: String, latest: SecurityPrice)] {
+        let latest = Dictionary(snapshot.book.prices.all.map { ($0.securityID, $0) }, uniquingKeysWith: { $0.date > $1.date ? $0 : $1 })
+        return PriceService.coins(snapshot).compactMap { security in latest[security.id].map { (security.id, security.ticker, $0) } }
+    }
+
     var body: some View {
         Form {
+            Section {
+                HStack {
+                    Button("Update Now") { model.updateRates(retry: true) }.disabled(model.isUpdatingRates)
+                    if model.isUpdatingRates { ProgressView().controlSize(.small) }
+                }
+            }
+            Section {
+                ForEach(coins, id: \.id) { coin in
+                    LabeledContent(coin.ticker, value: "\(unitPrice(coin.latest.price, coin.latest.currency)) on \(coin.latest.date.medium)")
+                }
+                if coins.isEmpty { Text("None needed yet").foregroundStyle(.secondary) }
+                if let problem = model.priceProblem { Text(problem).foregroundStyle(Color.loss) }
+            } header: {
+                Text("Crypto prices")
+            } footer: {
+                FormNote("Daily closing prices come from Coinbase, for coins held in crypto accounts. It is sent tickers and dates, nothing else. Stock prices are entered by hand.")
+            }
             Section {
                 ForEach(pairs) { pair in
                     LabeledContent("\(pair.from) to \(pair.to)", value: "\(AmountField.display(pair.latest.rate)) on \(pair.latest.date.medium), \(pair.count) days")
                 }
                 if pairs.isEmpty { Text("None needed yet").foregroundStyle(.secondary) }
                 if let problem = model.rateProblem { Text(problem).foregroundStyle(Color.loss) }
-                HStack {
-                    Button("Update Now") { model.updateRates() }.disabled(model.isUpdatingRates)
-                    if model.isUpdatingRates { ProgressView().controlSize(.small) }
-                }
             } header: {
                 Text("Known rates")
             } footer: {
