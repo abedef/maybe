@@ -24,7 +24,8 @@ swift test                # run the tests
 ./build-app.sh      # make dist/Perhaps.app
 ```
 
-The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
+Without more, the app is signed for local use only, and iCloud is off in it. `./setup-signing.sh`, once per Mac, gets
+a development profile for the team in `identity.sh` that covers what `Perhaps.entitlements` lists. Giving it to other people needs a Developer ID and notarization.
 
 Two environment variables help while developing:
 
