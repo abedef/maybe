@@ -47,7 +47,7 @@ headers) the tests pass; the runner itself has not been tried. If CI ever fails 
 
 | | Lines |
 |---|---|
-| New Blood: `ledger` 593, `db` 260, `screen` 1,028, `app` 223 | 2,104 |
+| New Blood: `ledger` 593, `db` 260, `screen` 1,032, `app` 223 | 2,108 |
 | Ported Blood it uses: the forward half of `balance` 658, `format`, `money` and `currency` of `money` 350 | 1,008 |
 | Rails: 28 model files 1,869, 10 controller files 533, 38 view and component files 1,447, 3 Stimulus controllers 693 | 4,542 |
 
