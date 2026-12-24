@@ -25,6 +25,20 @@ test "entries page newest first inside a date range, and the report adds exactly
     }
 }
 
+test "dates are inclusive, months end where the next begins, and accounts stay apart" {
+    provide { sql.sqlite.Memory, Ledger.Sql } {
+        prepare()?
+        seed("owner", "")?
+        for d in ["2026-02-28", "2026-03-01", "2026-03-31", "2026-04-01"] { Ledger.add_entry(1, shop(d, "1")?)? }
+        let other = Ledger.add_entry(2, shop("2026-03-15", "100")?)?
+        let march = EntryQuery { from: .Some(Date.parse("2026-03-01")?), to: .Some(Date.parse("2026-03-31")?) }
+        assert [e.id for e in Ledger.entries(1, march)?.entries] == [3, 2]
+        assert [e.id for e in Ledger.entries(2, march)?.entries] == [other.id]
+        assert Ledger.month_report(Month.parse("2026-03")?)?.net.to_str() == "102.0000"
+        assert (try Ledger.entries(1, EntryQuery { after: .Some(other.id) })) == .Err(Error.BadCursor { after: other.id })
+    }
+}
+
 test "refusals are typed and leave nothing behind" {
     provide { sql.sqlite.Memory, Ledger.Sql } {
         prepare()?
@@ -32,9 +46,33 @@ test "refusals are typed and leave nothing behind" {
         assert (try Ledger.add_entry(9, shop("2026-03-01", "1")?)) == .Err(Error.UnknownAccount { account: 9 })
         assert (try Ledger.add_entry(1, shop("2026-03-01", "0")?)) is .Err(.BadEntry { .. })
         assert (try Ledger.add_entry(1, shop("2026-03-01", "0.00001")?)) is .Err(.BadEntry { .. })
+        assert (try Ledger.add_entry(1, NewEntry { date: Date { day: 1 }, name: " ", amount: decimal.Decimal.ONE })) is .Err(.BadEntry { field: "name", .. })
+        assert (try Ledger.add_entry(1, shop("2026-03-01", "1", " ")?)) is .Err(.BadEntry { field: "category", .. })
         assert (try Ledger.entries(1, EntryQuery { after: .Some(5) })) == .Err(Error.BadCursor { after: 5 })
         assert sql.scalar<i64>("SELECT count(*) FROM entries", [])? == 0
         assert sql.scalar<i64>("SELECT count(*) FROM categories", [])? == 0
+    }
+}
+
+test "totals past what an amount can hold are refused, not a crash" {
+    provide { sql.sqlite.Memory, Ledger.Sql } {
+        prepare()?
+        seed("owner", "")?
+        for c in ["A", "B"] { Ledger.add_entry(1, shop("2026-03-01", "922337203685477.5807", c)?)? }
+        assert (try Ledger.month_report(Month.parse("2026-03")?)) is .Err(.Unavailable { .. })
+        assert (try Ledger.accounts()) is .Err(.Unavailable { .. })
+        assert (try Ledger.entries(1, EntryQuery {}))?.entries.len() == 2
+    }
+}
+
+test "FULL sync comes back after the connection that had it is replaced" {
+    provide { sql.sqlite.Memory } {
+        prepare()?
+        // What `sql.sqlite` does when it opens a new writer after an I/O error.
+        sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
+        provide { FullSync } { seed("owner", "")? }
+        assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+        assert sql.scalar<i64>("SELECT count(*) FROM accounts", [])? == 2
     }
 }
 
@@ -63,7 +101,7 @@ test "a file keeps its entries, its migrations and FULL sync across a reopen" {
         provide { sql.sqlite.Open(path, readers: 2), Ledger.Sql } {
             assert prepare()? == 0
             let h = health()?
-            assert h.integrity == "ok" && h.synchronous == 2 && h.entries == 1 && h.snapshots == 1 && h.broken_references == 0
+            assert h.integrity == "ok" && sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2 && h.entries == 1 && h.snapshots == 1 && h.broken_references == 0
             assert Ledger.entries(1, EntryQuery {})?.entries[0].amount.to_str() == "-82.1905"
         }
     }

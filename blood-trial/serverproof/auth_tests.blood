@@ -52,6 +52,10 @@ priv fn drive_stack() needs { sql.Db, DbDesk, std.sys.Clock, std.sys.Random } fa
         assert added.json<Entry>()?.amount.to_str() == "-1.5000"
         let list = srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-12-01&to=2026-12-31&limit=1").header("Authorization", auth))
         assert list.json<EntryPage>()?.entries.len() == 1
+        for limit in ["0", "18446744073709551615"] {
+            assert srv.call(http.TestReq.get("/v1/accounts/1/entries?limit=$limit").header("Authorization", auth)).json<EntryPage>()?.entries.len() == 1
+        }
+        assert srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-12-02&to=2026-12-01").header("Authorization", auth)).status == 400
         assert srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-02-30").header("Authorization", auth)).status == 400
         assert srv.call(http.TestReq.get("/v1/accounts/9/entries").header("Authorization", auth)).json<Error>()? == Error.UnknownAccount { account: 9 }
 

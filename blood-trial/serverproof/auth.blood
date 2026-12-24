@@ -99,6 +99,8 @@ pub fn is_live(token: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.E
 }
 
 pub fn logout(token: str) needs { sql.Db } fails { sql.Error } {
-    sql"DELETE FROM sessions WHERE token_hash = ${token_hash(token)}".exec()?
-    ()
+    sql.tx_write { tx =>
+        tx.exec(sql"DELETE FROM sessions WHERE token_hash = ${token_hash(token)}")?
+        ()
+    }?
 }

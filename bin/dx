@@ -18,7 +18,8 @@ usage: bin/dx <command>
 
 Services (Postgres and Redis for this checkout)
   up               start them and wait until healthy
-  down [-v]        stop them; -v also deletes this checkout's database
+  down [-v]        stop them and any running `linux-sh`; -v also deletes this checkout's
+                   database and Linux build cache
   status           show containers, ports and connection URLs
   env              print `export` lines (eval "$(bin/dx env)")
   psql [args]      open psql on the Blood development database
@@ -27,9 +28,9 @@ Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
   linux            the same checks in a Linux container on a clean copy, as CI runs them
   linux-sh [-p] [-o DIR] '<cmd>'
-                   run a shell command in that container, in a writable copy of blood-trial/.
-                   Build caches are kept between runs. /out in the container is DIR on this
-                   machine (default tmp/linux-out). -p publishes container port 8443 on
+                   run a shell command in that container, in a writable copy of blood-trial/
+                   that is gone when it ends; only build caches are kept. /out in the container
+                   is DIR on this machine (default tmp/linux-out). -p publishes container port 8443 on
                    127.0.0.1:$DX_HTTPS_PORT (see `bin/dx status`)
   linux-build ENTRY -o PATH
                    build a Linux executable there and put it at PATH on this machine,
@@ -118,6 +119,24 @@ cmd_up() {
   cmd_status
 }
 
+# `docker compose down` leaves containers from `run` (a server under `linux-sh -p`, say) and volumes
+# that only they use, so those go first.
+cmd_down() {
+  need_docker
+  local runs
+  runs="$(docker ps -aq --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" --filter "label=com.docker.compose.oneoff=True")"
+  if [ -n "$runs" ]; then
+    # shellcheck disable=SC2086
+    docker stop $runs >/dev/null
+    # shellcheck disable=SC2086
+    docker rm -f $runs >/dev/null 2>&1 || true
+  fi
+  dc down "$@"
+  case " $* " in
+    *" -v "* | *" --volumes "*) docker volume rm -f "${COMPOSE_PROJECT_NAME}_bloodstore" >/dev/null ;;
+  esac
+}
+
 cmd_status() {
   echo "project   $COMPOSE_PROJECT_NAME"
   echo "postgres  $DATABASE_URL"
@@ -164,7 +183,6 @@ cmd_linux_sh() {
   mkdir -p "$out"
   out="$(cd "$out" && pwd -P)"
   dc run "${flags[@]}" -v "$out:/out" blood-sh bash -ec '
-    find /work -mindepth 1 -maxdepth 1 ! -name .blood -exec rm -rf {} +
     tar -C /src --exclude=.blood -cf - . | tar -C /work -xf -
     cd /work
     eval "$1"
@@ -264,7 +282,7 @@ main() {
   load_env
   case "$cmd" in
     up) cmd_up ;;
-    down) need_docker; dc down "$@" ;;
+    down) cmd_down "$@" ;;
     status) cmd_status ;;
     env) cmd_env ;;
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;

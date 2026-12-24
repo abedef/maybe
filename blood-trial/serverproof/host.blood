@@ -39,7 +39,7 @@ pub fn host(move server: http.BoundServer, leaves: [Leaf], options: HostOptions,
     defer handle.release()
     std.Log.info("listening", [.Uint("port", handle.port().to_u64()), .Uint("certificates", leaves.len())])
     provide {
-        Ledger.Sql,
+        FullSync, Ledger.Sql,
         DbDesk.Over(jobs), LoginWorker(options.session_secs),
         http.WorkerLane.FromPool(pool), http.Ticker.None, http.PipeLane.None,
         LedgerApi.Serve, LedgerApi.Announce, LedgerApi.App,
@@ -61,4 +61,6 @@ pub fn host(move server: http.BoundServer, leaves: [Leaf], options: HostOptions,
             server.run_tls_on_signals(move identity, signals)?
         }
     }
+    // Leaves everything in `ledger.db`, so a copy of that one file taken now is complete.
+    if (try sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)) is .Err(e) { std.Log.warn("the log was not merged", [.Str("error", std.text.show(e))]) }
 }

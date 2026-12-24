@@ -50,6 +50,33 @@ pub fn prepare() -> u64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } 
     applied
 }
 
+/// Keeps `synchronous = FULL` for every write transaction.
+///
+/// `prepare` sets it once, on one connection. When that connection is lost to an I/O error (a full
+/// disk, say), `sql.sqlite` opens another with its own default, NORMAL, and commits would stop
+/// waiting for the disk without a word. So the level is read inside each transaction, where it
+/// cannot change any more. Write only through `sql.tx_write`: a lone statement is not checked.
+pub layer FullSync: sql.Db needs { sql.Db, sql.sqlite.Sqlite } {
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let tx = sql.Db.begin(mode)?
+        if is_full(tx) { return tx }
+        sql.Db.rollback(tx)?
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+        let again = sql.Db.begin(mode)?
+        if is_full(again) { return again }
+        sql.Db.rollback(again)?
+        fail sql.Error.Connection
+    }
+    ..
+}
+
+priv fn is_full(tx: u64) -> bool needs { sql.Db } {
+    match (try sql.Db.run(.In(tx), .Query, "PRAGMA synchronous", [], 0)) {
+        .Ok(.Rows { rows }) => rows.items.len() == 1 && rows.items[0].vals[0] is .Int(2)
+        _ => false
+    }
+}
+
 /// The two accounts every new ledger starts with, and its one user.
 pub fn seed(user: str, password_hash: str) needs { sql.Db } fails { sql.Error } {
     sql.tx_write { tx =>
@@ -63,17 +90,15 @@ pub fn seed(user: str, password_hash: str) needs { sql.Db } fails { sql.Error } 
 pub struct Health {
     pub integrity: str
     pub broken_references: u64
-    pub synchronous: i64
     pub entries: i64
     pub sessions: i64
     pub snapshots: i64
 }
 
-pub fn health() -> Health needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+pub fn health() -> Health needs { sql.Db } fails { sql.Error } {
     Health {
         integrity: sql.scalar<str>("PRAGMA integrity_check", [])?
         broken_references: sql.scalar<i64>("SELECT count(*) FROM entries e LEFT JOIN accounts a ON a.id = e.account_id LEFT JOIN categories c ON c.id = e.category_id WHERE a.id IS NULL OR c.id IS NULL", [])?.to_u64()
-        synchronous: sql.sqlite.Sqlite.pragma_i64("synchronous")?
         entries: sql.scalar<i64>("SELECT count(*) FROM entries", [])?
         sessions: sql.scalar<i64>("SELECT count(*) FROM sessions", [])?
         snapshots: sql.scalar<i64>("SELECT count(*) FROM snapshots", [])?

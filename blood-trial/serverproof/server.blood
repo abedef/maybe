@@ -7,6 +7,8 @@ usage: server init DIR NAME...    make the database and a certificate per NAME; 
        server check DIR [names]   check the database file; with `names`, also print every entry's name
 """
 
+const OWNER_ONLY: u32 = 0o700
+
 pub fn main() -> u8 {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
         let args: Vec<str> = std.os.args()
@@ -24,14 +26,21 @@ priv fn refuse(message: str) -> u8 needs { std.Log } {
 }
 
 priv fn init(dir: str, names: Vec<str>) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let password = try { std.sys.Stdio.read_all_bytes(4096)?.to_str()? } catch {
+        std.sys.IoError { kind, .. } => return refuse("reading the password: $kind")
+        std.Malformed { .. } => return refuse("the password is not UTF-8")
+    }
+    make_ledger(dir, names, password)
+}
+
+priv fn make_ledger(dir: str, names: [str], password: str) -> u8 needs { std.Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let path = serverproof.database_path(dir)
     try {
         if std.sys.Fs.exists(path)? { return refuse("$path already exists") }
-        let password = std.sys.Stdio.read_all_bytes(4096)?.to_str()?
         if password.trim().is_empty() { return refuse("give the password on stdin") }
         let salt = std.sys.Random.bytes(16)?
         let hash = serverproof.hash_password(password.trim(), salt) catch { e => return refuse("the password cannot be hashed: ${std.text.show(e)}") }
-        std.sys.Fs.make_dir_all(dir)?
+        if !make_private(dir)? { return refuse("$dir can be read by others; run `chmod 700 $dir`") }
         serverproof.make_certificates(names, std.sys.Clock.wall())?.save(dir)?
         create(path, hash)?
         std.Log.info("ready", [.Str("dir", dir), .Uint("names", names.len())])
@@ -41,10 +50,20 @@ priv fn init(dir: str, names: Vec<str>) -> u8 needs { std.Log, std.sys.Stdio, st
         serverproof.CertError.Write(w) => refuse("making a certificate: $w")
         serverproof.CertError.Random(errno) => refuse("no random bytes: $errno")
         serverproof.CertError.Config(c) => refuse("certificate refused: $c")
-        std.Malformed { .. } => refuse("the password is not UTF-8")
         std.os.Errno { .. } => refuse("no random bytes")
         e => refuse("database: ${std.text.show(e)}")
     }
+}
+
+/// Makes `dir` for its owner only, since SQLite's files get ordinary modes. Answers whether an
+/// existing `dir` is already closed to others.
+priv fn make_private(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? {
+        if (try std.path.parent(dir)) is .Ok(above) { std.sys.Fs.make_dir_all(above)? }
+        std.sys.Fs.create_dir_mode(dir, OWNER_ONLY)?
+        return true
+    }
+    std.sys.Fs.stat(dir)?.mode & 0o077 == 0
 }
 
 priv fn create(path: str, hash: str) needs { std.sys.Fs } fails { sql.Error } {
@@ -57,10 +76,11 @@ priv fn create(path: str, hash: str) needs { std.sys.Fs } fails { sql.Error } {
 priv fn check(dir: str, names: bool) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs } {
     let path = serverproof.database_path(dir)
     try {
+        // Only looks: opening would create a missing file and call it healthy.
+        if !std.sys.Fs.exists(path)? { return refuse("no database at $path") }
         provide { sql.sqlite.Open(path, .{}) } {
-            serverproof.prepare()?
             let h = serverproof.health()?
-            std.sys.Stdio.eprintln("integrity=${h.integrity} broken_references=${h.broken_references} synchronous=${h.synchronous} entries=${h.entries} sessions=${h.sessions} snapshots=${h.snapshots}")
+            std.sys.Stdio.eprintln("integrity=${h.integrity} broken_references=${h.broken_references} entries=${h.entries} sessions=${h.sessions} snapshots=${h.snapshots}")
             if names {
                 for name in sql.column<str>(sql"SELECT name FROM entries ORDER BY id")? { std.sys.Stdio.write_out("$name\n")? }
             }

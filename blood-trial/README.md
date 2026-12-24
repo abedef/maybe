@@ -10,7 +10,7 @@ A time-boxed test of whether the financial core of this app can be ported to
 
 Status: eight Blood 0.0.19 packages pass 309 tests: `money/` with `money/laws/` (78), `balance/` forward and reverse calculators (71), `store/` PostgreSQL layer (33), `holding/` holdings engine (31), `transfer/` transfer matching (28), `series/` periods, trends and series (37) and `csvimport/` CSV import up to database writes (31). Fixtures in `fixtures/` come from the Ruby tests and from running the real Rails code through the scripts in `tools/oracle/` (`bin/dx rails`). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby; each `spec/` file lists what was found in the Ruby original. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
 
-[`serverproof/`](serverproof/README.md) (12 more tests) is not a port: it is the first Blood server and client run on Linux, with SQLite, TLS, login and a background job in one process, and its README holds the measurements.
+[`serverproof/`](serverproof/README.md) (17 more tests) is not a port: it is the first Blood server and client run on Linux, with SQLite, TLS, login and a background job in one process, and its README holds the measurements.
 
 ## Contents
 

@@ -9,7 +9,7 @@ Experimental: Blood's TLS and cryptography are unaudited (see `../DECISIONS.md`)
 | Question | Answer |
 |---|---|
 | Links and runs on Linux | **Yes.** Built and run in the arm64 container. An x86-64 build, emitted as LLVM IR on the Mac and linked by clang in an x86-64 container, also ran, under Rosetta emulation. The Blood compiler itself did not run there; no real x86-64 machine was used |
-| SQLite durability under `kill -9` with `synchronous = FULL` | **Holds.** 20 kills during a burst: every acknowledged write was there, integrity was ok each time, Blood and the ordinary `sqlite3` program agreed. It is not *exactly* the acknowledged writes: 11 more entries were stored without their answer getting out, never more than one a kill. Power loss was not tested |
+| SQLite durability under `kill -9` with `synchronous = FULL` | **Holds**, with our `FullSync` layer. 20 kills during a burst: every acknowledged write was there, integrity was ok each time, Blood and the ordinary `sqlite3` program agreed. It is not *exactly* the acknowledged writes: 8 more entries were stored without their answer getting out, never more than one a kill. Without the layer, FULL is silently lost after an I/O error (see "Losing FULL sync"). Power loss was not tested |
 | Blood TLS client to Blood TLS server with a private CA | **Yes**, trusting only that CA. Wrong names and other CAs are refused |
 | `sql.Db` from handlers, the worker pool and a job at once | **Yes, with a workaround.** Handlers and forked jobs use it directly. The HTTP worker pool cannot: the compiler refuses it. `desk.blood` (about 100 lines) passes its SQL to forked tasks over a channel |
 | Mac client to Linux server | **Yes**, by name with a matching certificate, through a port published on this Mac's loopback. Not tried between two machines on a network |
@@ -21,7 +21,7 @@ Biggest problem found: **bsqlite does not stop at `LIMIT` when it follows a seco
 | File | Contents |
 |---|---|
 | `types.blood` | `Date`, `Month`, `Amount` (i64 ten-thousandths, exact or refused), the wire types, `Error`, the `Ledger` service |
-| `schema.blood`, `store.blood` | migrations, append-only triggers, `synchronous = FULL`, `health`; `Ledger.Sql` and the job's `take_snapshot` |
+| `schema.blood`, `store.blood` | migrations, append-only triggers, `synchronous = FULL` and the `FullSync` layer that keeps it, `health`; `Ledger.Sql` and the job's `take_snapshot` |
 | `auth.blood` | Argon2id text form, `login`, `is_live`, `logout`; only a token's SHA-256 is stored |
 | `api.blood` | routes, both ends as layers (`LedgerApi.Serve`, `Ledger.Remote`), typed events (`Change`) |
 | `web.blood`, `jobs.blood`, `desk.blood` | login route, session check, event stream; the job; `sql.Db` for the worker pool |
@@ -47,6 +47,8 @@ SERVERPROOF_DIR=DIR SERVERPROOF_BIND=0.0.0.0 ./server serve                  # S
 ./server check DIR
 SERVERPROOF_PASSWORD='a password' ./client https://ledger.test:8443 DIR/ca.pem --at 192.168.1.20 demo
 ```
+
+`init` makes DIR for its owner only (0700), because SQLite's files get ordinary modes and hold the password hash; it refuses an existing DIR that others can read. `check` only looks, and can run beside a live server. A clean stop merges the write-ahead log into `ledger.db`; while the server runs, or after a crash, copy `ledger.db-wal` too or use `sqlite3 ledger.db ".backup FILE"`, which worked during a burst of writes. Run one server per folder: a second one on the same file makes writes fail with `Error.Busy`.
 
 `--at` gives the server's address when its name is in no DNS; the certificate is still checked against the name. Settings are `SERVERPROOF_*` variables, listed in `settings.blood`.
 
@@ -76,29 +78,35 @@ This ran with login, add, list, report and events; `https://localhost:PORT` work
 
 `prove-linux.sh crash 20`: four connections add entries, a loop logs in (session writes on the worker pool) and the job writes a snapshot and truncates the log every 20 ms. After 0.4 to 1.6 s the server gets `kill -9`. Then a copy of the files is opened by `sqlite3`, the server restarts on the originals and answers a client, and the stored names are compared with what the client sent and what was acknowledged.
 
-20 kills, 0 bad: 12,657 acknowledged, 12,668 found, 0 lost, 0 never sent, 0 duplicates. An earlier run gave 5,692, 5,702 and 0 lost. The x86-64 build under emulation: 5 kills, 0 bad.
+20 kills, 0 bad: 9,097 acknowledged, 9,105 found, 0 lost, 0 never sent, 0 duplicates. Three earlier runs of 20 also lost nothing (12,657, 5,692 and 3,978 acknowledged).
+
+A second test was written separately and is not in the repository: six `curl` writers, names from 1 to 12,000 bytes so that commits span many pages, two accounts, 50 categories, a job every 15 ms, kills after 0.05 to 1.05 s, and every stored *row* compared with the server's answer using only `sqlite3`. 20 kills: 5,604 acknowledged, 5,612 stored, 0 lost, 0 altered, no gaps in the ids. The x86-64 build under emulation: 5 kills, 688 acknowledged, 692 stored, 0 lost. A SIGTERM in the middle of a burst from two clients: 1,119 acknowledged, 1,119 stored.
 
 - The unacknowledged extras are commits whose answer was cut off. A client that retries after a lost connection would add them twice. **The real API needs a client-chosen key per entry.**
 - `kill -9` leaves the kernel's cache alone, so this says nothing about power loss. `strace` did show one `fdatasync` per commit: 101 for one login and 100 entries.
-- Sizes at the kills: database up to 1.5 MB for 12,668 entries, log 0 to 194 KB. With the job only once a minute the log reached 2 to 3.4 MB.
+- Sizes at the kills: database up to 1.1 MB for 9,105 entries, log 0 to 247 KB. With the job only once a minute the log reached 2 to 3.6 MB.
+
+## Losing FULL sync
+
+`sql.sqlite.Open` sets `synchronous = NORMAL` on every writer it opens, and opens a new one whenever the old one is spoiled by an I/O error. Setting FULL once at start is therefore not enough. On a 1.5 MB disk filled during a write, then freed, `strace` counted 51 `fdatasync` calls for 51 commits before and **none** for 51 commits after; nothing was logged. `FullSync` reads the level inside each write transaction and restores it; the same run now gives 51 and 51. Every write must go through `sql.tx_write` for this to hold.
 
 ## Numbers
 
-Linux arm64 container on an M2 Max shared with other busy work (load average 20 to 56), so treat them as rough. Everything is over TLS 1.3 and, except `/healthz`, checks the session in the database.
+Linux arm64 container on an M2 Max shared with other busy work (load average 20 to 56), so treat them as rough: the same build differs by several times between runs. This is `last-run.txt`. Everything is over TLS 1.3 and, except `/healthz`, checks the session in the database.
 
 | | |
 |---|---|
 | Binary, stripped | server 7,145,592 bytes, client 2,230,392 (x86-64 through IR: 11.4 MB and 3.9 MB) |
 | Build, first time | server 61 s, client 21 s |
-| Start to first accepted connection | median 8.7 ms of 15 (58 ms in one run on a busier machine) |
-| Memory | idle 10 to 14 MB; peak 75 to 79 MB at a login, then back to 10 to 15 MB; about 31 MB after the load test |
-| 20 logins, each a new client process | 3.6 s |
-| `GET /healthz` (`wrk`, 1 / 32 connections) | 21,753 / 72,004 a second |
-| `GET` a month of entries, page of 50 | 1,643 / 1,667 |
-| `GET` a month's report | 3,045 / 2,896 |
-| `GET /v1/accounts` (sums 13,000 entries) | 483 / 361 |
-| `GET` newest 50 entries, no date range | 117 / 143 |
-| `POST` an entry | 411 / 760; 239 to 984 across runs |
+| Start to first accepted connection | median 21 ms of 15; 9, 16 and 58 ms in other runs |
+| Memory | idle 10 to 14 MB; peak 75 to 79 MB at a login, then back to 10 to 15 MB; 31 to 38 MB after the load test |
+| 20 logins, each a new client process | 3.4 s |
+| `GET /healthz` (`wrk`, 1 / 32 connections) | 18,182 / 81,475 a second |
+| `GET` a month of entries, page of 50 | 1,298 / 1,584 |
+| `GET` a month's report | 2,894 / 3,085 |
+| `GET /v1/accounts` (sums 13,000 entries) | 419 / 312 |
+| `GET` newest 50 entries, no date range | 147 / 111 |
+| `POST` an entry | 965 / 608; 126 to 1,218 across runs |
 
 More connections do not help database work: handlers run on one server thread and each write waits for its own `fdatasync`. A login does not block them.
 
@@ -108,6 +116,8 @@ More connections do not help database work: handlers run on one server thread an
 
 ## Failures, with the exact text
 
+- **Totals past i64 ended the server.** Three accepted entries of 922,337,203,685,477.5807 in one month made `/v1/reports/MONTH` overflow in Blood code; an overflow is a trap, a trap in a handler ends the process (exit status 101), and it happened again after every restart. The report now answers 503 with `storage: Error.Decode`, as `/v1/accounts` already did. Any unchecked arithmetic on request data is a way to stop the server.
+- **`server check` on a wrong folder** made an empty database there and reported `integrity=ok`. It now refuses. It also printed a `synchronous=2` that it had just set itself; that is gone.
 - **`sql.Db` in the worker pool:** `layer_service_mismatch: this layer implements shareable service http.WorkerHandler, whose ops parallel workers may call at once, but it needs sql.Db, which a worker cannot forward: mark sql.Db shareable too, or drop shareable from the service`. A `fork` accepts the same `sql.Db`. `DeskDb` implements `sql.Db` over a channel, so worker code is unchanged; it needs as many desk tasks as workers, or one worker's `BEGIN` could block another's `COMMIT`.
 - **IPv4 certificates:** `tls.cert_leaf_p256` writes one, but naming it in `ServerIdentity.from_pem` fails with `ServerConfigError.BadName`. Passing no name and making it the fallback works.
 - **Workspace grants:** adding `tls` as a direct dependency of any member makes the existing grants an error: ``package.lock: `tls` exceeds its package.blood edge: a direct dependency's authority stays on its Dep edge, not a grant``. Both grants were removed from `workspace.blood`; `store` still passes.
@@ -118,4 +128,6 @@ More connections do not help database work: handlers run on one server thread an
 
 ## Not proven
 
-Power loss; a real x86-64 server; two machines on a network; long runs; certificate renewal (they last a year, and the CA's key is dropped, so a new name means a new CA); backups; login rate limits.
+An event stream is checked once, when it opens: it goes on after its session expires or is logged out. A clean stop cuts streams without a TLS close, so a watching client reports `tls closed: Error.Truncated` and must reconnect.
+
+Not tried: power loss; a real x86-64 server; two machines on a network; long runs; certificate renewal (they last a year, and the CA's key is dropped, so a new name means a new CA); restoring a backup; login rate limits.

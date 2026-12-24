@@ -19,7 +19,7 @@ fi
 say() { printf '\n== %s\n' "$*"; }
 run() { printf '$ %s\n' "$*"; "$@"; }
 client() { "$CLIENT" $URL $DATA/ca.pem "$@"; }
-fresh() { rm -rf $DATA; mkdir -p $DATA; printf '%s' "$SERVERPROOF_PASSWORD" | $SERVER init $DATA localhost ledger.test 2>/dev/null; }
+fresh() { rm -rf $DATA; printf '%s' "$SERVERPROOF_PASSWORD" | $SERVER init $DATA localhost ledger.test 2>/dev/null; }
 start() {
   $SERVER serve 2>>$DATA/server.log &
   PID=$!

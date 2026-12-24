@@ -85,14 +85,17 @@ priv fn page(account: u64, q: EntryQuery) -> EntryPage needs { sql.Db } fails { 
     out
 }
 
+/// A total past what `Amount` holds is an error, as it is when SQLite adds; `+` would end the server.
+priv fn plus(a: i64, b: i64) -> i64 fails { sql.Error } { a.checked_add(b) catch { std.Overflow { .. } => fail sql.Error.Decode } }
+
 priv fn report(month: Month) -> MonthReport needs { sql.Db } fails { sql.Error } {
     let rows = sql"SELECT c.name AS category, CAST(SUM(CASE WHEN e.amount > 0 THEN e.amount ELSE 0 END) AS BIGINT) AS income, CAST(SUM(CASE WHEN e.amount < 0 THEN e.amount ELSE 0 END) AS BIGINT) AS spending FROM entries e JOIN categories c ON c.id = e.category_id WHERE e.day >= ${month.first_day()} AND e.day < ${month.end_day()} GROUP BY c.name ORDER BY c.name".query_as<TotalRow>()?
     let income: i64 = 0
     let spending: i64 = 0
     let by_category: Vec<CategoryTotal> = []
     for r in rows {
-        income += r.income.units
-        spending += r.spending.units
+        income = plus(income, r.income.units)?
+        spending = plus(spending, r.spending.units)?
         by_category.push(CategoryTotal { category: r.category.clone(), total: Amount { units: r.income.units + r.spending.units }.to_decimal() })
     }
     MonthReport {

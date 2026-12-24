@@ -75,8 +75,8 @@ services:
       db:
         condition: service_healthy
 
-  # The same image for `bin/dx linux-sh`: /work keeps its Blood store between runs, and the port is
-  # published only with -p.
+  # The same image for `bin/dx linux-sh`. Runs share only the Blood store, so two at once do not see
+  # each other's files. The port is published only with -p.
   blood-sh:
     extends:
       service: blood
@@ -84,11 +84,12 @@ services:
     ports:
       - "127.0.0.1:${DX_HTTPS_PORT:?run bin/dx}:8443"
     volumes:
-      - bloodwork:/work
+      - bloodstore:/work/.blood
 
 volumes:
   pgdata:
-  bloodwork:
+  # Belongs to a profile, so `docker compose down -v` skips it; bin/dx removes it.
+  bloodstore:
   # Gems are the same for every worktree, so all projects share one volume.
   bundle:
     name: maybe-dx-bundle
