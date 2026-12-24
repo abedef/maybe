@@ -10,11 +10,12 @@ let package = Package(
     ],
     dependencies: [
         // Before 1.0, a new minor version may break its interface.
-        .package(url: "https://github.com/anthropics/ClaudeForFoundationModels.git", .upToNextMinor(from: "0.2.3")),
+        .package(url: "https://github.com/anthropics/ClaudeForFoundationModels.git", .upToNextMinor(from: "0.2.4")),
     ],
     targets: [
         .target(name: "LedgerCore"),
         .executableTarget(name: "Perhaps", dependencies: ["LedgerCore", "ClaudeForFoundationModels"]),
         .testTarget(name: "LedgerCoreTests", dependencies: ["LedgerCore"]),
+        .testTarget(name: "PerhapsTests", dependencies: ["Perhaps", "LedgerCore", "ClaudeForFoundationModels"]),
     ]
 )

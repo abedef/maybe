@@ -33,7 +33,7 @@ public enum MarkdownBlock: Equatable, Sendable {
                 }
                 index += 1
                 blocks.append(.code(code.joined(separator: "\n")))
-            } else if let match = trimmed.wholeMatch(of: /#{1,6}\s+(.+)/) {
+            } else if let match = trimmed.wholeMatch(of: #/#{1,6}\s+(.+)/#) {
                 flush()
                 blocks.append(.heading(String(match.1)))
             } else if trimmed.hasPrefix("|"), index < lines.count, isDivider(lines[index]) {
@@ -48,7 +48,7 @@ public enum MarkdownBlock: Equatable, Sendable {
                     index += 1
                 }
                 blocks.append(.table(header: header, rows: rows))
-            } else if let match = trimmed.wholeMatch(of: /([-*+]|\d+[.)])\s+(.+)/) {
+            } else if let match = trimmed.wholeMatch(of: #/([-*+]|\d+[.)])\s+(.+)/#) {
                 flush()
                 let marker = match.1.first?.isNumber == true ? match.1.dropLast() + "." : "•"
                 blocks.append(.item(marker: String(marker), level: line.prefix { $0 == " " }.count / 2, text: String(match.2)))

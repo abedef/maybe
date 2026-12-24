@@ -21,9 +21,21 @@ enum ClaudeAccess {
 
     var model: ClaudeLanguageModel {
         switch self {
-        case .ownKey(let key): return ClaudeLanguageModel(name: .chat, auth: .apiKey(key))
-        case .appAttest(let id): return ClaudeLanguageModel(name: .chat, auth: .appAttest(clientID: id))
+        case .ownKey(let key): return .chat(auth: .apiKey(key))
+        case .appAttest(let id): return .chat(auth: .appAttest(clientID: id))
         }
+    }
+}
+
+extension ClaudeModel {
+    /// The model behind the chat.
+    static let chat = ClaudeModel.opus5_6
+}
+
+extension ClaudeLanguageModel {
+    /// Medium effort is plenty for looking numbers up. If the model declines a question, the API may let another one answer it.
+    static func chat(auth: AuthMode, baseURL: URL = ClaudeLanguageModel.defaultBaseURL) -> ClaudeLanguageModel {
+        ClaudeLanguageModel(name: .chat, auth: auth, fixedEffort: .medium, fallbacks: .serverDefault, baseURL: baseURL)
     }
 }
 
