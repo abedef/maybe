@@ -83,14 +83,20 @@ const checks = {
     await shows(page, DEMO[0])
     await add(page, 'Smoke refund', '12.34')
     await shows(page, 'Everyday checking $8,803.34')
+    const first = await stored(page)
+    expect(first?.includes('"name":"Smoke refund","amount":"12.3400"'), `the change is not in what is stored: ${first?.slice(-200)}`)
+    // A second change in the same tab, with no reload and no other tab in between.
+    await add(page, 'Second', '1.00')
+    await shows(page, 'Everyday checking $8,804.34')
+    expect((await stored(page)).includes('"name":"Second"'), 'a second change is not stored')
+    same(await banner(page), '', 'banner after a second change')
     const text = await stored(page)
-    expect(text?.includes('"name":"Smoke refund","amount":"12.3400"'), `the change is not in what is stored: ${text?.slice(-200)}`)
     await page.reload()
-    await shows(page, 'Everyday checking $8,803.34')
+    await shows(page, 'Everyday checking $8,804.34')
     same(await stored(page), text, 'stored after the reload')
     // The reloaded page goes on storing: what it read at the start is what is stored.
     await add(page, 'After the reload', '1.00')
-    await shows(page, 'Everyday checking $8,804.34')
+    await shows(page, 'Everyday checking $8,805.34')
     expect((await stored(page)).includes('"name":"After the reload"'), 'a change after the reload is not stored')
     same(await banner(page), '', 'banner')
   },
@@ -183,6 +189,35 @@ const checks = {
     expect((await stored(page)).includes('"name":"After"') && !(await stored(page)).includes('"name":"Late"'), 'stored')
   },
 
+  async 'two tabs that change the ledger at the same moment: each change is stored, or its tab says it was lost'({ page, context }) {
+    const other = await context.newPage()
+    await page.goto('/')
+    await other.goto('/')
+    await shows(page, DEMO[0])
+    await shows(other, DEMO[0])
+    for (let round = 1; round <= 4; round++) {
+      const tabs = [[page, `Left ${round}`], [other, `Right ${round}`]]
+      for (const [tab, name] of tabs) {
+        await tab.bringToFront()
+        await fill(tab, 'Corner Coffee', name)
+        await fill(tab, '0.00', '1.00')
+      }
+      await Promise.all(tabs.map(([tab]) => tab.keyboard.press('Enter')))
+      // Both tabs settle on one ledger, and it is the stored one.
+      await page.waitForTimeout(500)
+      const text = await stored(page)
+      same(await stored(other), text, `round ${round}: what the two tabs see stored`)
+      same(await accounts(other), await accounts(page), `round ${round}: the two tabs' accounts`)
+      for (const [tab, name] of tabs) {
+        const kept = text.includes(`"name":"${name}"`)
+        const said = (await banner(tab)).includes('was not kept')
+        expect(kept || said, `round ${round}: "${name}" is not stored and its tab says nothing`)
+        expect(!(kept && said), `round ${round}: "${name}" is stored and its tab says it was lost`)
+      }
+      expect(tabs.some(([, name]) => text.includes(`"name":"${name}"`)), `round ${round}: neither change is stored`)
+    }
+  },
+
   async 'the ledger downloads as a file, and a file loads only if it holds a ledger'({ page, answers }) {
     await page.goto('/')
     await shows(page, DEMO[0])
@@ -235,8 +270,11 @@ async function main() {
   try {
     browser = await chromium.launch({ headless: !process.argv.includes('--headed') })
   } catch (err) {
-    console.error(`web smoke test: no browser: ${String(err.message).split('\n')[0]}`)
-    process.exit(3)
+    const why = String(err.message).split('\n')[0]
+    // Only a browser that is not there is a reason to skip; one that is there and will not start is a failure.
+    const missing = /Executable doesn't exist|browser.*not found|ENOENT/i.test(err.message)
+    console.error(`web smoke test: ${missing ? 'no browser' : 'the browser did not start'}: ${why}`)
+    process.exit(missing ? 3 : 1)
   }
   await new Promise(done => server.listen(0, '127.0.0.1', done))
   const baseURL = `http://127.0.0.1:${server.address().port}`
@@ -265,6 +303,10 @@ async function main() {
   await browser.close()
   server.close()
   const ran = Object.keys(checks).filter(n => !only || n.includes(only)).length
+  if (!ran) {
+    console.log(`web smoke test: no check has "${only}" in its name`)
+    process.exit(1)
+  }
   console.log(failed ? `web smoke test: ${failed} of ${ran} checks failed` : `web smoke test: ok, ${ran} checks`)
   process.exit(failed ? 1 : 0)
 }

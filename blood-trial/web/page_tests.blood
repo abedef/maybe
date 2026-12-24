@@ -147,7 +147,11 @@ test "a ledger from another tab replaces this one, and an account it lacks is le
 test "midnight moves the chart on" {
     let t = Tab.open()
     assert t.page.begin_text(TODAY, 0, [])
+    // The date is not part of the ledger: the same day, or a new one, leaves nothing to store.
+    t.page.set_today(TODAY)
+    assert t.stored() == ""
     t.page.set_today(TODAY + 1)
+    assert t.stored() == ""
     let .Some(shown) = t.page.state.statement else { assert false; return }
     assert shown.history[shown.history.len() - 1].day == day().plus(1) && t.page.state.today == .Some(day().plus(1))
 }

@@ -5,6 +5,8 @@ import { EV } from './abi.js'
 import { drawStrokes } from './strokes.js'
 
 const KEY = 'maybe.ledger'
+// Beside the ledger: "ID PARENT", naming the stored version and the one it was made from.
+const FROM = 'maybe.ledger.from'
 const query = new URLSearchParams(location.search)
 // `?rows=N` opens a demo ledger with N more transactions, to try long lists. It is never stored.
 // The module takes at most 200,000 (`MOST_EXTRA`); anything that is not a count means none.
@@ -22,6 +24,13 @@ let storing = !query.has('rows')
 // The stored text as this tab last read or wrote it. A change is stored only while that is still what is
 // stored: otherwise another tab stored something this one has not shown, and writing would undo it.
 let known = null
+// The stored version this tab shows, and whether this tab made it. A browser may show a tab another tab's
+// write only when it sends the event, so two tabs can both store "at once" and the check above passes in
+// both. The tab whose version did not stay then learns from PARENT that the other was not made from its
+// own, and says that its change was lost.
+let mine = ''
+let own = false
+const from = () => (localStorage.getItem(FROM) ?? '').split(' ')
 
 document.querySelector('[data-surface]').id = 'surface'
 host = await start({
@@ -66,8 +75,13 @@ addEventListener('storage', e => {
   if (!storing || e.key !== KEY || !e.newValue) return
   const text = localStorage.getItem(KEY)
   if (text === null || text === known) return
+  const [id, parent] = from()
+  const lost = own && parent !== mine
   if (begin(text)) {
     known = text
+    mine = id
+    own = false
+    if (lost) say(passed = 'Another tab changed the ledger at the same moment, so the last change made here was not kept. This is the ledger as it is stored now.')
     host.send()
   } else stop('Another tab stored a ledger this one cannot read.')
 })
@@ -120,6 +134,7 @@ function open() {
     stop('This browser does not let the page store anything.')
   }
   known = text
+  if (text !== null) mine = from()[0]
   if (text !== null && begin(text)) return
   if (text !== null) stop('The ledger stored in this browser cannot be read. It was left as it is, and this is the demo ledger.')
   if (query.get('start') === 'empty') call('begin_empty', today())
@@ -157,8 +172,12 @@ function save() {
   }
   if (now !== known) return overtaken(now)
   try {
+    const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    localStorage.setItem(FROM, `${id} ${mine}`)
     localStorage.setItem(KEY, text)
     known = text
+    mine = id
+    own = true
     if (passed) say(passed = '')
   } catch {
     stop('The browser refused to store the last change, probably because the ledger is too large for it.')
@@ -173,6 +192,8 @@ function overtaken(now) {
     return stop('The ledger stored in this browser was changed from outside this tab, and the last change made here was not stored.')
   }
   known = now
+  mine = from()[0]
+  own = false
   say(passed = 'Another tab changed the ledger first, so the last change made here was not kept. This is the ledger as it is stored now.')
   // This runs while a frame is being painted; the stored ledger is drawn in the next one.
   setTimeout(() => host.ui.dead || host.send())

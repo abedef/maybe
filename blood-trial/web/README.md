@@ -56,11 +56,18 @@ survives that.
   ids, names, kinds, days, amounts, and that the balance fits on every day, not only the last.
 - A file is read by the same `read_book` as a stored ledger, so a file that is no ledger changes nothing and
   says so. A loaded ledger replaces a stored one that could not be read, and the page stores again.
-- A change in one tab appears in the others. A tab stores a change only if what is stored is still the text
-  it last read or wrote. If another tab stored something in between, the later change is not stored: that
-  tab shows the stored ledger and a line saying its last change was not kept. What remains is two tabs that
-  both look and then both write inside the same instant (`localStorage` has no lock): the earlier write is
-  then lost without a message, though both tabs end up showing the ledger that stayed.
+- A change in one tab appears in the others. Two tabs that change the ledger within about 20 ms of each
+  other still keep only one of the two changes, because `localStorage` has no lock and Chromium shows a tab
+  another tab's write only when it delivers the event. But the loss is no longer silent. Two things say so:
+  - A tab stores a change only if what is stored is still the text it last read or wrote; otherwise it shows
+    the stored ledger and a line saying its last change was not kept. In Chromium this fires rarely (an
+    independent check saw it in 1 of 40 real races), since the tab usually cannot see the other write yet.
+  - Every write also stores `maybe.ledger.from`, the id of the version and of the one it was made from. When
+    the event of the other tab's write arrives and that version was not made from this tab's own, this tab
+    shows the stored ledger and the same line. Before this, the same race lost a change with no message in
+    8 of 8 tries at 0 ms apart and 4 of 8 at 5 ms.
+  Not covered: the ledger and `maybe.ledger.from` are two keys, written one after the other, so a tab closed
+  between the two writes leaves an id that belongs to no ledger; the next race after that may go unnamed.
 
 **Building** needs a `wasm-ld` as new as Blood's LLVM (23). `build.sh` uses `BLOOD_WASM_LD`, or the first of
 `wasm-ld`, `wasm-ld-25`, `-24`, `-23` that is version 23 or newer, or on a Mac `wasm-ld` from the path
@@ -133,7 +140,7 @@ One run each, from this computer, while other builds were running; times include
 the GPU. Storing 20,000 transactions took 5 ms to write out and 1 ms to store 1.8 MB.
 
 A third session, on 2026-12-24 on Linux (Ubuntu 24.04, x86-64, 4 cores) in Playwright's headless Chromium,
-which has no WebGPU adapter, so this was `ui.web`'s Canvas 2D path: the nine checks of `tools/smoke.js`
+which has no WebGPU adapter, so this was `ui.web`'s Canvas 2D path: the ten checks of `tools/smoke.js`
 (below), and `tools/measure.js` for reading a large ledger. The demo ledger with `?rows=N` was written out
 and read on a fresh page by `begin_ledger`, which is JSON decoding, every check in `read_book` and the first
 statement. One run each; the first column was repeated three times.
@@ -171,19 +178,20 @@ edits the JavaScript sends, and calls the exports themselves, the two for a file
 ledger back, breaks a stored ledger in 24 ways, and holds the demo ledger to figures recounted outside Blood.
 
 **In a browser.** `smoke.sh` builds the page into a temporary folder and `tools/smoke.js` serves it on a free
-port and drives it in headless Chromium with Playwright: nine checks, each in a browser context of its own.
+port and drives it in headless Chromium with Playwright: ten checks, each in a browser context of its own.
 The window is a canvas, so balances are read from what `ui.web` gives a screen reader (each account row is a
 button described as "Name $balance"), and the pointer clicks where those buttons are.
 
 1. the demo ledger loads, nothing is stored, no banner
-2. money in changes the balance; a reload keeps it and goes on storing
+2. money in changes the balance, twice in a row; a reload keeps it and goes on storing
 3. Enter in a field submits; Enter on "Money in" does not
 4. `?rows=-1` shows the demo ledger
 5. `?rows=150` adds transactions and stores nothing
 6. a corrupt stored ledger (cut short, with a balance that does not fit, or empty) shows the banner and stays as it is, even after a change
 7. `?start=empty` starts with nothing, and an account made there is kept
 8. a second tab shows a change and can make the next; a change made on a ledger another tab replaced is refused with a message
-9. the ledger downloads as the stored text; four files that are no ledger change nothing; a file loads only after asking, is stored, and replaces a corrupt stored ledger
+9. two tabs submit at the same moment, four times: both end on the stored ledger, and each change is either in it or its tab says it was lost
+10. the ledger downloads as the stored text; four files that are no ledger change nothing; a file loads only after asking, is stored, and replaces a corrupt stored ledger
 
 `./ci.sh` runs it last, and `bin/dx web-test` alone. It needs LLVM 23, node, Playwright and a browser. Where
 one is missing it prints `web smoke test: SKIPPED:` with the reason and passes, so a machine without a
@@ -191,7 +199,7 @@ browser is never failed by it; `WEB_SMOKE=require` makes a skip a failure. Neith
 CI workflow has those tools today, so there it is skipped, and it has run only on the Linux machine above.
 
 **Fault injection** (`bin/dx mutate`). In Blood, web tests only: 127 one-line faults over three rounds. The first
-two (76 faults) left one, "other accounts' days count" in `read_book`, which changes which days are checked
+two (76 faults, before this page had file exports) left one, "other accounts' days count" in `read_book`, which changes which days are checked
 but never the answer; that loop is now `last_day`, which has a test, and the fault is caught. In the third
 round the tests caught 41 of 51; with the tests changed or added since, all 51.
 
@@ -200,6 +208,13 @@ fault in its own copy): 24 faults in `page/app.js`, `page/index.html`, `build.sh
 checks caught 19; after three checks were extended, 22. The two left: an empty file is refused by the module
 as well as by `app.js`, so dropping either guard changes nothing; and leaving `ui.wgsl` out of the site
 is invisible here, because headless Chromium has no WebGPU adapter and never asks for it.
+
+An independent check then tried 22 more faults in Blood and 5 in the page. One in Blood survived (`set_today`
+with the same day counted as a change to store) and three in the page; a test and two checks were added,
+and those two and five further faults in the same places are caught. Two page faults are left from that
+round: without `file.value = ''` the same file cannot be chosen twice in a real browser, which Playwright's
+file chooser does not show; and the storage handler without `e.key !== KEY` behaves the same, because it
+reads the ledger again and compares.
 
 The smoke test does not look at the canvas: the chart (`page/strokes.js`), the hints, colours and the dark
 theme's look are unchecked, as is everything drawn through WebGPU.
