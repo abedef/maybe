@@ -126,14 +126,8 @@ struct EntryInspector: View {
                 }
             }
             if let info = entry.transaction { transactionSections(info) }
-            if let trade = entry.trade {
-                Section("Trade") {
-                    LabeledContent("Security", value: book.securities[trade.securityID]?.displayName ?? "")
-                    LabeledContent("Quantity", value: AmountField.display(trade.quantity))
-                    LabeledContent("Price", value: unitPrice(trade.price, entry.currency))
-                    LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
-                }
-            }
+            if let trade = entry.trade { tradeSection(trade) }
+            if entry.transaction == nil { Section { notesField } }
             if entry.valuation != .openingAnchor {
                 Section {
                     Button("Delete Entry", role: .destructive) {
@@ -147,6 +141,46 @@ struct EntryInspector: View {
         .id(entry.id)
     }
 
+    private var notesField: some View {
+        CommitField("Notes", value: entry.notes, axis: .vertical) { text in edit("Edit Notes") { $0.notes = text } }
+    }
+
+    private func tradeSection(_ trade: TradeInfo) -> some View {
+        Section("Trade") {
+            LabeledContent("Security", value: book.securities[trade.securityID]?.displayName ?? "")
+            Picker("Type", selection: Binding(get: { trade.quantity < 0 }, set: { isSale in editTrade { $0.isSale = isSale } })) {
+                Text("Buy").tag(false)
+                Text("Sell").tag(true)
+            }
+            tradeNumber("Quantity", abs(trade.quantity)) { $0.quantity = $1 }
+            tradeNumber("Price per share (\(entry.currency))", trade.price) { $0.price = $1 }
+            LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
+        }
+    }
+
+    private func tradeNumber(_ title: String, _ value: Decimal, _ change: @escaping (inout TradeEdit, Decimal) -> Void) -> some View {
+        CommitField(title, value: AmountField.display(value)) { text in
+            guard let number = AmountField.parse(text) else {
+                model.errorMessage = "\"\(text)\" is not a number."
+                return
+            }
+            editTrade { change(&$0, number) }
+        }
+    }
+
+    private struct TradeEdit { var isSale: Bool, quantity: Decimal, price: Decimal }
+
+    private func editTrade(_ change: @escaping (inout TradeEdit) -> Void) {
+        let id = entry.id
+        model.perform("Edit Trade") { book in
+            // A field also commits as it goes away, which can be because the trade was deleted.
+            guard let trade = book.entries[id]?.trade else { return }
+            var edit = TradeEdit(isSale: trade.quantity < 0, quantity: abs(trade.quantity), price: trade.price)
+            change(&edit)
+            try book.editTrade(id, isSale: edit.isSale, quantity: edit.quantity, price: edit.price)
+        }
+    }
+
     @ViewBuilder private func transactionSections(_ info: TransactionInfo) -> some View {
         Section("Details") {
             if !info.kind.isTransfer || info.kind == .loanPayment {
@@ -157,21 +191,8 @@ struct EntryInspector: View {
                 Divider()
                 ForEach(book.sortedMerchants) { Text($0.name).tag(Optional($0.id)) }
             }
-            LabeledContent("Tags") {
-                Menu(info.tagIDs.isEmpty ? "None" : info.tagIDs.compactMap { book.tags[$0]?.name }.joined(separator: ", ")) {
-                    ForEach(book.sortedTags) { tag in
-                        Toggle(tag.name, isOn: Binding(get: { info.tagIDs.contains(tag.id) }, set: { on in
-                            editInfo("Change Tags") { info in
-                                info.tagIDs.removeAll { $0 == tag.id }
-                                if on { info.tagIDs.append(tag.id) }
-                            }
-                        }))
-                    }
-                    if book.tags.isEmpty { Text("Add tags in Settings") }
-                }
-                .fixedSize()
-            }
-            CommitField("Notes", value: entry.notes, axis: .vertical) { text in edit("Edit Notes") { $0.notes = text } }
+            TagMenu(book: book, selection: Binding(get: { info.tagIDs }, set: { ids in editInfo("Change Tags") { $0.tagIDs = ids } }))
+            notesField
         }
         Section {
             Toggle("Exclude from reports and budgets", isOn: Binding(get: { entry.excluded }, set: { on in edit("Exclude") { $0.excluded = on } }))
@@ -217,7 +238,22 @@ struct EntryInspector: View {
                     }
                 }
             }
+            let others = book.sortedAccounts.filter { $0.isActive && $0.id != entry.accountID }
+            if !others.isEmpty && entry.amount != 0 {
+                Section {
+                    Menu(entry.isInflow ? "Transfer From…" : "Transfer To…") {
+                        ForEach(others) { account in Button(account.name) { addOtherSide(in: account) } }
+                    }
+                } footer: {
+                    FormNote("Adds the missing side to the account you choose. If you also import that account's transactions, you'll get it twice.")
+                }
+            }
         }
+    }
+
+    private func addOtherSide(in account: Account) {
+        let id = entry.id
+        if model.perform("Make Transfer", { try $0.addOtherSide(of: id, in: account.id, rates: snapshot.rates) }) { model.updateRates() }
     }
 }
 
@@ -234,6 +270,7 @@ struct TransactionForm: View {
     @State private var accountID: String
     @State private var otherAccountID = ""
     @State private var categoryID: String?
+    @State private var tagIDs: [String] = []
     @State private var currency: String
     @State private var notes = ""
 
@@ -262,6 +299,7 @@ struct TransactionForm: View {
                 } else {
                     CurrencyPicker(code: $currency)
                     CategoryPicker(book: snapshot.book, selection: $categoryID)
+                    TagMenu(book: snapshot.book, selection: $tagIDs)
                 }
                 DayPicker("Date", day: $date)
                 TextField("Notes", text: $notes, axis: .vertical)
@@ -285,7 +323,7 @@ struct TransactionForm: View {
                 try book.addTransfer(from: accountID, to: otherAccountID, amount: amount, date: date, notes: notes, rates: snapshot.rates)
             } else {
                 try book.addTransaction(accountID: accountID, name: name, amount: kind == .income ? -amount : amount, currency: currency, date: date,
-                                        categoryID: categoryID, notes: notes, rates: snapshot.rates)
+                                        categoryID: categoryID, tagIDs: tagIDs, notes: notes, rates: snapshot.rates)
             }
         }
         if saved {

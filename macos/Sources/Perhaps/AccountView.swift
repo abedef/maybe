@@ -13,6 +13,7 @@ struct AccountView: View {
     @State private var selection: Set<String> = []
     @State private var showsInspector = false
     @State private var asksToDelete = false
+    @State private var search = ""
 
     private var isInvestment: Bool { account.kind.balanceType == .investment }
 
@@ -22,9 +23,15 @@ struct AccountView: View {
             Divider()
             switch tab {
             case .activity: activity
-            case .holdings: HoldingsList(snapshot: snapshot, account: account)
+            case .holdings: HoldingsList(snapshot: snapshot, account: account, showEntry: show)
             case .details: details
             }
+        }
+        .searchable(text: $search, prompt: isInvestment ? "Name, note or ticker" : "Name, note or merchant")
+        .onChange(of: search) {
+            if !search.isEmpty { tab = .activity }
+            // Otherwise the bulk editor could change entries that are no longer shown.
+            selection.formIntersection(snapshot.entries(accountID: account.id, matching: search).map(\.id))
         }
         .navigationTitle(account.name)
         .navigationSubtitle(account.kind.subtypeLabel(account.subtype) ?? account.kind.singularName)
@@ -91,9 +98,16 @@ struct AccountView: View {
         .padding(20)
     }
 
+    private func show(_ entryID: String) {
+        search = ""
+        tab = .activity
+        selection = [entryID]
+    }
+
     private var activity: some View {
-        List(selection: $selection) {
-            ForEach(DayGroup.make((snapshot.entries[account.id] ?? []).reversed())) { group in
+        let entries = snapshot.entries(accountID: account.id, matching: search)
+        return List(selection: $selection) {
+            ForEach(DayGroup.make(entries)) { group in
                 Section {
                     ForEach(group.entries) { EntryRow(entry: $0, snapshot: snapshot, showsAccount: false).tag($0.id) }
                 } header: {
@@ -101,12 +115,13 @@ struct AccountView: View {
                         Text(group.day.heading)
                         Spacer()
                         if let balance = snapshot.balance(accountID: account.id, on: group.day) {
-                            Text(money(balance.end, account.currency)).monospacedDigit().help("Balance at the end of the day")
+                            DayBalance(balance: balance, account: account)
                         }
                     }
                 }
             }
         }
+        .overlay { if entries.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) } }
         .contextMenu(forSelectionType: String.self) { ids in EntryMenu(snapshot: snapshot, ids: ids) }
         .onDeleteCommand {
             let ids = selection.filter { snapshot.book.entries[$0]?.valuation != .openingAnchor }
@@ -140,11 +155,60 @@ struct AccountView: View {
     }
 }
 
+/// The balance at the end of a day, and on a click what it is made of.
+private struct DayBalance: View {
+    let balance: DailyBalance
+    let account: Account
+    @State private var isOpen = false
+
+    var body: some View {
+        Button { isOpen = true } label: {
+            HStack(spacing: 4) {
+                Text(money(balance.end, account.currency)).monospacedDigit()
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Balance at the end of the day. Click to see what changed it.")
+        .popover(isPresented: $isOpen, arrowEdge: .bottom) { DayBalanceDetail(balance: balance, account: account) }
+    }
+}
+
+struct DayBalanceDetail: View {
+    let balance: DailyBalance
+    let account: Account
+
+    var body: some View {
+        let steps = balance.steps(account.kind)
+        Grid(alignment: .leading, horizontalSpacing: 28, verticalSpacing: 7) {
+            line("Start of day", money(balance.start, account.currency))
+            ForEach(steps) { step in
+                line(step.label, (step.amount > 0 ? "+" : "") + money(step.amount, account.currency)).foregroundStyle(.secondary)
+            }
+            if steps.isEmpty { Text("Nothing changed it").foregroundStyle(.secondary) }
+            Divider()
+            line("End of day", money(balance.end, account.currency)).fontWeight(.semibold)
+        }
+        .padding(16)
+        .frame(minWidth: 250)
+    }
+
+    private func line(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label)
+            Text(value).monospacedDigit().gridColumnAlignment(.trailing)
+        }
+    }
+}
+
 private struct HoldingsList: View {
     @Environment(AppModel.self) private var model
     let snapshot: Snapshot
     let account: Account
+    let showEntry: (String) -> Void
     @State private var pricing: Security?
+    @State private var showing: Security?
 
     private struct Line: Identifiable {
         let id: String
@@ -171,7 +235,7 @@ private struct HoldingsList: View {
         Table(lines) {
             TableColumn("Holding") { line in
                 VStack(alignment: .leading) {
-                    Text(line.name).fontWeight(.medium)
+                    Button(line.name) { showing = snapshot.book.securities[line.id] }.buttonStyle(.link).help("Show its trades")
                     Text(line.detail).font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 3)
@@ -200,7 +264,64 @@ private struct HoldingsList: View {
             .background(.bar)
         }
         .sheet(item: $pricing) { PriceForm(security: $0, currency: account.currency) }
+        .sheet(item: $showing) { HoldingTrades(snapshot: snapshot, account: account, security: $0, showEntry: showEntry) }
     }
+}
+
+/// Every trade behind one holding.
+struct HoldingTrades: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let snapshot: Snapshot
+    let account: Account
+    let security: Security
+    let showEntry: (String) -> Void
+    @State private var asksToDelete = false
+
+    var body: some View {
+        let trades = snapshot.trades(accountID: account.id, securityID: security.id)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(security.displayName).font(.title3.weight(.semibold))
+                Text("\(trades.count) \(trades.count == 1 ? "trade" : "trades") in \(account.name)").foregroundStyle(.secondary)
+            }
+            .padding(20)
+            Table(trades) {
+                TableColumn("Date") { Text($0.date.medium) }.width(min: 90, ideal: 100)
+                TableColumn("Type") { Text($0.isSale ? "Sell" : "Buy") }.width(45)
+                TableColumn("Shares") { Text(AmountField.display(abs($0.trade?.quantity ?? 0))).monospacedDigit() }.width(min: 60, ideal: 80)
+                TableColumn("Price") { Text(unitPrice($0.trade?.price ?? 0, $0.currency)).monospacedDigit() }.width(min: 80, ideal: 90)
+                TableColumn("Total") { Text(money(abs($0.amount), $0.currency)).monospacedDigit() }.width(min: 90, ideal: 100)
+                TableColumn("") { entry in
+                    Button("Edit…") {
+                        dismiss()
+                        showEntry(entry.id)
+                    }
+                    .controlSize(.small)
+                }
+                .width(60)
+            }
+            .frame(height: 300)
+            HStack {
+                Button("Delete Holding…", role: .destructive) { asksToDelete = true }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+        }
+        .frame(width: 600)
+        .confirmationDialog("Delete \(security.displayName) and its \(trades.count) \(trades.count == 1 ? "trade" : "trades")?", isPresented: $asksToDelete) {
+            Button("Delete Holding", role: .destructive) {
+                if model.perform("Delete Holding", { $0.deleteEntries(trades.map(\.id)) }) { dismiss() }
+            }
+        } message: {
+            Text("This also takes back the cash the trades spent and received.")
+        }
+    }
+}
+
+private extension Entry {
+    var isSale: Bool { (trade?.quantity ?? 0) < 0 }
 }
 
 private struct PriceForm: View {

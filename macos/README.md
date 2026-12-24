@@ -100,6 +100,8 @@ also trade in an investment account, because some funds share a coin's ticker.
 - Transactions dated before an account's opening balance move the opening balance back.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
   type column.
-- Search covers names, notes and merchants.
+- Search covers names, notes and merchants, and tickers on an account's page.
+- Trades have no "exclude" switch. In the Rails app it has no effect, because reports leave trades out anyway.
+- Editing a trade also updates its name, unless you renamed it.
 - The chat uses Claude instead of OpenAI. It can also look up holdings and budgets.
 - Rules run on new and imported transactions, or when you ask.

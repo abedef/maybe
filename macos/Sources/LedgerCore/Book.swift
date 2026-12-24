@@ -172,10 +172,7 @@ public struct Book: Equatable, Sendable {
         guard !entry.name.trimmingCharacters(in: .whitespaces).isEmpty else { throw LedgerError("Give the entry a name.") }
         guard entry.date > today.adding(years: -30) else { throw LedgerError("Dates can go back 30 years at most.") }
         guard Currency.find(entry.currency) != nil else { throw LedgerError("\(entry.currency) is not a known currency.") }
-        if entry.valuation == nil, let opening = openingEntry(accountID: account.id), entry.date <= opening.date {
-            // An entry on or before the opening date would be ignored by the balance, so move the opening back.
-            entries.update(opening.id) { $0.date = entry.date - 1 }
-        }
+        if entry.valuation == nil { moveOpening(before: entry.date, accountID: account.id) }
         if let old = entries[entry.id], let transfer = transfer(for: entry.id),
            old.amount != entry.amount || old.date != entry.date || old.accountID != entry.accountID || old.currency != entry.currency {
             entries.put(entry)
@@ -184,6 +181,26 @@ public struct Book: Equatable, Sendable {
             return
         }
         entries.put(entry)
+    }
+
+    /// An entry on or before the opening date would be ignored by the balance, so the opening moves back.
+    private mutating func moveOpening(before date: Day, accountID: String) {
+        guard let opening = openingEntry(accountID: accountID), date <= opening.date else { return }
+        entries.update(opening.id) { $0.date = date - 1 }
+    }
+
+    /// Moves transactions and trades to one day. Recorded balances stay where they are.
+    public mutating func setDate(_ date: Day, of ids: some Sequence<String>, today: Day = .today) throws {
+        guard date > today.adding(years: -30) else { throw LedgerError("Dates can go back 30 years at most.") }
+        let moved = Set(ids.filter { entries[$0].map { $0.valuation == nil } ?? false })
+        for id in moved {
+            entries.update(id) { $0.date = date }
+            if let accountID = entries[id]?.accountID { moveOpening(before: date, accountID: accountID) }
+        }
+        // Checked only now, because both sides of a transfer may have moved.
+        for transfer in transfers.all where moved.contains(transfer.inflowID) || moved.contains(transfer.outflowID) {
+            if !isValidTransfer(inflowID: transfer.inflowID, outflowID: transfer.outflowID) { unlinkTransfer(transfer.id) }
+        }
     }
 
     /// Adds a transaction the way the app does: active rules fill in what the user left open, and a matching
@@ -246,16 +263,37 @@ public struct Book: Equatable, Sendable {
         guard let account = accounts[accountID], account.kind.balanceType == .investment else {
             throw LedgerError("Trades need an investment or crypto account.")
         }
-        guard quantity > 0 else { throw LedgerError("Enter a quantity above zero.") }
-        guard price >= 0 else { throw LedgerError("The price can't be negative.") }
+        try checkTrade(quantity: quantity, price: price)
         let security = try security(ticker: ticker)
         let signed = isSale ? -quantity : quantity
         let entry = Entry(accountID: accountID, date: date,
-                          name: "\(isSale ? "Sell" : "Buy") \(quantity.plain) shares of \(security.ticker)",
+                          name: Book.tradeName(signed, security),
                           amount: signed * price, currency: currency ?? account.currency,
                           payload: .trade(TradeInfo(securityID: security.id, quantity: signed, price: price)))
         try saveEntry(entry, today: today)
         return entry
+    }
+
+    /// Changes what was traded. The name follows, unless the user has given the trade a name of their own.
+    public mutating func editTrade(_ entryID: String, isSale: Bool, quantity: Decimal, price: Decimal, today: Day = .today) throws {
+        guard var entry = entries[entryID], let old = entry.trade, let security = securities[old.securityID] else {
+            throw LedgerError("That trade no longer exists.")
+        }
+        try checkTrade(quantity: quantity, price: price)
+        let signed = isSale ? -quantity : quantity
+        if entry.name == Book.tradeName(old.quantity, security) { entry.name = Book.tradeName(signed, security) }
+        entry.amount = (signed * price).rounded(4)
+        entry.payload = .trade(TradeInfo(securityID: old.securityID, quantity: signed, price: price))
+        try saveEntry(entry, today: today)
+    }
+
+    private func checkTrade(quantity: Decimal, price: Decimal) throws {
+        guard quantity > 0 else { throw LedgerError("Enter a quantity above zero.") }
+        guard price >= 0 else { throw LedgerError("The price can't be negative.") }
+    }
+
+    private static func tradeName(_ quantity: Decimal, _ security: Security) -> String {
+        "\(quantity < 0 ? "Sell" : "Buy") \(abs(quantity).plain) shares of \(security.ticker)"
     }
 
     // MARK: Categories, tags, merchants

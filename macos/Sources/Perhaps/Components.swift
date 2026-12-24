@@ -238,6 +238,25 @@ struct CategoryPicker: View {
     }
 }
 
+struct TagMenu: View {
+    let book: Book
+    @Binding var selection: [String]
+
+    var body: some View {
+        LabeledContent("Tags") {
+            Menu(selection.isEmpty ? "None" : selection.compactMap { book.tags[$0]?.name }.joined(separator: ", ")) {
+                ForEach(book.sortedTags) { tag in
+                    Toggle(tag.name, isOn: Binding(get: { selection.contains(tag.id) }, set: { on in
+                        selection = selection.filter { $0 != tag.id } + (on ? [tag.id] : [])
+                    }))
+                }
+                if book.tags.isEmpty { Text("Add tags in Settings") }
+            }
+            .fixedSize()
+        }
+    }
+}
+
 struct CurrencyPicker: View {
     let title: String
     @Binding var code: String
