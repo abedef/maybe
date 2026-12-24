@@ -1,0 +1,119 @@
+/// `sql.Db` for the HTTP worker pool.
+///
+/// `http.WorkerHandler` is a `shareable service`, so its layers may need only shareable services,
+/// and `sql.Db` is not declared one (although its SQLite layer holds only shareable state and may be
+/// used from any `fork`). So a few forked tasks that do hold `sql.Db` sit behind a channel, and
+/// `DeskDb` turns that channel back into a `sql.Db`: code on a worker stays ordinary SQL code.
+namespace serverproof
+
+pub enum DeskAsk {
+    Run { scope: sql.TxScope, kind: sql.BatchKind, text: str, params: Vec<sql.Val>, stmt_id: u64 }
+    Script { text: str }
+    Begin { mode: sql.TxMode }
+    Commit { id: u64 }
+    Rollback { id: u64 }
+}
+
+pub enum DeskAnswer {
+    Out(sql.BatchOut)
+    Began(u64)
+    Done
+}
+
+/// One question and where its answer goes. If the desk ends first, the sink closes and the asker
+/// gets `sql.Error.Connection` instead of waiting for ever.
+pub linear struct DeskJob {
+    priv ask: DeskAsk
+    priv reply: std.sync.Sink<Result<DeskAnswer, sql.Error>>
+}
+
+pub fn new_desk() -> std.sync.Channel<DeskJob> { std.sync.Channel.new<DeskJob>(64) }
+
+pub shareable service DbDesk {
+    fn ask(move ask: DeskAsk) -> DeskAnswer fails { sql.Error }
+}
+
+pub layer DbDesk.Over(jobs: std.sync.Channel<DeskJob>): DbDesk {
+    fn ask(move ask: DeskAsk) -> DeskAnswer fails { sql.Error } { ask_desk(jobs, move ask)? }
+}
+
+priv fn ask_desk(jobs: std.sync.Channel<DeskJob>, move ask: DeskAsk) -> DeskAnswer fails { sql.Error } {
+    let back = std.sync.Channel.new<Result<DeskAnswer, sql.Error>>(1)
+    defer std.sync.Channel.release(move back)
+    match move jobs.send(DeskJob { ask, reply: back.sink() }) {
+        .Ok(_) => {}
+        .Err(.Closed { item } | .Full { item }) => {
+            DeskJob.drop(move item)
+            fail sql.Error.Connection
+        }
+    }
+    let answer = back.recv() catch { std.sync.ChannelClosed {} => fail sql.Error.Connection }
+    match move answer { .Ok(a) => a, .Err(e) => fail e }
+}
+
+/// Answers asks until the channel closes. Fork as many of these as there are workers: with fewer,
+/// one worker waiting to begin could keep another's commit from being heard.
+pub fn serve_desk(jobs: std.sync.Channel<DeskJob>) needs { sql.Db } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => break }
+        let DeskJob { ask, reply } = move job
+        let _ = reply.send(try perform(ask))
+        std.sync.Sink.release(move reply)
+    }
+}
+
+priv fn perform(ask: DeskAsk) -> DeskAnswer needs { sql.Db } fails { sql.Error } {
+    match ask {
+        .Run { scope, kind, text, params, stmt_id } => .Out(sql.Db.run(scope, kind, text, params, stmt_id)?)
+        .Script { text } => {
+            sql.Db.exec_script(text)?
+            .Done
+        }
+        .Begin { mode } => .Began(sql.Db.begin(mode)?)
+        .Commit { id } => {
+            sql.Db.commit(id)?
+            .Done
+        }
+        .Rollback { id } => {
+            sql.Db.rollback(id)?
+            .Done
+        }
+    }
+}
+
+pub layer DeskDb: sql.Db needs { DbDesk } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        match move DbDesk.ask(.Run { scope: tx, kind, text: s.clone(), params: params.to_vec(), stmt_id })? {
+            .Out(out) => out
+            _ => fail sql.Error.Internal
+        }
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        DbDesk.ask(.Script { text: s.clone() })?
+        ()
+    }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        match move DbDesk.ask(.Begin { mode })? {
+            .Began(id) => id
+            _ => fail sql.Error.Internal
+        }
+    }
+    fn commit(tx_id: u64) fails { sql.Error } {
+        DbDesk.ask(.Commit { id: tx_id })?
+        ()
+    }
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        DbDesk.ask(.Rollback { id: tx_id })?
+        ()
+    }
+}
+
+/// Refuses a job nobody will answer; its asker gets `sql.Error.Connection`.
+pub fn DeskJob.drop(move job: DeskJob) {
+    let DeskJob { ask: _, reply } = move job
+    std.sync.Sink.release(move reply)
+}
+
+/// Closes the desk and refuses whatever is still waiting.
+pub fn release_desk(move jobs: std.sync.Channel<DeskJob>) { jobs.close_drain { move job => job.drop() } }

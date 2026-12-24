@@ -1,0 +1,139 @@
+== round trip, SIGTERM, restart
+$ client demo
+-- added
+1  2026-12-04  -82.1905  Corner shop  [Food]
+-- listed back
+1  2026-12-04  -82.1905  Corner shop  [Food]
+-- report
+2026-12: in 0.0000, out -82.1905, net -82.1905
+  Food  -82.1905
+event: added 2 2500.0000 Salary
+2  2026-12-06  2500.0000  Salary  [Income]
+event: snapshot 1, 2 entries, net worth 2417.8095
+-- an independent TLS client
+curl: status 401, verify result 0
+New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256
+Verification: OK
+Verified peername: ledger.test
+Verify return code: 0 (ok)
+-- refusals
+client: the ledger did not answer: RequestError.Tls { kind: TlsErrorKind.UnknownCa, detail: Error.Cert { fault: CertError.UnknownIssuer, depth: 1 } }
+client: the ledger did not answer: RequestError.Tls { kind: TlsErrorKind.HostnameMismatch, detail: Error.Cert { fault: CertError.NameMismatch, depth: 0 } }
+1  Everyday  -82.1905 USD
+2  Rainy day  2500.0000 USD
+client: the ledger did not answer: login: status 401
+server exit status after SIGTERM: 0
+2026-12-24T01:30:19.0044148Z INFO  listening port=8443 certificates=2
+2026-12-24T01:30:20.364047968Z INFO  job stopped
+2026-12-24T01:30:20.366608093Z INFO  stopped cleanly
+-- after the restart
+$ client entries 1
+1  2026-12-04  -82.1905  Corner shop  [Food]
+$ client entries 2
+2  2026-12-06  2500.0000  Salary  [Income]
+$ client report 2026-12
+2026-12: in 2500.0000, out -82.1905, net 2417.8095
+  Food  -82.1905
+  Income  2500.0000
+server exit status after SIGTERM: 0
+$ /out/server check /work/proof-data
+integrity=ok broken_references=0 entries=2 sessions=7 snapshots=1
+
+== 20 times: kill -9 during a burst, synchronous = FULL
+kill 1: acked 1910 found 1911 lost 0 unacked-but-stored 1 never-sent 0 | sqlite3: ok 1911 | after restart: 1  Everyday  -1911.1911 USD | at the kill: ledger.db 249856 ledger.db-shm 32768 ledger.db-wal 247232 | ok
+kill 2: acked 2350 found 2351 lost 0 unacked-but-stored 1 never-sent 0 | sqlite3: ok 2351 | after restart: 1  Everyday  -2351.2351 USD | at the kill: ledger.db 299008 ledger.db-shm 32768 ledger.db-wal 245760 | ok
+kill 3: acked 3137 found 3138 lost 0 unacked-but-stored 1 never-sent 0 | sqlite3: ok 3138 | after restart: 1  Everyday  -3138.3138 USD | at the kill: ledger.db 389120 ledger.db-shm 32768 ledger.db-wal 111272 | ok
+kill 4: acked 3524 found 3526 lost 0 unacked-but-stored 2 never-sent 0 | sqlite3: ok 3526 | after restart: 1  Everyday  -3526.3526 USD | at the kill: ledger.db 434176 ledger.db-shm 32768 ledger.db-wal 74192 | ok
+kill 5: acked 3698 found 3701 lost 0 unacked-but-stored 3 never-sent 0 | sqlite3: ok 3701 | after restart: 1  Everyday  -3701.3701 USD | at the kill: ledger.db 458752 ledger.db-shm 32768 ledger.db-wal 24752 | ok
+kill 6: acked 4284 found 4287 lost 0 unacked-but-stored 3 never-sent 0 | sqlite3: ok 4287 | after restart: 1  Everyday  -4287.4287 USD | at the kill: ledger.db 528384 ledger.db-shm 32768 ledger.db-wal 0 | ok
+kill 7: acked 4418 found 4422 lost 0 unacked-but-stored 4 never-sent 0 | sqlite3: ok 4422 | after restart: 1  Everyday  -4422.4422 USD | at the kill: ledger.db 540672 ledger.db-shm 32768 ledger.db-wal 12392 | ok
+kill 8: acked 4681 found 4685 lost 0 unacked-but-stored 4 never-sent 0 | sqlite3: ok 4685 | after restart: 1  Everyday  -4685.4685 USD | at the kill: ledger.db 577536 ledger.db-shm 32768 ledger.db-wal 65952 | ok
+kill 9: acked 4796 found 4800 lost 0 unacked-but-stored 4 never-sent 0 | sqlite3: ok 4800 | after restart: 1  Everyday  -4800.4800 USD | at the kill: ledger.db 598016 ledger.db-shm 32768 ledger.db-wal 74192 | ok
+kill 10: acked 5162 found 5167 lost 0 unacked-but-stored 5 never-sent 0 | sqlite3: ok 5167 | after restart: 1  Everyday  -5167.5167 USD | at the kill: ledger.db 643072 ledger.db-shm 32768 ledger.db-wal 37112 | ok
+kill 11: acked 5574 found 5579 lost 0 unacked-but-stored 5 never-sent 0 | sqlite3: ok 5579 | after restart: 1  Everyday  -5579.5579 USD | at the kill: ledger.db 684032 ledger.db-shm 32768 ledger.db-wal 111272 | ok
+kill 12: acked 5756 found 5762 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 5762 | after restart: 1  Everyday  -5762.5762 USD | at the kill: ledger.db 712704 ledger.db-shm 32768 ledger.db-wal 86552 | ok
+kill 13: acked 6002 found 6008 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 6008 | after restart: 1  Everyday  -6008.6008 USD | at the kill: ledger.db 741376 ledger.db-shm 32768 ledger.db-wal 152472 | ok
+kill 14: acked 6131 found 6137 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 6137 | after restart: 1  Everyday  -6137.6137 USD | at the kill: ledger.db 757760 ledger.db-shm 32768 ledger.db-wal 0 | ok
+kill 15: acked 6320 found 6326 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 6326 | after restart: 1  Everyday  -6326.6326 USD | at the kill: ledger.db 782336 ledger.db-shm 32768 ledger.db-wal 24752 | ok
+kill 16: acked 6661 found 6667 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 6667 | after restart: 1  Everyday  -6667.6667 USD | at the kill: ledger.db 819200 ledger.db-shm 32768 ledger.db-wal 399672 | ok
+kill 17: acked 8024 found 8030 lost 0 unacked-but-stored 6 never-sent 0 | sqlite3: ok 8030 | after restart: 1  Everyday  -8030.8030 USD | at the kill: ledger.db 978944 ledger.db-shm 32768 ledger.db-wal 222512 | ok
+kill 18: acked 8338 found 8345 lost 0 unacked-but-stored 7 never-sent 0 | sqlite3: ok 8345 | after restart: 1  Everyday  -8345.8345 USD | at the kill: ledger.db 1015808 ledger.db-shm 32768 ledger.db-wal 37112 | ok
+kill 19: acked 8868 found 8875 lost 0 unacked-but-stored 7 never-sent 0 | sqlite3: ok 8875 | after restart: 1  Everyday  -8875.8875 USD | at the kill: ledger.db 1085440 ledger.db-shm 32768 ledger.db-wal 0 | ok
+kill 20: acked 9097 found 9105 lost 0 unacked-but-stored 8 never-sent 0 | sqlite3: ok 9105 | after restart: 1  Everyday  -9105.9105 USD | at the kill: ledger.db 1114112 ledger.db-shm 32768 ledger.db-wal 197792 | ok
+integrity=ok broken_references=0 entries=9105 sessions=128 snapshots=831
+files after the last clean stop: ledger.db 1114112 ledger.db-shm 32768 ledger.db-wal 0 
+20 kills, 0 bad
+
+== numbers (12 CPUs, aarch64, overlay)
+-rwxr-xr-x 1 root root 2230392 Dec 24 01:30 /out/client
+-rwxr-xr-x 1 root root 7145592 Dec 24 01:29 /out/server
+-- process start to first accepted connection, ms
+median 21.3, min 12.3, max 28.5
+idle memory, before any login: VmHWM: 11740 kB  VmRSS: 11740 kB  RssAnon: 4112 kB  Threads: 8   
+after one login:               VmHWM: 77136 kB  VmRSS: 12552 kB  RssAnon: 4892 kB  Threads: 8   
+POST entry c=1: 500 ok of 500, 371 req/s, 1345 ms 
+POST entry c=8: 4000 ok of 4000, 638 req/s, 6267 ms 
+POST entry c=32: 4000 ok of 4000, 1218 req/s, 3281 ms 
+/healthz c=1: 2000 ok of 2000, 36914 req/s, 54 ms 
+/healthz c=32: 20000 ok of 20000, 7773 req/s, 2572 ms 
+/v1/accounts/1/entries?from=2026-11-01&to=2026-11-30&limit=50 c=32: 4000 ok of 4000, 1706 req/s, 2343 ms 
+wrk GET /healthz c=1: 18181.63 req/s 50% 45.00us 99% 1.72ms 
+wrk GET /v1/accounts/1/entries?limit=50 c=1: 146.90 req/s 50% 5.80ms 99% 15.44ms 
+wrk GET /v1/accounts/1/entries?from=2026-11-01&to=2026-11-30&limit=50 c=1: 1297.68 req/s 50% 599.00us 99% 3.58ms 
+wrk GET /v1/reports/2026-11 c=1: 2893.87 req/s 50% 317.00us 99% 1.78ms 
+wrk GET /v1/accounts c=1: 418.82 req/s 50% 2.29ms 99% 4.63ms 
+wrk POST entry c=1: 964.85 req/s 50% 0.89ms 99% 2.85ms 
+wrk GET /healthz c=32: 81475.03 req/s 50% 317.00us 99% 2.23ms 
+wrk GET /v1/accounts/1/entries?limit=50 c=32: 111.29 req/s 50% 271.30ms 99% 560.70ms 
+wrk GET /v1/accounts/1/entries?from=2026-11-01&to=2026-11-30&limit=50 c=32: 1584.46 req/s 50% 17.57ms 99% 35.96ms 
+wrk GET /v1/reports/2026-11 c=32: 3084.98 req/s 50% 9.53ms 99% 21.14ms 
+wrk GET /v1/accounts c=32: 312.10 req/s 50% 96.84ms 99% 197.23ms 
+wrk POST entry c=32: 607.65 req/s 50% 36.94ms 99% 141.95ms 
+after the load:                VmHWM: 95016 kB  VmRSS: 37780 kB  RssAnon: 30120 kB  Threads: 8   
+-- 20 logins one after another
+
+real	0m3.431s
+user	0m0.011s
+sys	0m0.052s
+server exit status after SIGTERM: 0
+files: ledger.db 1433600 ledger.db-wal 0 
+integrity=ok broken_references=0 entries=14836 sessions=28 snapshots=1
+-- one fsync here, for scale
+2048000 bytes (2.0 MB, 2.0 MiB) copied, 0.942347 s, 2.2 MB/s
+
+== what a Linux host needs
+$ ldd /out/server
+	linux-vdso.so.1 (0x0000ffff8c406000)
+	libm.so.6 => /lib/aarch64-linux-gnu/libm.so.6 (0x0000ffff8bc20000)
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffff8ba60000)
+	/lib/ld-linux-aarch64.so.1 (0x0000ffff8c3c0000)
+newest glibc symbols: GLIBC_2.33 GLIBC_2.34 GLIBC_2.38 
+$ ldd /out/client
+	linux-vdso.so.1 (0x0000ffffaef4c000)
+	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffffaeb20000)
+	/lib/ld-linux-aarch64.so.1 (0x0000ffffaef10000)
+newest glibc symbols: GLIBC_2.25 GLIBC_2.33 GLIBC_2.34 
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) dlsym
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.33) lstat
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_detach
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_attr_setstacksize
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_join
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_setspecific
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.33) fstatat
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_attr_setguardsize
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.38) fmod
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.33) fstat
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_key_create
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_getspecific
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) pthread_create
+0000000000000000      DF *UND*	0000000000000000 (GLIBC_2.34) __libc_start_main
+files either binary names:
+/proc/pressure/cpu
+/proc/pressure/memory
+/proc/self/cgroup
+/proc/self/environ
+/proc/self/exe
+/proc/self/maps
+/proc/self/mountinfo
+/proc/stat
+/sys/fs/cgroup

@@ -1,0 +1,111 @@
+/// Login and the whole server stack below the socket.
+namespace serverproof
+
+/// A cheap Argon2id cost: these tests check the wiring, not the hash.
+priv fn cheap_hash(password: str) -> str fails { std.crypto.Argon2Error } {
+    hash_password(password, "0123456789abcdef", HashCost { mem_kib: 32, iterations: 1, lanes: 1 })?
+}
+
+test "argon2id at its real cost round trips, and malformed hashes are refused" {
+    let phc = hash_password("correct horse", "0123456789abcdef")?
+    assert phc.starts_with("$$argon2id$$v=19$$m=65536,t=3,p=4$$")
+    assert verify_password("correct horse", phc)?
+    assert !verify_password("wrong", phc)?
+    assert (try verify_password("x", "$$2a$$10$$bcrypt")).is_err()
+}
+
+test "a session is stored hashed, expires, and ends at logout" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Test, std.sys.Random.Live } {
+        prepare()?
+        seed("owner", cheap_hash("pw")?)?
+        assert (try login(Credentials { user: "owner", password: "no" }, 60)) is .Err(.Refused)
+        assert (try login(Credentials { user: "other", password: "pw" }, 60)) is .Err(.Refused)
+        let first = login(Credentials { user: "owner", password: "pw" }, 60)?
+        assert is_live(first.token)? && !is_live("")? && !is_live("made up")?
+        assert sql"SELECT count(*) FROM sessions WHERE token_hash = ${first.token}".scalar<i64>()? == 0
+        std.sys.Clock.Test.advance(std.time.seconds(61))
+        assert !is_live(first.token)?
+        let second = login(Credentials { user: "owner", password: "pw" }, 60)?
+        logout(second.token)?
+        assert !is_live(second.token)?
+        assert sql.scalar<i64>("SELECT count(*) FROM sessions", [])? == 0
+    }
+}
+
+priv fn login_request(password: str) -> http.TestReq {
+    http.TestReq.post(LOGIN_PATH).body_json(std.json.encode(Credentials { user: "owner", password: password.clone() }))
+}
+
+/// Everything a request passes through except the socket and TLS.
+priv fn drive_stack() needs { sql.Db, DbDesk, std.sys.Clock, std.sys.Random } fails { http.RouteConflict, std.json.Bad, std.Malformed, std.Overflow } {
+    provide { Ledger.Sql, http.SseHub.None, LoginWorker(600), LedgerApi.Serve, LedgerApi.Announce, LedgerApi.App, http.Exchange.FromApp, Web, RequireSession } {
+        let srv = http.TestServer.new()?
+        assert srv.get("/healthz").status == 200
+        assert srv.get("/v1/accounts").status == 401
+        assert srv.call(login_request("no")).status == 401
+        let opened = srv.call(login_request("pw"))
+        assert opened.status == 200
+        let auth = "Bearer ${opened.json<Session>()?.token}"
+
+        let added = srv.call(http.TestReq.post("/v1/accounts/1/entries").header("Authorization", auth).body_json(std.json.encode(shop("2026-12-04", "-1.5")?)))
+        assert added.status == 201
+        assert added.json<Entry>()?.amount.to_str() == "-1.5000"
+        let list = srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-12-01&to=2026-12-31&limit=1").header("Authorization", auth))
+        assert list.json<EntryPage>()?.entries.len() == 1
+        for limit in ["0", "18446744073709551615"] {
+            assert srv.call(http.TestReq.get("/v1/accounts/1/entries?limit=$limit").header("Authorization", auth)).json<EntryPage>()?.entries.len() == 1
+        }
+        assert srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-12-02&to=2026-12-01").header("Authorization", auth)).status == 400
+        assert srv.call(http.TestReq.get("/v1/accounts/1/entries?from=2026-02-30").header("Authorization", auth)).status == 400
+        assert srv.call(http.TestReq.get("/v1/accounts/9/entries").header("Authorization", auth)).json<Error>()? == Error.UnknownAccount { account: 9 }
+
+        assert srv.call(http.TestReq.new(.Delete, LOGIN_PATH).header("Authorization", auth)).status == 204
+        assert srv.call(http.TestReq.get("/v1/accounts").header("Authorization", auth)).status == 401
+    }
+}
+
+test "login through the desk, a session check on every call, and logout" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Live, std.sys.Random.Live, std.tasks.PoolTasks } {
+        prepare()?
+        seed("owner", cheap_hash("pw")?)?
+        let jobs = new_desk()
+        defer release_desk(move jobs)
+        provide { DbDesk.Over(jobs) } {
+            scope {
+                let desk = fork { serve_desk(jobs) }
+                defer {
+                    std.sync.Channel.close(jobs)
+                    desk.cancel()
+                }
+                drive_stack()?
+            }
+        }
+    }
+}
+
+test "the generated client gets the server's own typed errors" {
+    provide { sql.sqlite.Memory, Ledger.Sql, LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
+        prepare()?
+        seed("owner", "")?
+        provide { Ledger.Remote(LedgerApi.Client { base: "http://local" }) } {
+            assert Ledger.add_entry(1, shop("2026-03-01", "-12.5")?)?.id == 1
+            assert (try Ledger.add_entry(9, shop("2026-03-01", "1")?)) == .Err(Error.UnknownAccount { account: 9 })
+            assert (try Ledger.add_entry(1, shop("2026-03-01", "0")?)) == .Err(Error.BadEntry { field: "amount", reason: "must not be zero" })
+            let from = Date.parse("2026-04-01")?
+            let to = Date.parse("2026-03-01")?
+            assert (try Ledger.entries(1, EntryQuery { from: .Some(from), to: .Some(to) })) == .Err(Error.BadRange { from, to })
+            assert Ledger.month_report(Month.parse("2026-03")?)?.net.to_str() == "-12.5000"
+        }
+    }
+}
+
+test "a change survives the event stream typed" {
+    let change = Change.SnapshotTaken { snapshot: Snapshot { run: 3, entries: 2, net_worth: decimal.Decimal.ONE } }
+    assert Change.from_event(http.SseEvent { data: std.json.encode(change) }) == .Some(change)
+    assert Change.from_event(http.SseEvent { data: r#"{"change":"budget_moved","by":"3"}"# }) is .None
+}
+
+test "the job waits for its next cron minute" {
+    let every: Every = .Cron(schedule.CronSchedule.parse("*/5 * * * *")?)
+    assert every.delay(std.time.Timestamp { ns: 61_000_000_000 }).ns == 239_000_000_000
+}

@@ -1,0 +1,24 @@
+/// What the client trusts and how it finds the server.
+namespace serverproof
+
+/// Trusts the certificates in one PEM file and nothing else: the machine's own roots are never read.
+pub layer OnlyFile(move pem: std.bytes.Bytes): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } { std.sys.RootSource.Pem { bytes: pem.clone() } }
+}
+
+/// Finds every name at `ip`, or asks DNS when there is none. The certificate is still checked
+/// against the name in the URL, so a server can be reached before its name is in any DNS.
+pub layer FoundAt(ip: Option<str>): http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if ip is .Some(fixed) { return [fixed.clone()] }
+        std.sys.Dns.resolve(host) catch { _ => fail http.FetchError.NoAddress { host: host.clone() } }
+    }
+}
+
+/// Logs in over whatever `http.Client` is provided.
+pub fn open_session(base: str, user: str, password: str) -> Session needs { http.Client } fails { Error } {
+    let given = Credentials { user: user.clone(), password: password.clone() }
+    let reply = http.Client.execute(http.ClientRequest.post("$base$LOGIN_PATH").with_json(given)) catch { e => fail from_client(e) }
+    if reply.status != 200 { fail Error.Unavailable { detail: "login: status ${reply.status}" } }
+    std.json.decode_bytes<Session>(reply.body) catch { bad => fail Error.Unavailable { detail: bad.format() } }
+}

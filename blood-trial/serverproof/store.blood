@@ -1,0 +1,139 @@
+/// `Ledger` over SQL. Needs only `sql.Db`; the caller picks the file.
+namespace serverproof
+
+impl sql.FromVal for Amount {
+    fn from_val(v: sql.Val) -> Amount fails { sql.Error } {
+        let .Int(n) = v else { fail sql.Error.Decode }
+        Amount { units: n }
+    }
+}
+
+impl sql.ToVal for Amount {
+    fn to_val(v: Amount) -> sql.Val fails { sql.Error } { sql.int(v.units) }
+}
+
+impl sql.Param for Amount {
+    fn write_sql(x: Amount, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+@derive(sql.Row)
+priv struct AccountRow { pub id: i64, pub name: str, pub currency: str, pub balance: Amount }
+
+@derive(sql.Row)
+priv struct EntryRow { pub id: i64, pub account_id: i64, pub day: i64, pub amount: Amount, pub category: str, pub name: str }
+
+@derive(sql.Row)
+priv struct TotalRow { pub category: str, pub income: Amount, pub spending: Amount }
+
+/// What storage failed at, as the one error a caller can act on.
+priv fn failed(e: sql.Error) -> Error { .Unavailable { detail: "storage: ${std.text.show(e)}" } }
+
+priv fn known(account: u64) needs { sql.Db } fails { Error } {
+    let found = sql"SELECT count(*) FROM accounts WHERE id = ${account.to_i64()}".scalar<i64>() catch { e => fail failed(e) }
+    if found == 0 { fail Error.UnknownAccount { account } }
+}
+
+priv fn checked(entry: NewEntry) -> Amount fails { Error } {
+    if entry.name.trim().is_empty() { fail Error.BadEntry { field: "name", reason: "must not be blank" } }
+    if entry.category.trim().is_empty() { fail Error.BadEntry { field: "category", reason: "must not be blank" } }
+    if entry.amount.is_zero() { fail Error.BadEntry { field: "amount", reason: "must not be zero" } }
+    Amount.from_decimal(entry.amount) catch {
+        Inexact {} => fail Error.BadEntry { field: "amount", reason: "has more than four decimals or is too large" },
+    }
+}
+
+priv fn insert(account: u64, entry: NewEntry, amount: Amount) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx =>
+        tx.exec(sql"INSERT INTO categories (name) VALUES (${entry.category}) ON CONFLICT (name) DO NOTHING")?
+        let category = tx.scalar<i64>(sql"SELECT id FROM categories WHERE name = ${entry.category}")?
+        tx.exec(sql"INSERT INTO entries (account_id, day, amount, category_id, name) VALUES (${account.to_i64()}, ${entry.date.day}, $amount, $category, ${entry.name})")?
+        tx.scalar<i64>(sql"SELECT max(id) FROM entries")?
+    }?
+}
+
+/// One more row than asked for, to know whether another page follows.
+priv fn page_rows(account: u64, q: EntryQuery, below: (i64, i64)) -> Vec<EntryRow> needs { sql.Db } fails { sql.Error } {
+    let from = if q.from is .Some(d) { d.day } else { std.i64.MIN }
+    let to = if q.to is .Some(d) { d.day } else { std.i64.MAX }
+    let more = q.limit.to_i64() + 1
+    sql"SELECT e.id, e.account_id, e.day, e.amount, c.name AS category, e.name FROM entries e JOIN categories c ON c.id = e.category_id WHERE e.account_id = ${account.to_i64()} AND e.day BETWEEN $from AND $to AND (e.day < ${below.0} OR (e.day = ${below.0} AND e.id < ${below.1})) ORDER BY e.day DESC, e.id DESC LIMIT $more".query_as<EntryRow>()?
+}
+
+priv fn page(account: u64, q: EntryQuery) -> EntryPage needs { sql.Db } fails { Error } {
+    let below = (std.i64.MAX, std.i64.MAX)
+    if q.after is .Some(after) {
+        let day = sql"SELECT day FROM entries WHERE id = ${after.to_i64()} AND account_id = ${account.to_i64()}".scalar_opt<i64>() catch { e => fail failed(e) }
+        let .Some(at) = day else { fail Error.BadCursor { after } }
+        below = (at, after.to_i64())
+    }
+    let rows = page_rows(account, q, below) catch { e => fail failed(e) }
+    let out = EntryPage { entries: [] }
+    for r in rows {
+        if out.entries.len() == q.limit {
+            out.next = .Some(out.entries[q.limit - 1].id)
+            break
+        }
+        out.entries.push(Entry {
+            id: r.id.to_u64()
+            account: r.account_id.to_u64()
+            date: Date { day: r.day }
+            name: r.name.clone()
+            category: r.category.clone()
+            amount: r.amount.to_decimal()
+        })
+    }
+    out
+}
+
+/// A total past what `Amount` holds is an error, as it is when SQLite adds; `+` would end the server.
+priv fn plus(a: i64, b: i64) -> i64 fails { sql.Error } { a.checked_add(b) catch { std.Overflow { .. } => fail sql.Error.Decode } }
+
+priv fn report(month: Month) -> MonthReport needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT c.name AS category, CAST(SUM(CASE WHEN e.amount > 0 THEN e.amount ELSE 0 END) AS BIGINT) AS income, CAST(SUM(CASE WHEN e.amount < 0 THEN e.amount ELSE 0 END) AS BIGINT) AS spending FROM entries e JOIN categories c ON c.id = e.category_id WHERE e.day >= ${month.first_day()} AND e.day < ${month.end_day()} GROUP BY c.name ORDER BY c.name".query_as<TotalRow>()?
+    let income: i64 = 0
+    let spending: i64 = 0
+    let by_category: Vec<CategoryTotal> = []
+    for r in rows {
+        income = plus(income, r.income.units)?
+        spending = plus(spending, r.spending.units)?
+        by_category.push(CategoryTotal { category: r.category.clone(), total: Amount { units: r.income.units + r.spending.units }.to_decimal() })
+    }
+    MonthReport {
+        month: month.to_text()
+        income: Amount { units: income }.to_decimal()
+        spending: Amount { units: spending }.to_decimal()
+        net: Amount { units: income + spending }.to_decimal()
+        by_category
+    }
+}
+
+pub layer Ledger.Sql: Ledger needs { sql.Db } {
+    fn accounts() -> Vec<Account> fails { Error } {
+        let rows = sql"SELECT a.id, a.name, a.currency, CAST(COALESCE(SUM(e.amount), 0) AS BIGINT) AS balance FROM accounts a LEFT JOIN entries e ON e.account_id = a.id GROUP BY a.id, a.name, a.currency ORDER BY a.id".query_as<AccountRow>() catch { e => fail failed(e) }
+        [Account { id: r.id.to_u64(), name: r.name.clone(), currency: r.currency.clone(), balance: r.balance.to_decimal() } for r in rows]
+    }
+    fn entries(account: u64, query: EntryQuery) -> EntryPage fails { Error } {
+        known(account)?
+        if query.from is .Some(from) && query.to is .Some(to) && to < from { fail Error.BadRange { from, to } }
+        page(account, query)?
+    }
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { Error } {
+        known(account)?
+        let amount = checked(entry)?
+        let id = insert(account, entry, amount) catch { e => fail failed(e) }
+        Entry { id: id.to_u64(), account, date: entry.date, name: entry.name.clone(), category: entry.category.clone(), amount: amount.to_decimal() }
+    }
+    fn month_report(month: Month) -> MonthReport fails { Error } { report(month) catch { e => fail failed(e) } }
+}
+
+/// The background job's write: counts and sums the whole ledger into one new `snapshots` row.
+pub fn take_snapshot(now: std.time.Timestamp) -> Snapshot needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx =>
+        tx.exec(sql"INSERT INTO snapshots (taken_at, entries, net_worth) SELECT ${now.ns}, count(*), CAST(COALESCE(SUM(amount), 0) AS BIGINT) FROM entries")?
+        let r = tx.query_one<SnapshotRow>(sql"SELECT run, entries, net_worth FROM snapshots ORDER BY run DESC LIMIT 1")?
+        Snapshot { run: r.run.to_u64(), entries: r.entries.to_u64(), net_worth: r.net_worth.to_decimal() }
+    }?
+}
+
+@derive(Copy, sql.Row)
+priv struct SnapshotRow { pub run: i64, pub entries: i64, pub net_worth: Amount }

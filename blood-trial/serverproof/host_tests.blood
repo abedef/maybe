@@ -1,0 +1,170 @@
+/// The database under real threads, and the whole server over a real TLS socket in one process.
+namespace serverproof
+
+const EACH: u64 = 40
+
+priv fn write_many(tag: str) needs { Ledger } fails { Error } {
+    let on = Date { day: 20_000 }
+    for i in 0..EACH { Ledger.add_entry(1, NewEntry { date: on, name: "$tag $i", amount: decimal.Decimal.ONE })? }
+}
+
+priv fn write_from_desk(tag: str) needs { DbDesk } fails { Error } { provide { DeskDb, Ledger.Sql } { write_many(tag)? } }
+
+priv fn snapshot_many() needs { sql.Db, sql.sqlite.Sqlite, http.SseHub, std.sys.Clock } fails { sql.Error } {
+    for _ in 0..EACH { run_once()? }
+}
+
+/// A handler's thread, two workers behind the desk and the job, all writing to one file at once.
+priv fn write_from_everywhere() needs { sql.Db, sql.sqlite.Sqlite, http.SseHub, std.sys.Clock, std.tasks.Tasks } fails { sql.Error, Error } {
+    let jobs = new_desk()
+    defer release_desk(move jobs)
+    provide { Ledger.Sql, DbDesk.Over(jobs) } {
+        scope {
+            let desk_a = fork { serve_desk(jobs) }
+            let desk_b = fork { serve_desk(jobs) }
+            defer {
+                std.sync.Channel.close(jobs)
+                desk_a.cancel()
+                desk_b.cancel()
+            }
+            let _ = all { write_many("handler")?, write_from_desk("worker a")?, write_from_desk("worker b")?, snapshot_many()? }
+        }
+    }
+}
+
+test "handlers, workers and the job write one file at once and lose nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, http.SseHub.None, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("serverproof")?
+        defer std.test.TempDir.close_quiet(move dir)
+        provide { sql.sqlite.Open(std.path.join(dir.path(), "ledger.db"), readers: 2) } {
+            prepare()?
+            seed("owner", "")?
+            write_from_everywhere()?
+            let h = health()?
+            assert h.integrity == "ok" && h.entries == (3 * EACH).to_i64() && h.snapshots == EACH.to_i64()
+            assert run_once()?.net_worth.to_str() == "120.0000"
+            assert log_bytes(dir.path())? == 0
+        }
+    }
+}
+
+/// How much of the database is still only in the write-ahead log.
+priv fn log_bytes(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(std.path.join(dir, "ledger.db-wal"))?.len }
+
+/// Opens the event stream, adds an entry, and answers the events up to and including that entry and
+/// at least one finished job.
+priv fn watch_an_add(base: str, token: str, entry: NewEntry) -> Vec<Change>
+    needs { Ledger, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error } {
+    let request = http.ClientRequest.get("$base${LedgerApi.Url {}.events()}").with_bearer(token) catch { e => fail Error.Unavailable { detail: std.text.show(e) } }
+    let stream = http.HttpStream.open(request, http.StreamConfig { allow_private_ips: true }) catch { e => fail from_client(e) }
+    defer http.HttpStream.close(move stream)
+    let seen: Vec<Change> = []
+    if stream.status() != 200 { return seen }
+    Ledger.add_entry(1, entry)?
+    stream.for_each_sse { event =>
+        if Change.from_event(event) is .Some(c) { seen.push(c) }
+        !(seen.any({ c => c is .EntryAdded { .. } }) && seen.any({ c => c is .SnapshotTaken { .. } }))
+    } catch { e => fail from_client(e) }
+    seen
+}
+
+/// Talks to the server the way the client binary does, then stops it. Answers the month's net.
+priv fn call_and_stop(handle: http.ServerHandle) -> str
+    needs { http.Client, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { Error } {
+    defer handle.shutdown()
+    let base = "https://ledger.test:${handle.port()}"
+    assert (try open_session(base, "owner", "wrong")).is_err()
+    let wrong_name = try open_session("https://other.test:${handle.port()}", "owner", "pw")
+    assert wrong_name is .Err(.Unavailable { detail }) && detail.contains("NameMismatch")
+    let old = try open_session("https://old.test:${handle.port()}", "owner", "pw")
+    assert old is .Err(.Unavailable { detail }) && detail.contains("Expired")
+    assert open_session("https://127.0.0.1:${handle.port()}", "owner", "pw")?.expires_at > 0
+    let token = open_session(base, "owner", "pw")?.token
+    provide { http.Client.Bearer(token.clone()), http.Call.FromClient, Ledger.Remote(LedgerApi.Client { base: base.clone() }) } {
+        let day = Date { day: 20_000 }
+        let shop = NewEntry { date: day, name: "Shop", amount: Amount { units: -821_905 }.to_decimal() }
+        assert watch_an_add(base, "made-up", shop)?.is_empty()
+        let seen = watch_an_add(base, token, shop)?
+        assert seen.any({ c => c is .EntryAdded { entry } && entry.name == "Shop" })
+        assert Ledger.entries(1, EntryQuery { from: .Some(day) })?.entries.len() == 1
+        Ledger.month_report(Month.parse(day.to_text()[0..7]) ?? return "")?.net.to_str()
+    }
+}
+
+test "the whole server over TLS: login, typed calls, the job, and a clean stop" {
+    provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("serverproof")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let now = std.sys.Clock.wall()
+        let made = make_certificates(["ledger.test", "127.0.0.1"], now)?
+        // Trusted, but made 366 days ago for 365.
+        let old = make_certificates(["old.test"], std.time.Timestamp { ns: now.ns - 366 * 86_400_000_000_000 })?
+        made.leaves.append_move(old.leaves)
+        let ca = std.bytes.Bytes.new()
+        ca.push_bytes(made.ca)
+        ca.push_bytes(old.ca)
+        provide { sql.sqlite.Open(std.path.join(dir.path(), "ledger.db"), readers: 2), http.SseHub.Memory(http.SseHubConfig {}) } {
+            prepare()?
+            seed("owner", hash_password("pw", "0123456789abcdef", HashCost { mem_kib: 32, iterations: 1, lanes: 1 })?)?
+            let signals = std.sys.Signals.open([.Usr1])?
+            defer { signals.close() ?? () }
+            let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: 0, drain_ms: 1000 })?
+            defer handle.release()
+            provide { OnlyFile(move ca), FoundAt(.Some("127.0.0.1")), http.tls.Live, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_private_ips(true)) } {
+                scope {
+                    let calls = fork { call_and_stop(handle)? }
+                    let served: Option<()> = try host(move server, made.leaves, HostOptions { every: .Millis(20), session_secs: 60 }, signals)
+                    assert std.tasks.Task.join(move calls) == .Ok("-82.1905")
+                    assert served.is_some()
+                }
+            }
+            let h = health()?
+            assert h.integrity == "ok" && h.entries == 1 && h.sessions == 2 && h.snapshots > 0
+        }
+    }
+}
+
+const LOGINS: u64 = 10
+
+priv fn log_in_often(base: str) needs { http.Client } fails { Error } {
+    for _ in 0..LOGINS { open_session(base, "owner", "pw")? }
+}
+
+/// Two clients logging in at once, so both workers want the one writer.
+priv fn log_in_and_stop(handle: http.ServerHandle) needs { http.Client, std.tasks.Tasks } fails { Error } {
+    defer handle.shutdown()
+    let base = "https://127.0.0.1:${handle.port()}"
+    let _ = all { log_in_often(base)?, log_in_often(base)? }
+}
+
+test "workers log in side by side, FULL sync is restored, and a stop empties the log" {
+    provide { std.sys.Host, std.Log.Null, std.tasks.PoolTasks } {
+        let dir = std.test.TempDir.with_prefix("serverproof")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let made = make_certificates(["127.0.0.1"], std.sys.Clock.wall())?
+        let ca = std.bytes.Bytes.new()
+        ca.push_bytes(made.ca)
+        provide { sql.sqlite.Open(std.path.join(dir.path(), "ledger.db"), readers: 2), http.SseHub.None } {
+            prepare()?
+            seed("owner", hash_password("pw", "0123456789abcdef", HashCost { mem_kib: 32, iterations: 1, lanes: 1 })?)?
+            // As after an I/O error: see `FullSync`.
+            sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
+            let signals = std.sys.Signals.open([.Usr2])?
+            defer { signals.close() ?? () }
+            let (server, handle) = http.BoundServer.bind(http.ServerConfig { port: 0, drain_ms: 1000 })?
+            defer handle.release()
+            provide { OnlyFile(move ca), FoundAt(.None), http.Client.Reactor(http.ClientReactorConfig.default().with_allow_private_ips(true)) } {
+                scope {
+                    let calls = fork { log_in_and_stop(handle)? }
+                    // The job never runs here, so only the stop can empty the log.
+                    let served: Option<()> = try host(move server, made.leaves, HostOptions { every: .Millis(600_000), session_secs: 60 }, signals)
+                    assert std.tasks.Task.join(move calls).is_ok()
+                    assert served.is_some()
+                }
+            }
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+            assert health()?.sessions == (2 * LOGINS).to_i64()
+            assert log_bytes(dir.path())? == 0
+        }
+    }
+}

@@ -1,0 +1,118 @@
+/// The wire. From this one service `@derive(http.Api)` writes the router (`LedgerApi.App`), the
+/// client (`LedgerApi.Client`), the URL builder (`LedgerApi.Url`) and the OpenAPI contract.
+namespace serverproof
+
+@derive(http.Api)
+@http.api(prefix: "/v1", summary: "Ledger")
+pub service LedgerApi {
+    @http.get(path: "/accounts", summary: "List accounts")
+    fn accounts() -> Vec<Account> fails { http.Answered }
+
+    @http.get(path: "/accounts/{account}/entries", summary: "List an account's entries, newest first")
+    fn entries(
+        account: u64,
+        from: Option<Date>,
+        to: Option<Date>,
+        after: Option<u64>,
+        limit: Option<u64>,
+    ) -> EntryPage fails { http.Answered }
+
+    @http.post(path: "/accounts/{account}/entries", status: 201, summary: "Add an entry")
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { http.Answered }
+
+    @http.get(path: "/reports/{month}", summary: "Income, spending and categories for a month")
+    fn month_report(month: Month) -> MonthReport fails { http.Answered }
+
+    /// The contract knows the route is a stream; its events are typed by `Change`.
+    @http.get(path: "/events", kind: .Sse, summary: "Changes as they happen")
+    fn events() -> http.Response
+}
+
+impl http.ParamValue for Date {
+    fn from_param(value: str) -> Self fails { http.ParamError } {
+        Date.parse(value) catch { std.Malformed { .. } => fail http.ParamError.InvalidValue { text: value.clone(), expected: "YYYY-MM-DD" } }
+    }
+    fn write_param(value: Self, mut out: str) { out.push(value.to_text()) }
+}
+
+impl http.ParamValue for Month {
+    fn from_param(value: str) -> Self fails { http.ParamError } {
+        Month.parse(value) catch { std.Malformed { .. } => fail http.ParamError.InvalidValue { text: value.clone(), expected: "YYYY-MM" } }
+    }
+    fn write_param(value: Self, mut out: str) { out.push(value.to_text()) }
+}
+
+const MAX_PAGE: u64 = 500
+
+priv fn status_of(e: Error) -> u16 {
+    match e {
+        Error.UnknownAccount { .. } => 404,
+        Error.BadEntry { .. } => 422,
+        Error.BadRange { .. } | Error.BadCursor { .. } => 400,
+        Error.Unavailable { .. } => 503,
+    }
+}
+
+/// `@derive(http.Api)` keeps only an error's status, so the error itself is sent as the answer.
+priv fn refuse(e: Error) -> http.Answered {
+    http.Answered { answer: http.Response.problem_json(status_of(e), e) }
+}
+
+/// The typed error the server sent, or `Unavailable` for anything that is not one of ours.
+pub fn from_client(e: http.ClientError) -> Error {
+    match e {
+        http.ClientError.Response { status, body, .. } => std.json.decode_bytes<Error>(body) ?? Error.Unavailable { detail: "status $status" },
+        http.ClientError.Request { kind, .. } => Error.Unavailable { detail: std.text.show(kind) },
+    }
+}
+
+/// The server's end: a `Ledger` behind the generated router.
+pub layer LedgerApi.Serve: LedgerApi needs { Ledger } {
+    fn accounts() -> Vec<Account> fails { http.Answered } { Ledger.accounts() catch { e => fail refuse(e) } }
+    fn entries(account: u64, from: Option<Date>, to: Option<Date>, after: Option<u64>, limit: Option<u64>) -> EntryPage fails { http.Answered } {
+        let query = EntryQuery { from, to, after, limit: std.num.clamp(limit ?? 50, 1, MAX_PAGE) }
+        Ledger.entries(account, query) catch { e => fail refuse(e) }
+    }
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { http.Answered } {
+        Ledger.add_entry(account, entry) catch { e => fail refuse(e) }
+    }
+    fn month_report(month: Month) -> MonthReport fails { http.Answered } { Ledger.month_report(month) catch { e => fail refuse(e) } }
+    fn events() -> http.Response { http.Response.status(501) }
+}
+
+/// The client's end: the generated client as a `Ledger`.
+pub layer Ledger.Remote(move client: LedgerApi.Client): Ledger needs { http.Call } {
+    fn accounts() -> Vec<Account> fails { Error } { client.accounts() catch { e => fail from_client(e) } }
+    fn entries(account: u64, query: EntryQuery) -> EntryPage fails { Error } {
+        client.entries(account, query.from, query.to, query.after, .Some(query.limit)) catch { e => fail from_client(e) }
+    }
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { Error } { client.add_entry(account, entry) catch { e => fail from_client(e) } }
+    fn month_report(month: Month) -> MonthReport fails { Error } { client.month_report(month) catch { e => fail from_client(e) } }
+}
+
+/// Changes pushed to whoever is watching.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "change", rename_all: "snake_case")
+pub enum Change {
+    EntryAdded { entry: Entry }
+    /// The background job finished and stored `snapshot`.
+    SnapshotTaken { snapshot: Snapshot }
+}
+
+const TOPIC: str = "ledger"
+
+pub fn Change.announce(c: Change) -> u64 needs { http.SseHub } {
+    http.SseHub.publish(TOPIC, http.SseFrame { data: std.json.encode(c) })
+}
+
+/// `.None` for a change this build has never heard of, so an old client keeps running.
+pub fn Change.from_event(e: http.SseEvent) -> Option<Change> { (try std.json.decode<Change>(e.data)).ok() }
+
+pub layer LedgerApi.Announce: LedgerApi needs { LedgerApi, http.SseHub } {
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { http.Answered } {
+        let added = LedgerApi.add_entry(account, entry)?
+        Change.EntryAdded { entry: added.clone() }.announce()
+        added
+    }
+    ..
+}

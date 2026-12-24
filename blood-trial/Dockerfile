@@ -13,5 +13,11 @@ RUN test -n "$BLOOD_VERSION" \
   && sh /tmp/install.sh --version "$BLOOD_VERSION" \
   && rm /tmp/install.sh
 
+# Not needed to build or test: an independent SQLite, TLS client and load generator for the
+# measurements in serverproof/README.md. Last, so changing it does not reinstall the toolchain.
+RUN apt-get update \
+  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends openssl sqlite3 wrk \
+  && rm -rf /var/lib/apt/lists/*
+
 ENV PATH="/root/.blood/bin:${PATH}"
 WORKDIR /work

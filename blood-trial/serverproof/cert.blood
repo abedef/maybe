@@ -1,0 +1,88 @@
+/// A private certificate authority made once by `init`, and the server's TLS identities.
+namespace serverproof
+
+@derive(Copy)
+pub enum CertError {
+    Random(std.os.Errno)
+    Write(tls.CertWriteError)
+    Config(tls.ServerConfigError)
+}
+
+/// One name's certificate chain (leaf, then CA) and private key, as PEM.
+pub struct Leaf {
+    pub name: str
+    pub chain: Vec<u8>
+    pub key: Vec<u8>
+}
+
+/// Whether the leaf is for an IPv4 address instead of a DNS name. Clients ask for a name only when
+/// they have one, so such a leaf is served as the fallback and is not listed under a name.
+pub fn Leaf.is_address(l: Leaf) -> bool { (try std.sys.Ipv4Addr.parse(l.name)).is_ok() }
+
+/// What a client must be given (`ca`) and what the server keeps (`leaves`).
+pub struct Certificates {
+    pub ca: Vec<u8>
+    pub leaves: Vec<Leaf>
+}
+
+priv fn random_key() -> [u8; 32] needs { std.sys.Random } fails { CertError } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32) catch { e => fail .Random(e) }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    key
+}
+
+priv fn random_serial() -> [u8; 16] needs { std.sys.Random } fails { CertError } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(16) catch { e => fail .Random(e) }
+    let serial: [u8; 16] = [0; 16]
+    for i in 0..16 { serial[i] = bytes[i] }
+    serial[0] = (serial[0] & 0x7f) | 0x40
+    serial
+}
+
+/// A new CA and one P-256 certificate per name (`tls.cert_leaf_p256` writes one name each), good
+/// for a year. The CA's key is dropped: a new name or a renewal means a new CA.
+pub fn make_certificates(names: [str], now: std.time.Timestamp) -> Certificates needs { std.sys.Random } fails { CertError } {
+    let day: i64 = 86_400_000_000_000
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now.ns - day },
+        not_after: std.time.Timestamp { ns: now.ns + 365 * day },
+    }
+    let ca_key: [u8; 32] = random_key()?
+    let ca_serial: [u8; 16] = random_serial()?
+    let ca: Vec<u8> = tls.cert_ca_p256(tls.CertAuthority { common_name: "serverproof private CA", key: ca_key, serial: ca_serial, validity }) catch { e => fail .Write(move e) }
+    let leaves: Vec<Leaf> = []
+    for name in names {
+        let key: [u8; 32] = random_key()?
+        let serial: [u8; 16] = random_serial()?
+        try {
+            let chain: Vec<u8> = tls.cert_pem(tls.cert_leaf_p256(name, validity, ca, ca_key, key, serial)?)
+            chain.append_move(tls.cert_pem(ca))
+            leaves.push(Leaf { name: name.clone(), chain, key: tls.p256_pkcs8_pem(key)? })
+        } catch { e => fail .Write(move e) }
+    }
+    Certificates { ca: tls.cert_pem(ca), leaves }
+}
+
+priv fn wipe_all(move identities: Vec<tls.ServerIdentity>) { identities.drain_with { move id => tls.ServerIdentity.wipe(move id) } }
+
+priv fn identities(leaves: [Leaf]) -> Vec<tls.ServerIdentity> fails { CertError } {
+    let out = Vec.new_linear<tls.ServerIdentity>()
+    for leaf in leaves {
+        match move (try tls.ServerIdentity.from_pem(leaf.chain, leaf.key, if leaf.is_address() { [] } else { [leaf.name.clone()] })) {
+            .Ok(id) => out.push_linear(move id)
+            .Err(e) => {
+                wipe_all(move out)
+                fail .Config(move e)
+            }
+        }
+    }
+    out
+}
+
+/// A server that answers for every leaf, chosen by the name the client asks for; without a name,
+/// with the address leaf if there is one.
+pub fn tls_server(leaves: [Leaf]) -> tls.TlsServer fails { CertError } {
+    let config = tls.ServerConfig { identities: identities(leaves)?, fallback: .Some(leaves.find_index({ l => l.is_address() }) ?? 0), alpn: ["http/1.1"] }
+    tls.TlsServer.from_config(move config) catch { e => fail .Config(move e) }
+}

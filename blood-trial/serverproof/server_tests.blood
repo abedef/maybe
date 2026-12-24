@@ -1,0 +1,29 @@
+/// The `init` and `check` commands on real folders.
+namespace serverproof.server
+
+test "init makes a folder only its owner can read, once, and check only looks" {
+    provide { std.sys.Host, std.Log.Null } {
+        let tmp = std.test.TempDir.with_prefix("serverproof")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = std.path.join(tmp.path(), "a/ledger")
+        assert check(dir, false) == 1
+        assert !std.sys.Fs.exists(dir)?
+        assert make_ledger(dir, ["localhost"], " \n") == 1
+        assert make_ledger(dir, ["localhost"], "pw\n") == 0
+        assert std.sys.Fs.stat(dir)?.mode & 0o777 == 0o700
+        assert std.sys.Fs.stat(std.path.join(dir, "localhost.key"))?.mode & 0o777 == 0o600
+        assert serverproof.load_leaves(dir)?.len() == 1
+        assert check(dir, false) == 0
+        assert make_ledger(dir, ["localhost"], "pw") == 1
+        provide { sql.sqlite.Open(serverproof.database_path(dir), .{}) } {
+            sql.sqlite.Sqlite.pragma_exec("foreign_keys = OFF")?
+            sql.exec("INSERT INTO entries (account_id, day, amount, category_id, name) VALUES (1, 1, 1, 99, 'x')", [])?
+        }
+        assert check(dir, false) == 1
+
+        let open_dir = std.path.join(tmp.path(), "open")
+        std.sys.Fs.create_dir_mode(open_dir, 0o755)?
+        assert make_ledger(open_dir, ["localhost"], "pw") == 1
+        assert std.sys.Fs.list(open_dir)?.is_empty()
+    }
+}
