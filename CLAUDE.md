@@ -279,6 +279,7 @@ end
 - Run `swift test` in `macos/` before a pull request that touches it. The Ruby checks above are only needed when Ruby files change.
 - Expected numbers in `Tests/LedgerCoreTests` come from the Rails tests. Fix the code, not the numbers.
 - Never call the app "Maybe" or use Maybe's logo. Keep the license and the non-affiliation notice.
-- No package dependencies.
+- No package dependencies, except Anthropic's ClaudeForFoundationModels: it is the only documented way to call Claude through App Attest.
+- Team, bundle ID and Claude client ID live only in `macos/identity.sh`. Never name a file, folder or keychain item after the bundle ID.
 - Money is `Decimal`, never `Double`. Negative amounts are money in.
 - Change the book only through `AppModel.perform`.

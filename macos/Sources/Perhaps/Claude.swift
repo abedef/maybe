@@ -30,7 +30,7 @@ enum ClaudeAccess {
 /// The user's own Claude API key, in the login keychain.
 enum APIKey {
     private static var query: [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: "studio.995.perhaps.claude-api-key", kSecAttrAccount: "default"]
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "Perhaps Claude API key", kSecAttrAccount: "default"]
     }
 
     static func load() -> String? {
