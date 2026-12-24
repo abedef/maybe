@@ -71,21 +71,24 @@ extension Snapshot {
         if let last = days.last, last != span.end { days.append(span.end) }
         let accounts = accountIDs.compactMap { book.accounts[$0] }
 
-        return days.map { day in
-            var sum: Decimal = 0
-            for account in accounts {
-                guard let balance = balance(accountID: account.id, on: day) else { continue }
-                let value: Decimal
-                switch view {
-                case .total: value = balance.end
-                case .cash: value = balance.endCash
-                case .holdings: value = account.isAsset ? balance.endNonCash : 0
-                }
-                let converted = rates.convert(value, from: account.currency, to: currency, on: day)
-                sum += account.isAsset ? converted : -converted
+        return days.map { Point(day: $0, value: netValue(of: accounts, in: currency, on: $0, view: view)) }
+    }
+
+    /// Assets minus liabilities at the end of one day.
+    func netValue(of accounts: [Account], in currency: String, on day: Day, view: BalanceView = .total) -> Decimal {
+        var sum: Decimal = 0
+        for account in accounts {
+            guard let balance = balance(accountID: account.id, on: day) else { continue }
+            let value: Decimal
+            switch view {
+            case .total: value = balance.end
+            case .cash: value = balance.endCash
+            case .holdings: value = account.isAsset ? balance.endNonCash : 0
             }
-            return Point(day: day, value: sum)
+            let converted = rates.convert(value, from: account.currency, to: currency, on: day)
+            sum += account.isAsset ? converted : -converted
         }
+        return sum
     }
 
     public func netWorthSeries(_ span: DaySpan) -> [Point] {
@@ -375,18 +378,21 @@ public struct TransactionSearchResult: Sendable {
 extension Snapshot {
     public func search(_ filter: TransactionFilter) -> TransactionSearchResult {
         var found: [Entry] = []
-        var income: Decimal = 0, expenses: Decimal = 0
         for account in book.accounts.all where account.isActive {
-            for entry in entries[account.id] ?? [] {
-                guard let info = entry.transaction, filter.matches(entry, info, book: book) else { continue }
-                found.append(entry)
-                // Transfers between own accounts are neither income nor spending. Loan payments are spending.
-                guard info.kind != .fundsMovement && info.kind != .cardPayment else { continue }
-                let amount = abs(inBookCurrency(entry))
-                if entry.isInflow { income += amount } else { expenses += amount }
-            }
+            found += (entries[account.id] ?? []).filter { entry in entry.transaction.map { filter.matches(entry, $0, book: book) } ?? false }
         }
         found.sort { ($0.date.number, $0.createdAt, $0.id) > ($1.date.number, $1.createdAt, $1.id) }
-        return TransactionSearchResult(entries: found, income: income, expenses: expenses)
+        return totals(found)
+    }
+
+    /// Transfers between own accounts are neither income nor spending. Loan payments are spending.
+    func totals(_ entries: [Entry]) -> TransactionSearchResult {
+        var income: Decimal = 0, expenses: Decimal = 0
+        for entry in entries {
+            guard let kind = entry.transaction?.kind, kind != .fundsMovement, kind != .cardPayment else { continue }
+            let amount = abs(inBookCurrency(entry))
+            if entry.isInflow { income += amount } else { expenses += amount }
+        }
+        return TransactionSearchResult(entries: entries, income: income, expenses: expenses)
     }
 }

@@ -282,6 +282,7 @@ public final class Store {
         CREATE TABLE imports (id TEXT PRIMARY KEY, kind TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, created_at REAL NOT NULL);
         """,
         "ALTER TABLE security_prices ADD COLUMN is_downloaded INTEGER NOT NULL DEFAULT 0;",
+        "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, messages TEXT NOT NULL, created_at REAL NOT NULL);",
     ]
 
     /// Opens the file, creating or upgrading it as needed.
@@ -323,7 +324,7 @@ public final class Store {
         return book
     }
 
-    private func read<T: Stored>() throws -> Table<T> {
+    func read<T: Stored>() throws -> Table<T> {
         Table(try database.run("SELECT * FROM \(T.table)").map { try T(row: Row(table: T.table, cells: $0)) })
     }
 
@@ -352,7 +353,7 @@ public final class Store {
         }
     }
 
-    private func write<T: Stored>(_ new: Table<T>, _ old: Table<T>) throws {
+    func write<T: Stored>(_ new: Table<T>, _ old: Table<T>) throws {
         guard new != old else { return }
         try database.runMany("DELETE FROM \(T.table) WHERE id = ?", old.rows.keys.filter { new[$0] == nil }.map { [.text($0)] })
         let changed = new.all.filter { old[$0.id] != $0 }
@@ -362,6 +363,19 @@ public final class Store {
             ON CONFLICT (id) DO UPDATE SET \(T.columns.map { "\($0) = excluded.\($0)" }.joined(separator: ", "))
             """
         try database.runMany(sql, changed.map { [.text($0.id)] + $0.values })
+    }
+
+    /// What the user lets the chat send. Kept apart from the book, so undo never brings a permission back.
+    public func sharing() throws -> Sharing {
+        guard case .text(let text)? = try database.run("SELECT value FROM settings WHERE key = 'sharing'").first?["value"] else { return Sharing() }
+        guard let sharing = try? JSONDecoder().decode(Sharing.self, from: Data(text.utf8)) else {
+            throw LedgerError("What you allowed Claude to see could not be read, so you will be asked again.")
+        }
+        return sharing
+    }
+
+    public func save(_ sharing: Sharing) throws {
+        try database.run("INSERT INTO settings (key, value) VALUES ('sharing', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.json(sharing)])
     }
 
     /// Writes a complete, compact copy of the ledger to a new file.

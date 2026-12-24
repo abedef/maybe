@@ -38,6 +38,7 @@ struct RootView: View {
         case .transactions: TransactionsView(snapshot: snapshot)
         case .budgets: BudgetView(snapshot: snapshot)
         case .rules: RulesView(snapshot: snapshot)
+        case .chat: ChatView()
         case .account(let id):
             if let account = snapshot.book.accounts[id] { AccountView(snapshot: snapshot, account: account).id(id) }
         }
@@ -70,6 +71,7 @@ struct Sidebar: View {
                 Label("Transactions", systemImage: "list.bullet").tag(SidebarItem.transactions)
                 Label("Budgets", systemImage: "chart.pie").tag(SidebarItem.budgets)
                 Label("Rules", systemImage: "wand.and.stars").tag(SidebarItem.rules)
+                Label("Ask Claude", systemImage: "bubble.left.and.text.bubble.right").badge(model.chat.requests.count).tag(SidebarItem.chat)
             }
             ForEach(sheet.assets.groups + sheet.liabilities.groups) { group in
                 Section {

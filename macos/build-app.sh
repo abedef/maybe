@@ -27,7 +27,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.finance</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>27.0</string>
     <key>NSHumanReadableCopyright</key><string>AGPLv3. Not affiliated with or endorsed by Maybe Finance Inc.</string>
 </dict>
 </plist>
@@ -52,8 +52,8 @@ xcrun appintentsmetadataprocessor \
     --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
     --xcode-version "$(xcodebuild -version | awk '/Build version/ { print $3 }')" \
     --platform-family macOS \
-    --deployment-target 14.0 \
-    --target-triple "$arch-apple-macos14.0" \
+    --deployment-target 27.0 \
+    --target-triple "$arch-apple-macos27.0" \
     --bundle-identifier "$BUNDLE_ID" \
     --binary-file "$bin/Perhaps" \
     --source-file-list "$work/sources.txt" \

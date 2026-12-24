@@ -246,7 +246,7 @@ final class StoreTests: XCTestCase {
         var f = Fixture()
         f.price("BTC", today, 50_000)
         try Store(path: path).save(f.book, replacing: nil)
-        try Database(path: path).execute("ALTER TABLE security_prices DROP COLUMN is_downloaded; PRAGMA user_version = 1;")
+        try Database(path: path).execute("ALTER TABLE security_prices DROP COLUMN is_downloaded; DROP TABLE chats; PRAGMA user_version = 1;")
         XCTAssertEqual(try Store(path: path).load(), f.book)
     }
 

@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate()
         }
         if let folder = Screenshots.requestedFolder { Screenshots.run(into: folder) }
+        else if let question = Ask.question { Ask.run(question) }
     }
 
     /// Someone opened a link to a shared ledger. The main window asks before anything happens.
@@ -68,6 +69,7 @@ struct AppCommands: Commands {
             Button("Transactions") { model.section = .transactions }.keyboardShortcut("2")
             Button("Budgets") { model.section = .budgets }.keyboardShortcut("3")
             Button("Rules") { model.section = .rules }.keyboardShortcut("4")
+            Button("Ask Claude") { model.section = .chat }.keyboardShortcut("5")
             Divider()
         }
     }
