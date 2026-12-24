@@ -1,0 +1,35 @@
+/// Settings of `serverproof.server serve`: defaults, then `SERVERPROOF_*` environment variables.
+namespace serverproof
+
+@derive(config.Config)
+pub struct Settings {
+    /// The folder `init` made: `ledger.db`, `ca.pem` and a certificate and key per name.
+    @config.Config(env: "SERVERPROOF_DIR")
+    pub dir: str = "data"
+    @config.Config(env: "SERVERPROOF_BIND")
+    pub bind: str = "127.0.0.1"
+    @config.Config(env: "SERVERPROOF_PORT")
+    pub port: u16 = 8443
+    /// Read-only SQLite connections beside the one writer.
+    @config.Config(env: "SERVERPROOF_READERS")
+    pub readers: u64 = 2
+    @config.Config(env: "SERVERPROOF_SESSION_SECS")
+    pub session_secs: i64 = 604800
+    /// A cron line (UTC) for the snapshot job; when empty it runs every `job_ms`.
+    @config.Config(env: "SERVERPROOF_JOB_CRON")
+    pub job_cron: str = ""
+    @config.Config(env: "SERVERPROOF_JOB_MS")
+    pub job_ms: u64 = 60000
+}
+
+const ENV_KEYS: [str; 7] = ["SERVERPROOF_DIR", "SERVERPROOF_BIND", "SERVERPROOF_PORT", "SERVERPROOF_READERS", "SERVERPROOF_SESSION_SECS", "SERVERPROOF_JOB_CRON", "SERVERPROOF_JOB_MS"]
+
+pub fn Settings.load() -> Settings needs { std.sys.Env } fails { config.Error } {
+    config.Loader.with_env_keys(config.Loader.new(), ENV_KEYS).decode<Settings>()?
+}
+
+pub fn Settings.schedule(s: Settings) -> Every fails { schedule.CronError } {
+    if s.job_cron.is_empty() { .Millis(s.job_ms) } else { .Cron(schedule.CronSchedule.parse(s.job_cron)?) }
+}
+
+pub fn database_path(dir: str) -> str { std.path.join(dir, "ledger.db") }

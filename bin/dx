@@ -26,6 +26,14 @@ Services (Postgres and Redis for this checkout)
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
   linux            the same checks in a Linux container on a clean copy, as CI runs them
+  linux-sh [-p] [-o DIR] '<cmd>'
+                   run a shell command in that container, in a writable copy of blood-trial/.
+                   Build caches are kept between runs. /out in the container is DIR on this
+                   machine (default tmp/linux-out). -p publishes container port 8443 on
+                   127.0.0.1:$DX_HTTPS_PORT (see `bin/dx status`)
+  linux-build ENTRY -o PATH
+                   build a Linux executable there and put it at PATH on this machine,
+                   e.g. bin/dx linux-build serverproof.server.main -o tmp/linux-out/server
   skill            copy the agent skill shipped with the installed Blood toolchain into
                    .claude/skills/blood (rerun after upgrading Blood)
 
@@ -82,6 +90,8 @@ load_env() {
   # shellcheck disable=SC1090
   . "$ENV_FILE"
   set +a
+  # Not stored in .env.dev, so checkouts made before this port existed get it too.
+  export DX_HTTPS_PORT="${DX_HTTPS_PORT:-$((17443 + DX_SLOT))}"
   export DX_BLOOD_VERSION
   DX_BLOOD_VERSION="$(tr -d '[:space:]' <"$BLOOD_DIR/.blood-version")"
   export DX_RUBY_VERSION
@@ -112,6 +122,7 @@ cmd_status() {
   echo "project   $COMPOSE_PROJECT_NAME"
   echo "postgres  $DATABASE_URL"
   echo "redis     $REDIS_URL"
+  echo "https     127.0.0.1:$DX_HTTPS_PORT (container port 8443, while \`linux-sh -p\` runs)"
   if docker info >/dev/null 2>&1; then dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'; fi
 }
 
@@ -136,6 +147,37 @@ cmd_linux() {
     find /work -name .blood -type d -prune -exec rm -rf {} +
     /work/ci.sh
   '
+}
+
+cmd_linux_sh() {
+  local out="$ROOT/tmp/linux-out" flags=(--rm --build)
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -p) flags+=(--service-ports); shift ;;
+      -o) [ $# -ge 2 ] || die "-o needs a folder"; out="$2"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  [ $# -eq 1 ] || die "usage: bin/dx linux-sh [-p] [-o DIR] '<cmd>'"
+  need_docker
+  [ -t 0 ] || flags+=(-T)
+  mkdir -p "$out"
+  out="$(cd "$out" && pwd -P)"
+  dc run "${flags[@]}" -v "$out:/out" blood-sh bash -ec '
+    find /work -mindepth 1 -maxdepth 1 ! -name .blood -exec rm -rf {} +
+    tar -C /src --exclude=.blood -cf - . | tar -C /work -xf -
+    cd /work
+    eval "$1"
+  ' bash "$1"
+}
+
+cmd_linux_build() {
+  local entry="${1:-}" path
+  [ $# -eq 3 ] && [ "$2" = "-o" ] || die "usage: bin/dx linux-build ENTRY -o PATH"
+  path="$3"
+  mkdir -p "$(dirname "$path")"
+  cmd_linux_sh -o "$(dirname "$path")" "blood pkg fetch && blood build $(printf %q "$entry") -o $(printf %q "/out/$(basename "$path")")"
+  ls -l "$path"
 }
 
 cmd_skill() {
@@ -228,6 +270,8 @@ main() {
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
     test) cmd_test "$@" ;;
     linux) cmd_linux ;;
+    linux-sh) cmd_linux_sh "$@" ;;
+    linux-build) cmd_linux_build "$@" ;;
     skill) cmd_skill ;;
     rails) cmd_rails "$@" ;;
     oracle) cmd_oracle "$@" ;;

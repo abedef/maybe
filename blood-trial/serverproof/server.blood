@@ -1,0 +1,117 @@
+/// The server binary: `init DIR NAME...`, `serve` and `check DIR [names]`.
+namespace serverproof.server
+
+const USAGE: str = """
+usage: server init DIR NAME...    make the database and a certificate per NAME; reads the password on stdin
+       server serve               serve the folder in SERVERPROOF_DIR over HTTPS until SIGTERM or SIGINT
+       server check DIR [names]   check the database file; with `names`, also print every entry's name
+"""
+
+pub fn main() -> u8 {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, std.Log.Null, log.Stderr(log.Stderr.Config {}) } {
+        let args: Vec<str> = std.os.args()
+        if args.len() >= 3 && args[0] == "init" { return init(args[1], args.slice(2, args.len())) }
+        if args.len() == 1 && args[0] == "serve" { return serve() }
+        if args.len() >= 2 && args[0] == "check" { return check(args[1], args.len() == 3 && args[2] == "names") }
+        std.sys.Stdio.eprintln(USAGE)
+        2
+    }
+}
+
+priv fn refuse(message: str) -> u8 needs { std.Log } {
+    std.Log.error(message)
+    1
+}
+
+priv fn init(dir: str, names: Vec<str>) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let path = serverproof.database_path(dir)
+    try {
+        if std.sys.Fs.exists(path)? { return refuse("$path already exists") }
+        let password = std.sys.Stdio.read_all_bytes(4096)?.to_str()?
+        if password.trim().is_empty() { return refuse("give the password on stdin") }
+        let salt = std.sys.Random.bytes(16)?
+        let hash = serverproof.hash_password(password.trim(), salt) catch { e => return refuse("the password cannot be hashed: ${std.text.show(e)}") }
+        std.sys.Fs.make_dir_all(dir)?
+        serverproof.make_certificates(names, std.sys.Clock.wall())?.save(dir)?
+        create(path, hash)?
+        std.Log.info("ready", [.Str("dir", dir), .Uint("names", names.len())])
+        0
+    } catch {
+        std.sys.IoError { kind, path } => refuse("i/o: $kind $path")
+        serverproof.CertError.Write(w) => refuse("making a certificate: $w")
+        serverproof.CertError.Random(errno) => refuse("no random bytes: $errno")
+        serverproof.CertError.Config(c) => refuse("certificate refused: $c")
+        std.Malformed { .. } => refuse("the password is not UTF-8")
+        std.os.Errno { .. } => refuse("no random bytes")
+        e => refuse("database: ${std.text.show(e)}")
+    }
+}
+
+priv fn create(path: str, hash: str) needs { std.sys.Fs } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        serverproof.prepare()?
+        serverproof.seed("owner", hash)?
+    }
+}
+
+priv fn check(dir: str, names: bool) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs } {
+    let path = serverproof.database_path(dir)
+    try {
+        provide { sql.sqlite.Open(path, .{}) } {
+            serverproof.prepare()?
+            let h = serverproof.health()?
+            std.sys.Stdio.eprintln("integrity=${h.integrity} broken_references=${h.broken_references} synchronous=${h.synchronous} entries=${h.entries} sessions=${h.sessions} snapshots=${h.snapshots}")
+            if names {
+                for name in sql.column<str>(sql"SELECT name FROM entries ORDER BY id")? { std.sys.Stdio.write_out("$name\n")? }
+            }
+            if h.integrity == "ok" && h.broken_references == 0 { 0 } else { 1 }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => refuse("i/o: $kind $path")
+        e => refuse("database: ${std.text.show(e)}")
+    }
+}
+
+priv fn serve() -> u8
+    needs { std.Log, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals } {
+    let settings = serverproof.Settings.load() catch {
+        e => {
+            for issue in e.issues { std.Log.error("${issue.key}: ${issue.message}") }
+            return 2
+        }
+    }
+    let every = settings.schedule() catch { e => return refuse("SERVERPROOF_JOB_CRON is not a cron line: ${std.text.show(e)}") }
+    let addr = std.sys.Ipv4Addr.parse(settings.bind) ?? return refuse("SERVERPROOF_BIND is not an IPv4 address")
+    let path = serverproof.database_path(settings.dir)
+    try {
+        // `Open` creates a missing file, which would hide a wrong SERVERPROOF_DIR.
+        if !std.sys.Fs.exists(path)? { return refuse("no database at $path; run `server init` first") }
+        // Before any worker thread starts, so every thread inherits the blocked signals.
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer { signals.close() ?? () }
+        let leaves = serverproof.load_leaves(settings.dir)?
+        let config = http.ServerConfig { addr: addr.bits(), port: settings.port, drain_ms: 3000 }
+        open_and_host(path, settings.readers, leaves, move config, serverproof.HostOptions { every, session_secs: settings.session_secs }, signals)?
+        std.Log.info("stopped cleanly")
+        0
+    } catch {
+        std.sys.IoError { kind, path } => refuse("i/o: $kind $path")
+        serverproof.CertError.Config(c) => refuse("certificate refused: $c")
+        http.WorkerLimitExceeded { limit, .. } => refuse("at most $limit workers fit this machine")
+        serverproof.CertError.Random(errno) => refuse("no random bytes: $errno")
+        serverproof.CertError.Write(w) => refuse("making a certificate: $w")
+        http.RouteConflict.Duplicate { .. } | http.RouteConflict.AmbiguousParam { .. } | http.RouteConflict.AmbiguousAffix { .. } | http.RouteConflict.DuplicateRouteId { .. } | http.RouteConflict.InvalidPattern { .. } | http.RouteConflict.BacktrackLimitExceeded { .. } => refuse("two routes overlap")
+        e => refuse("database: ${std.text.show(e)}")
+    }
+}
+
+priv fn open_and_host(path: str, readers: u64, leaves: [serverproof.Leaf], move config: http.ServerConfig, options: serverproof.HostOptions, signals: std.sys.SignalWatcher)
+    needs { std.Log, std.tasks.Tasks, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { sql.Error, std.sys.IoError, serverproof.CertError, http.WorkerLimitExceeded, http.RouteConflict } {
+    provide { sql.sqlite.Open(path, readers: readers), http.SseHub.Memory(http.SseHubConfig {}) } {
+        serverproof.prepare()?
+        let (server, handle) = http.BoundServer.bind(move config)?
+        handle.release()
+        serverproof.host(move server, leaves, options, signals)?
+    }
+}

@@ -1,0 +1,81 @@
+/// The tables. Money and days are INTEGER in STRICT tables, so SQLite adds and sorts them exactly.
+namespace serverproof
+
+pub fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "ledger", up: """
+            CREATE TABLE accounts (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, currency TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+            CREATE TABLE entries (
+                id INTEGER PRIMARY KEY,
+                account_id INTEGER NOT NULL REFERENCES accounts(id),
+                day INTEGER NOT NULL,
+                amount INTEGER NOT NULL CHECK (amount <> 0),
+                category_id INTEGER NOT NULL REFERENCES categories(id),
+                name TEXT NOT NULL
+            ) STRICT;
+            CREATE INDEX entries_by_account ON entries (account_id, day, id, amount);
+            CREATE INDEX entries_by_day ON entries (day, category_id, amount)
+            """ },
+        sql.Migration { version: 2, name: "login", up: """
+            CREATE TABLE owner (
+                id INTEGER PRIMARY KEY CHECK (id = 1), name TEXT NOT NULL, password_hash TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE sessions (
+                token_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+            ) STRICT
+            """ },
+        sql.Migration { version: 3, name: "snapshots", up: """
+            CREATE TABLE snapshots (
+                run INTEGER PRIMARY KEY, taken_at INTEGER NOT NULL, entries INTEGER NOT NULL, net_worth INTEGER NOT NULL
+            ) STRICT
+            """ },
+    ]
+}
+
+/// `sql.migrate` refuses triggers (it splits their bodies at the semicolon), so they are created
+/// here, after it, on every start.
+priv const TRIGGERS: str = """
+    CREATE TRIGGER IF NOT EXISTS entries_no_update BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'entries are append-only'); END;
+    CREATE TRIGGER IF NOT EXISTS entries_no_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'entries are append-only'); END
+    """
+
+/// Brings the file up to date and makes every commit wait for the disk. Answers how many migrations ran.
+pub fn prepare() -> u64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    let applied = sql.migrate(migrations())?
+    sql.exec_script(TRIGGERS)?
+    applied
+}
+
+/// The two accounts every new ledger starts with, and its one user.
+pub fn seed(user: str, password_hash: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx =>
+        tx.exec(sql"INSERT INTO accounts (id, name, currency) VALUES (1, 'Everyday', 'USD'), (2, 'Rainy day', 'USD')")?
+        tx.exec(sql"INSERT INTO owner (id, name, password_hash) VALUES (1, $user, $password_hash)")?
+        ()
+    }?
+}
+
+/// What `serverproof.server check` prints: SQLite's own verdict on the file, and what is in it.
+pub struct Health {
+    pub integrity: str
+    pub broken_references: u64
+    pub synchronous: i64
+    pub entries: i64
+    pub sessions: i64
+    pub snapshots: i64
+}
+
+pub fn health() -> Health needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    Health {
+        integrity: sql.scalar<str>("PRAGMA integrity_check", [])?
+        broken_references: sql.scalar<i64>("SELECT count(*) FROM entries e LEFT JOIN accounts a ON a.id = e.account_id LEFT JOIN categories c ON c.id = e.category_id WHERE a.id IS NULL OR c.id IS NULL", [])?.to_u64()
+        synchronous: sql.sqlite.Sqlite.pragma_i64("synchronous")?
+        entries: sql.scalar<i64>("SELECT count(*) FROM entries", [])?
+        sessions: sql.scalar<i64>("SELECT count(*) FROM sessions", [])?
+        snapshots: sql.scalar<i64>("SELECT count(*) FROM snapshots", [])?
+    }
+}

@@ -1,0 +1,154 @@
+/// The words of the domain. Nothing in this file knows about HTTP, TLS or SQL.
+namespace serverproof
+
+/// A calendar day, `2026-03-31` as text, days since 1970-01-01 in storage.
+@derive(Copy, Eq, Ord, Show)
+pub struct Date { pub day: i64 }
+
+pub fn Date.parse(s: str) -> Date fails { std.Malformed } {
+    Date { day: std.time.days_from_civil(std.time.parse_date(s)?) }
+}
+
+pub fn Date.to_text(d: Date) -> str { std.time.format_date(std.time.civil_from_days(d.day)) }
+
+/// A calendar month, `2026-03` as text.
+@derive(Copy, Eq, Ord, Show)
+pub struct Month { priv first: Date }
+
+pub fn Month.parse(s: str) -> Month fails { std.Malformed } { Month { first: Date.parse("$s-01")? } }
+
+pub fn Month.to_text(m: Month) -> str { m.first.to_text()[0..7].clone() }
+
+pub fn Month.first_day(m: Month) -> i64 { m.first.day }
+
+/// The first day that is no longer in the month.
+pub fn Month.end_day(m: Month) -> i64 {
+    std.time.days_from_civil(std.time.add_months(std.time.civil_from_days(m.first.day), 1))
+}
+
+/// Dates travel as `"2026-03-31"`, never as numbers.
+impl std.Json for Date {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.to_text(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { date_at(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { date_at(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Date", found: .Missing }
+    }
+}
+
+priv fn date_at(bytes: [u8], mut at: u64) -> Date fails { std.json.Bad } {
+    let start = at
+    let text = std.json.get_str(bytes, mut at)?
+    try { Date.parse(text)? } catch {
+        std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "Date", found: .Str },
+    }
+}
+
+/// Money as stored: a whole number of ten-thousandths in an i64, up to 922,337,203,685,477.5807.
+@derive(Copy, Eq, Ord, Show)
+pub struct Amount { pub units: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct Inexact {}
+
+const AMOUNT_SCALE: u8 = 4
+
+/// Exact or refused: never rounds, never wraps.
+pub fn Amount.from_decimal(d: decimal.Decimal) -> Amount fails { Inexact } {
+    let exact = d.rescale_exact(AMOUNT_SCALE) catch { _ => fail Inexact {} }
+    let low = exact.mantissa_lo()
+    if exact.mantissa_hi() != 0 || low > std.i64.MAX.to_u64() { fail Inexact {} }
+    let n = low.to_i64()
+    Amount { units: if exact.is_negative() { -n } else { n } }
+}
+
+pub fn Amount.to_decimal(a: Amount) -> decimal.Decimal {
+    decimal.Decimal.from_i64_scale(a.units, AMOUNT_SCALE) ?? decimal.Decimal.ZERO
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Account {
+    pub id: u64
+    pub name: str
+    pub currency: str
+    pub balance: decimal.Decimal
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    pub id: u64
+    pub account: u64
+    pub date: Date
+    pub name: str
+    pub category: str
+    pub amount: decimal.Decimal
+}
+
+/// An entry before the ledger has numbered it.
+@derive(Eq, Show, std.Json)
+pub struct NewEntry {
+    pub date: Date
+    pub name: str
+    pub category: str = "Uncategorized"
+    pub amount: decimal.Decimal
+}
+
+/// Newest first; `next` is the cursor for the following page.
+@derive(Eq, Show, std.Json)
+pub struct EntryPage {
+    pub entries: Vec<Entry>
+    pub next: Option<u64> = .None
+}
+
+/// Which entries to list. Both dates are inclusive.
+@derive(Copy)
+pub struct EntryQuery {
+    pub from: Option<Date> = .None
+    pub to: Option<Date> = .None
+    pub after: Option<u64> = .None
+    pub limit: u64 = 50
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CategoryTotal {
+    pub category: str
+    pub total: decimal.Decimal
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MonthReport {
+    pub month: str
+    pub income: decimal.Decimal
+    pub spending: decimal.Decimal
+    pub net: decimal.Decimal
+    pub by_category: Vec<CategoryTotal>
+}
+
+/// What one run of the background job wrote.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Snapshot {
+    pub run: u64
+    pub entries: u64
+    pub net_worth: decimal.Decimal
+}
+
+/// Everything a ledger call can refuse, wherever the ledger runs.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "code", rename_all: "snake_case")
+pub enum Error {
+    UnknownAccount { account: u64 }
+    BadEntry { field: str, reason: str }
+    BadRange { from: Date, to: Date }
+    /// `after` names no entry of this account.
+    BadCursor { after: u64 }
+    /// The ledger could not be reached, or its storage failed.
+    Unavailable { detail: str }
+}
+
+/// The seam. The command line, the HTTP server and the background job speak to this and nothing else.
+pub service Ledger {
+    fn accounts() -> Vec<Account> fails { Error };
+    fn entries(account: u64, query: EntryQuery) -> EntryPage fails { Error };
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { Error };
+    fn month_report(month: Month) -> MonthReport fails { Error };
+}

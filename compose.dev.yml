@@ -75,8 +75,20 @@ services:
       db:
         condition: service_healthy
 
+  # The same image for `bin/dx linux-sh`: /work keeps its Blood store between runs, and the port is
+  # published only with -p.
+  blood-sh:
+    extends:
+      service: blood
+    init: true
+    ports:
+      - "127.0.0.1:${DX_HTTPS_PORT:?run bin/dx}:8443"
+    volumes:
+      - bloodwork:/work
+
 volumes:
   pgdata:
+  bloodwork:
   # Gems are the same for every worktree, so all projects share one volume.
   bundle:
     name: maybe-dx-bundle

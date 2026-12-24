@@ -1,0 +1,33 @@
+/// Where the certificates live on disk: `ca.pem`, and `NAME.pem` with `NAME.key` for each name.
+namespace serverproof
+
+const PRIVATE: u32 = 384
+
+/// Creates `path` readable by its owner only; refuses to replace a file.
+priv fn write_private(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
+}
+
+pub fn Certificates.save(c: Certificates, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(std.path.join(dir, "ca.pem"), c.ca)?
+    for leaf in c.leaves {
+        std.sys.Fs.write(std.path.join(dir, "${leaf.name}.pem"), leaf.chain)?
+        write_private(std.path.join(dir, "${leaf.name}.key"), leaf.key)?
+    }
+}
+
+pub fn load_leaves(dir: str) -> Vec<Leaf> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Leaf> = []
+    for file in std.sys.Fs.list(dir)? {
+        if !file.name.ends_with(".key") { continue }
+        let name = file.name[0..file.name.len() - 4].clone()
+        out.push(Leaf {
+            chain: std.sys.Fs.read(std.path.join(dir, "$name.pem"))?
+            key: std.sys.Fs.read(std.path.join(dir, "$name.key"))?
+            name
+        })
+    }
+    out
+}

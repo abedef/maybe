@@ -1,0 +1,64 @@
+/// The running server: every layer, the worker pool, the desk and the background job around one
+/// bound socket. The binary and the end-to-end test both go through `host`.
+namespace serverproof
+
+@derive(Copy)
+pub struct HostOptions {
+    pub every: Every
+    pub session_secs: i64
+    /// Threads for password checks, and as many desks answering their SQL.
+    pub workers: u64 = 2
+}
+
+/// What can fail before serving, apart from the socket, so a failure has one linear value to close.
+priv fn prepare_to_host(leaves: [Leaf], workers: u64) -> (tls.TlsServer, http.WorkerPool) needs { std.tasks.Tasks } fails { CertError, http.WorkerLimitExceeded } {
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers })?
+    let identity = tls_server(leaves) catch {
+        e => {
+            pool.release()
+            fail e
+        }
+    }
+    (identity, pool)
+}
+
+/// Serves until a watched signal or `ServerHandle.shutdown`, then ends its helpers and returns.
+pub fn host(move server: http.BoundServer, leaves: [Leaf], options: HostOptions, signals: std.sys.SignalWatcher)
+    needs { sql.Db, sql.sqlite.Sqlite, http.SseHub, std.Log, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals }
+    fails { CertError, http.WorkerLimitExceeded, http.RouteConflict, std.sys.IoError } {
+    let (identity, pool) = prepare_to_host(leaves, options.workers) catch {
+        e => {
+            server.close()
+            fail e
+        }
+    }
+    defer pool.release()
+    let jobs = new_desk()
+    defer release_desk(move jobs)
+    let handle = server.handle()
+    defer handle.release()
+    std.Log.info("listening", [.Uint("port", handle.port().to_u64()), .Uint("certificates", leaves.len())])
+    provide {
+        Ledger.Sql,
+        DbDesk.Over(jobs), LoginWorker(options.session_secs),
+        http.WorkerLane.FromPool(pool), http.Ticker.None, http.PipeLane.None,
+        LedgerApi.Serve, LedgerApi.Announce, LedgerApi.App,
+        http.Exchange.FromApp, Web, RequireSession,
+    } {
+        scope {
+            let job = fork { run_jobs(options.every, handle) }
+            let pooled = fork { http.WorkerPool.run(pool) }
+            let desks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..options.workers { desks.push_linear(fork { serve_desk(jobs) }) }
+            // Whatever ends the server also ends its helpers, or the scope would never join.
+            defer {
+                job.cancel()
+                pool.close()
+                pooled.cancel()
+                std.sync.Channel.close(jobs)
+                desks.drain_with { move d => std.tasks.Task.cancel(move d) }
+            }
+            server.run_tls_on_signals(move identity, signals)?
+        }
+    }
+}

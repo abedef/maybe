@@ -1,0 +1,41 @@
+/// The background job: write a snapshot on a schedule, tell connected clients, keep the log short.
+namespace serverproof
+
+@derive(Copy)
+pub enum Every {
+    Millis(u64)
+    Cron(schedule.CronSchedule)
+}
+
+/// How long to wait from `now` until the next run.
+pub fn Every.delay(e: Every, now: std.time.Timestamp) -> std.time.Duration {
+    match e {
+        .Millis(n) => std.time.millis(n.to_i64())
+        .Cron(c) => match c.next_after_utc(now.ns) {
+            .Some(at) => std.time.Duration { ns: at - now.ns }
+            .None => std.time.seconds(86_400)
+        }
+    }
+}
+
+/// One run: the database write, the event, and a WAL checkpoint so the log file does not grow for ever.
+pub fn run_once() -> Snapshot needs { sql.Db, sql.sqlite.Sqlite, http.SseHub, std.sys.Clock } fails { sql.Error } {
+    let snapshot = take_snapshot(std.sys.Clock.wall())?
+    Change.SnapshotTaken { snapshot }.announce()
+    sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+    snapshot
+}
+
+/// Runs until its scope is cancelled: `sleep` is where it waits, and cancelling wakes it.
+pub fn run_jobs(every: Every, server: http.ServerHandle)
+    needs { sql.Db, sql.sqlite.Sqlite, http.SseHub, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if (try std.tasks.sleep(every.delay(std.sys.Clock.wall()))).is_err() { break }
+        try {
+            let done = run_once()?
+            std.Log.debug("snapshot", [.Uint("run", done.run), .Uint("entries", done.entries)])
+        } catch { e => std.Log.warn("snapshot failed", [.Str("error", std.text.show(e))]) }
+        server.wake()
+    }
+    std.Log.info("job stopped")
+}

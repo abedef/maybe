@@ -44,6 +44,8 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 ### Commands (`bin/dx help` lists all)
 - `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
 - `bin/dx linux` - the same in a Linux container on a clean copy, as CI runs it
+- `bin/dx linux-sh [-p] [-o DIR] '<cmd>'` - run a command in that container on a writable copy of `blood-trial/`; `/out` is `tmp/linux-out` here, `-p` publishes port 8443
+- `bin/dx linux-build ENTRY -o PATH` - build a Linux executable and bring it back, e.g. `serverproof.server.main`
 - `bin/dx oracle [test files]` - run Rails tests in a container on the Ruby version in `.ruby-version` (default: the tests the fixtures came from). The Rails app does not run on the host Ruby
 - `bin/dx rails <cmd>` - any command in the Rails container, e.g. `bin/dx rails bin/rails runner '...'` to get a reference value
 - `bin/dx up | down [-v] | status | env | psql` - this checkout's Postgres and Redis

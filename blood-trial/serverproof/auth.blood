@@ -1,0 +1,104 @@
+/// Single-user login: an Argon2id hash and the open sessions, both in the ledger's database.
+namespace serverproof
+
+const ARGON_MEM_KIB: u32 = 65536
+const ARGON_ITERATIONS: u32 = 3
+const ARGON_LANES: u32 = 4
+const TAG_LEN: u64 = 32
+
+/// What a hash costs. Tests lower it.
+@derive(Copy)
+pub struct HashCost {
+    pub mem_kib: u32 = ARGON_MEM_KIB
+    pub iterations: u32 = ARGON_ITERATIONS
+    pub lanes: u32 = ARGON_LANES
+}
+
+@derive(Copy, Eq, Show)
+pub struct BadHash {}
+
+/// `password` hashed with Argon2id as a PHC string. `std.crypto` has the function but no text form.
+pub fn hash_password(password: [u8], salt: [u8], cost: HashCost = HashCost {}) -> str fails { std.crypto.Argon2Error } {
+    let tag: Vec<u8> = std.crypto.argon2id(password, salt, cost.mem_kib, cost.iterations, cost.lanes, TAG_LEN)?
+    let salt64 = std.enc.base64_str(salt, .StandardNoPad)
+    let tag64 = std.enc.base64_str(tag, .StandardNoPad)
+    "$$argon2id$$v=19$$m=${cost.mem_kib},t=${cost.iterations},p=${cost.lanes}$$${salt64}$$${tag64}"
+}
+
+priv fn cost_field(text: str, key: str) -> u32 fails { BadHash } {
+    if !text.starts_with(key) { fail BadHash {} }
+    let digits: view str = text[key.len()..]
+    let n = std.num.parse_u64(digits) ?? fail BadHash {}
+    if n > 1_048_576 { fail BadHash {} }
+    n.to_u32()
+}
+
+/// Whether `password` matches the PHC string `phc`, compared in constant time.
+pub fn verify_password(password: [u8], phc: str) -> bool fails { BadHash } {
+    let parts: Vec<str> = phc.split("$")
+    if parts.len() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" { fail BadHash {} }
+    let costs: Vec<str> = parts[3].split(",")
+    if costs.len() != 3 { fail BadHash {} }
+    let salt: Vec<u8> = std.enc.base64_decode_vec(parts[4], .StandardNoPad) ?? fail BadHash {}
+    let want: Vec<u8> = std.enc.base64_decode_vec(parts[5], .StandardNoPad) ?? fail BadHash {}
+    let got: Vec<u8> = std.crypto.argon2id(password, salt, cost_field(costs[0], "m=")?, cost_field(costs[1], "t=")?, cost_field(costs[2], "p=")?, want.len()) ?? fail BadHash {}
+    std.crypto.ct_eq(got, want)
+}
+
+/// The answer to a good login. The token is shown once; the database keeps only its SHA-256.
+@derive(std.Json)
+pub struct Session {
+    pub token: str
+    pub expires_at: i64
+}
+
+@derive(std.Json)
+pub struct Credentials {
+    pub user: str
+    pub password: str
+}
+
+pub enum LoginError {
+    /// Wrong name or password.
+    Refused
+    /// Storage or the system's random source failed.
+    Broken { detail: str }
+}
+
+@derive(sql.Row)
+priv struct OwnerRow { pub name: str, pub password_hash: str }
+
+priv fn token_hash(token: str) -> str { std.enc.hex_32(std.crypto.sha256(token)) }
+
+priv fn seconds_now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+/// Checks the password and opens a session. Slow on purpose: call it on a worker.
+pub fn login(given: Credentials, session_secs: i64) -> Session
+    needs { sql.Db, std.sys.Clock, std.sys.Random } fails { LoginError } {
+    let owner = sql"SELECT name, password_hash FROM owner WHERE id = 1".query_one<OwnerRow>() catch { e => fail .Broken { detail: std.text.show(e) } }
+    // Hash even for a wrong name, so the answer takes the same time.
+    let matches = verify_password(given.password, owner.password_hash) catch { BadHash {} => fail .Broken { detail: "the stored password hash is damaged" } }
+    if !matches || given.user != owner.name { fail .Refused }
+    let random = std.sys.Random.bytes(32) catch { _ => fail .Broken { detail: "no random bytes" } }
+    let session = Session { token: std.enc.hex_str(random), expires_at: seconds_now() + session_secs }
+    let now = seconds_now()
+    try {
+        sql.tx_write { tx =>
+            tx.exec(sql"DELETE FROM sessions WHERE expires_at <= $now")?
+            tx.exec(sql"INSERT INTO sessions (token_hash, created_at, expires_at) VALUES (${token_hash(session.token)}, $now, ${session.expires_at})")?
+            ()
+        }?
+    } catch { e => fail .Broken { detail: std.text.show(e) } }
+    session
+}
+
+/// Whether `token` belongs to a session that has not expired or been closed.
+pub fn is_live(token: str) -> bool needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if token.is_empty() { return false }
+    sql"SELECT count(*) FROM sessions WHERE token_hash = ${token_hash(token)} AND expires_at > ${seconds_now()}".scalar<i64>()? > 0
+}
+
+pub fn logout(token: str) needs { sql.Db } fails { sql.Error } {
+    sql"DELETE FROM sessions WHERE token_hash = ${token_hash(token)}".exec()?
+    ()
+}
