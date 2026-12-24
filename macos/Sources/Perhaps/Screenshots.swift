@@ -59,7 +59,7 @@ enum Screenshots {
                 model.section = section
                 try await snap(name + suffix)
             }
-            for kind in [AccountKind.depository, .investment, .loan] {
+            for kind in [AccountKind.depository, .investment, .property, .creditCard, .loan] {
                 guard let id = accountID(kind) else { continue }
                 model.section = .account(id)
                 try await snap("account-\(kind.rawValue.lowercased())" + suffix)

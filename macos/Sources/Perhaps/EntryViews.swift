@@ -156,7 +156,7 @@ struct EntryInspector: View {
                 Text("Sell").tag(true)
             }
             tradeNumber("Quantity", abs(trade.quantity)) { $0.quantity = $1 }
-            tradeNumber("Price per share (\(entry.currency))", trade.price) { $0.price = $1 }
+            tradeNumber("Price (\(entry.currency))", trade.price) { $0.price = $1 }
             LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
             if let account = book.accounts[entry.accountID], let price = snapshot.currentPrice(accountID: account.id, securityID: trade.securityID) {
                 LabeledContent("Price now", value: unitPrice(price, account.currency))
