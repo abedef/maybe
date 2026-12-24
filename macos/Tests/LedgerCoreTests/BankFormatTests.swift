@@ -94,6 +94,23 @@ final class BankFormatTests: XCTestCase {
         XCTAssertEqual(draft.accountKinds["RBC MasterCard ••9876"], .creditCard)
     }
 
+    func testCIBCDescriptionsWithCommas() throws {
+        try check("2025-01-05,Point of Sale CAFE, TORONTO, ON,4.50,\n2025-01-06,Internet Banking E-TRANSFER,,50.00", "CIBC",
+                  ["2025-01-05 4.5 Point of Sale CAFE, TORONTO, ON", "2025-01-06 -50 Internet Banking E-TRANSFER"])
+        try check("2025-01-05,CAFE, TORONTO,4.50,,4500********9876\n2025-01-06,PAYMENT,,50.00,4500********9876", "CIBC",
+                  ["2025-01-05 4.5 CAFE, TORONTO", "2025-01-06 -50 PAYMENT"])
+        // TD can write the same dates, but ends in a balance.
+        try check("2025-01-05,CAFE,4.50,,95.50\n2025-01-06,PAYROLL,,50.00,145.50", "TD", ["2025-01-05 4.5 CAFE", "2025-01-06 -50 PAYROLL"])
+    }
+
+    func testScotiabankCardNumber() throws {
+        let text = "Filter,Date,Description,Sub-description,Status,Type of Transaction,Amount,Associated card number\n"
+            + "\"January 2025, From date=2025-01-01\",2025-01-05,Corner Cafe,Toronto On,posted,Debit,4.50,************9876\n"
+            + ",2025-01-06,Payment,,posted,Credit,50.00,************9876"
+        try check(text, "Scotiabank", ["2025-01-05 4.5 Corner Cafe", "2025-01-06 -50 Payment"])
+        XCTAssertEqual(try draft(text).accountKeys, ["Scotiabank Credit Card ••9876"])
+    }
+
     func testPendingRowsAreLeftOut() throws {
         let draft = try draft("Filter,Date,Description,Sub-description,Status,Type of Transaction,Amount\n,2025-01-05,Cafe,,Pending,Debit,4.50\n,2025-01-04,Shop,,posted,Debit,5.00")
         XCTAssertEqual(draft.includedRows.map { $0[.name] }, ["Shop"])

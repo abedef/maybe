@@ -138,7 +138,7 @@ enum BankFormats {
         let amount = row["amount"]
         return Table.Line(date: row["date"], amount: directed(amount, row["type of transaction"]) ?? (isCard ? negated(amount) : plain(amount)),
                           name: isCard ? first : [first, second].filter { !$0.isEmpty }.joined(separator: " "), notes: isCard ? second : "",
-                          account: FileAccount(bank: "Scotiabank", label: isCard ? "Credit Card" : nil, kind: isCard ? .creditCard : nil),
+                          account: FileAccount(bank: "Scotiabank", number: FileAccount.lastFour(row["associated card number"]), label: isCard ? "Credit Card" : nil, kind: isCard ? .creditCard : nil),
                           isPending: row["status"].lowercased() == "pending")
     }
 
@@ -168,23 +168,29 @@ enum BankFormats {
             return table("Desjardins", date: 3) { desjardinsCard(joining($0.cells, column: 5, width: 13)) }
         }
 
-        guard all({ ($0.count == 4 || $0.count == 5) && isDate($0[0]) && !$0[1].isEmpty && !isAmount($0[1]) && isOneSided($0[2], $0[3]) }) else { return nil }
-        func isCardNumber(_ text: String) -> Bool { text.contains("*") || (text.count >= 12 && text.allSatisfy { $0.isNumber || $0 == " " }) }
-        let isISO = all { DateFormat.ymdDash.parse($0[0]) != nil }
-        if all({ $0.count == 5 && isCardNumber($0[4]) }) || (isISO && all { $0.count == 4 || $0[4].isEmpty }) {
-            return table("CIBC", date: 0) { row in
-                let number = FileAccount.lastFour(String(row[4].suffix(4)))
-                return Table.Line(date: row[0], amount: net(out: row[2], in: row[3]), name: text(row[1]),
-                                  account: FileAccount(bank: "CIBC", number: number, label: number == nil ? nil : "Credit Card",
-                                                       kind: number == nil ? nil : .creditCard))
-            }
-        }
-        if all({ $0.count == 5 && isAmount($0[4]) }) {
+        if all({ $0.count == 5 && isDate($0[0]) && !isAmount($0[1]) && isOneSided($0[2], $0[3]) && isAmount($0[4]) }) {
             return table("TD", date: 0) { row in
                 Table.Line(date: row[0], amount: net(out: row[2], in: row[3]), name: text(row[1]), account: FileAccount(bank: "TD"))
             }
         }
-        return nil
+
+        // CIBC: date, description, debit, credit, and on cards the masked number. Its descriptions aren't always
+        // quoted, so a comma in one shifts what follows.
+        func isCardNumber(_ text: String) -> Bool { text.contains("*") || (text.count >= 12 && text.allSatisfy { $0.isNumber || $0 == " " }) }
+        let isCard = all { isCardNumber($0.last ?? "") }
+        let width = isCard ? 5 : 4
+        let isCIBC = all { row in
+            guard row.count >= width, isCard ? isDate(row[0]) : DateFormat.ymdDash.parse(row[0]) != nil else { return false }
+            let cells = joining(row, column: 1, width: width)
+            return !cells[1].isEmpty && !isAmount(cells[1]) && isOneSided(cells[2], cells[3])
+        }
+        guard isCIBC else { return nil }
+        return table("CIBC", date: 0) { row in
+            let row = joining(row.cells, column: 1, width: width)
+            return Table.Line(date: row[0], amount: net(out: row[2], in: row[3]), name: text(row[1]),
+                              account: FileAccount(bank: "CIBC", number: isCard ? FileAccount.lastFour(String(row[4].suffix(4))) : nil,
+                                                   label: isCard ? "Credit Card" : nil, kind: isCard ? .creditCard : nil))
+        }
     }
 
     private static func joining(_ cells: [String], column: Int, width: Int) -> Cells {
