@@ -1,0 +1,111 @@
+# categories
+
+Categories, tags and merchants, and what is recorded about each of the ledger's transactions: at most
+one category, at most one merchant, any number of tags and a note. A plain Blood service with a layer in
+memory and one on the ledger's SQLite file. [`panel/`](panel/) is the screen for it.
+
+| File | Holds |
+|---|---|
+| `types.blood` | the types, `Refusal`, and `service Categories` |
+| `color.blood`, `defaults.blood` | `Color` and the palette; the default categories and the icon names |
+| `book.blood` | `Book`, everything in memory; it makes every decision |
+| `memory.blood`, `sqlite.blood` | `Categories.Memory(book)` and `Categories.Sqlite` |
+| `schema.blood` | `migrations()`: version 100 |
+| `request.blood` | `Request`, `Reply` and `answer`: the same calls as data, for a window |
+
+```blood
+provide { sql.sqlite.Open(path, .{}), categories.Categories.Sqlite } {
+    let food = categories.Categories.create_category(categories.CategoryDraft { name: "Food", color, icon: "utensils", side: .Expense, parent: .None })?
+    categories.Categories.categorize([12, 15], .Some(food.id))?
+    categories.Categories.details([12, 13])?                              // one Details for each, in that order
+    categories.Categories.transactions_in(food.id, .WithSubcategories)?   // ids, ascending
+    categories.Categories.delete_category(food.id, .Some(groceries))?     // Deletion { transactions: 2, subcategories: 0 }
+}
+```
+
+## Rules
+
+- **Two levels.** A subcategory's parent is a top-level category on the same side (income or expense).
+  Refused: a parent that is a subcategory (`TooDeep`), a parent for a category that has subcategories
+  (`HasSubcategories`), itself (`OwnParent`), a parent on the other side (`OtherSide`).
+- **A subcategory has its parent's colour and side**, always: changing the parent changes both below it.
+- **Deleting a category** moves its transactions to the replacement, or leaves them uncategorized without
+  one. Its subcategories become top-level categories and keep their transactions and colour. `Deletion`
+  counts both. The replacement may be one of the subcategories.
+- **Deleting a tag** can give its transactions another one. **Deleting a merchant** only takes it off.
+- **Names** are trimmed, not blank, and unique among categories, among tags and among merchants. Case
+  counts: `food` and `Food` are two names.
+- **A colour** is `#rrggbb`; `Color` can hold nothing else. **An icon** is a name and is not checked against
+  `ICONS`. Nothing here can draw it.
+- **`add_defaults`** creates those of the 14 default categories whose name is not in use. Nothing calls it
+  by itself.
+- **`assign`** replaces everything recorded about one transaction. **`categorize`** changes only the
+  category, of all the transactions given or of none.
+- Ids are never given out twice, so an old id cannot come to mean something else.
+- A refused change changes nothing.
+
+Totals are not here. `details` and `transactions_in` are what reports, budgets and search need.
+
+## In the file
+
+Tables `categories`, `tags`, `merchants`, `assignments`, `assignment_tags` and `category_last_ids`. A
+change is one write transaction that also reads what it decides on. Deleting a row of the ledger's
+`entries` deletes what is recorded about it here (`ON DELETE CASCADE`). Clearing everything about a
+transaction leaves a row that says nothing, and `details` cannot tell it from no row.
+
+Every call reads all of these tables, as `db` does with the ledger. The two-level rule and the shared
+colour and side are kept by `Book`, not by the tables.
+
+## Differences from Rails
+
+Each was confirmed by running Rails; its answer is under `divergences` in
+`../fixtures/categories_oracle.json`.
+
+| Rails | Here |
+|---|---|
+| Recolouring a parent leaves its subcategories with the old colour until each is next saved | they follow |
+| A parent can change side; its subcategories stay on the other side and are invalid from then on | they follow |
+| A category can become its own parent, and is then missing from the lists of top-level categories | `OwnParent` |
+| `" Food "` and `"Food"` are two names | names are trimmed |
+| Replacing a category by itself deletes it and leaves its transactions uncategorized | `ReplacesItself` |
+| Replacing a tag on a transaction that already has the replacement tags it twice | once |
+| Any text is a colour | `#rrggbb` only |
+
+By design, without a Rails value: merchants have a name only (Rails gives a family merchant a random
+colour), the default for `Travel` keeps Rails' icon `plane` although Rails' icon list lacks it, and
+"delete all" is not offered.
+
+## Tests
+
+29 tests. `contract_tests.blood` runs one body of expectations against both layers and compares every
+reply of 60 generated sessions. `laws_tests.blood` checks on 400 generated sessions each that nothing
+points at what is gone, that there are two levels, that a refusal changes nothing, and that a deletion
+moves exactly what it should. `rails_tests.blood` replays 150 sessions of 14 steps generated by Rails
+(`tools/oracle/categories.rb`): each step is accepted or refused alike and leaves the same. The generator
+leaves out the differences above. `file_tests.blood` reopens a real file and tries what the tables refuse.
+
+Fault injection (`bin/dx mutate`, 2026-12-24): 62 faults in this package and `panel/`, all caught.
+
+## Integration notes
+
+1. **Migrations.** Run `db.migrations()` followed by `categories.migrations()` in one `sql.migrate` call.
+   The tables refer to `entries`, so the ledger's come first.
+2. **The version ranges do not survive a release.** `sql.migrate` refuses, with `Usage`, a step whose version is lower
+   than one already in the file. Once a file has version 100, a new ledger step 3 can never be applied
+   to it; the same goes for a new step 101 after any 200. This was tried. Merging all features before the
+   first run of each file is fine. After that, new steps of every package need versions above the highest one
+   ever released, or a runner that keeps a history for each package.
+3. **Layer.** Provide `categories.Categories.Sqlite` beside `db.Sqlite`; both only need `sql.Db`.
+4. **The panel.** Give it a place in the window with `v.scope`, carry out `State.outbox` with
+   `categories.answer`, and return each reply as `Msg.Answered`. `panel/demo.blood` does exactly this.
+   When transactions change elsewhere, send `Msg.Refresh`: the counts are read, not kept.
+5. **Transaction form.** Embed the two pickers as `panel/demo.blood` does. A new transaction has no id before the
+   ledger has saved it, so call `assign` after `add_transaction`. The two are separate commits: if the
+   second fails, the transaction is there without its category and the form should say so.
+6. **Transaction list.** Ask `details` once for all the ids shown, not once a row.
+7. **Deleting entries** in the ledger needs nothing extra: the cascade does it. `Ledger.Memory` and
+   `Categories.Memory` do not know of each other; tests that use both set `Book.transactions`.
+8. **Open.** Tags can be created from the picker, but there is no screen to rename or delete tags, nor any for
+   merchants; the service has all of it. Colours in `panel/look.blood` are copied from
+   `screen/look.blood`, which is private: share one when both can be edited. Lucide icons are not drawn; the
+   panel shows the first letter instead.
