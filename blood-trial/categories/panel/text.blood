@@ -46,10 +46,11 @@ priv fn fitted<M>(mut v: ui.View<M>, name: str, font: ui.Font, room: f32) -> str
 
 /// The first character of a name as a person sees it: a letter with its marks, or a whole emoji.
 priv fn initial(name: str) -> str {
-    for cells in [1u64, 2] {
-        let head = ui.tokens.trim(name, 0, name.len(), cells, .Right).head
-        if head > 0 { return name[0..head].clone() }
-    }
+    // Cut to the width of the first character and an ellipsis, with something after it to cut off.
+    let longer = "$name  "
+    let wide = ui.tokens.cluster_width_with(name, 0, name.len(), .Unicode)
+    let head = ui.tokens.trim_with(longer, 0, longer.len(), wide + 1, .Right, .Unicode).head
+    if head > 0 && head <= name.len() { return name[0..head].clone() }
     name[0..name.floor_char_boundary(first_len(name))].clone()
 }
 

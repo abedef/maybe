@@ -52,6 +52,7 @@ priv struct Found {
 }
 
 /// Puts what was found into the book, in the order of the transactions' ids, which `Book` relies on.
+/// Every row of `tags` belongs to one of `rows`: the tables see to that.
 priv fn record_found(mut book: Book, move found: Found) {
     found.rows.sort_by { x, y => x.entry_id.cmp(y.entry_id) }
     found.tags.sort_by { x, y => x.entry_id.cmp(y.entry_id).then(x.tag_id.cmp(y.tag_id)) }
@@ -60,7 +61,6 @@ priv fn record_found(mut book: Book, move found: Found) {
         let details = Details { note: r.note.clone() }
         if r.category_id is .Some(n) { details.category = .Some(CategoryId { n }) }
         if r.merchant_id is .Some(n) { details.merchant = .Some(MerchantId { n }) }
-        while next < found.tags.len() && found.tags[next].entry_id < r.entry_id { next += 1 }
         while next < found.tags.len() && found.tags[next].entry_id == r.entry_id {
             details.tags.push(TagId { n: found.tags[next].tag_id })
             next += 1
@@ -91,24 +91,22 @@ priv fn find_of(tx: sql.Tx, transactions: [i64]) -> Found needs { sql.Db } fails
     found
 }
 
+/// The transactions of one category. Their tags are left out: no call that asks by category reads them.
 priv fn find_in(tx: sql.Tx, category: i64, mut found: Found) needs { sql.Db } fails { sql.Error } {
     found.rows.append_move(tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE category_id = $category")?)
-    found.tags.append_move(tx.query_as<AssignmentTagRow>(sql"SELECT t.entry_id, t.tag_id FROM assignments a JOIN assignment_tags t ON t.entry_id = a.entry_id WHERE a.category_id = $category")?)
 }
 
+/// The transactions with one tag, and of their tags that one alone.
 priv fn find_tagged(tx: sql.Tx, tag: i64) -> Found needs { sql.Db } fails { sql.Error } {
     Found {
         rows: tx.query_as<AssignmentRow>(sql"SELECT a.entry_id, a.category_id, a.merchant_id, a.note FROM assignment_tags t JOIN assignments a ON a.entry_id = t.entry_id WHERE t.tag_id = $tag")?
-        // By way of `assignments`: joined to itself, `assignment_tags` is walked whole.
-        tags: tx.query_as<AssignmentTagRow>(sql"SELECT o.entry_id, o.tag_id FROM assignment_tags t JOIN assignments a ON a.entry_id = t.entry_id JOIN assignment_tags o ON o.entry_id = a.entry_id WHERE t.tag_id = $tag")?
+        tags: tx.query_as<AssignmentTagRow>(sql"SELECT entry_id, tag_id FROM assignment_tags WHERE tag_id = $tag")?
     }
 }
 
+/// The transactions from one merchant, without their tags.
 priv fn find_from(tx: sql.Tx, merchant: i64) -> Found needs { sql.Db } fails { sql.Error } {
-    Found {
-        rows: tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE merchant_id = $merchant")?
-        tags: tx.query_as<AssignmentTagRow>(sql"SELECT t.entry_id, t.tag_id FROM assignments a JOIN assignment_tags t ON t.entry_id = a.entry_id WHERE a.merchant_id = $merchant")?
-    }
+    Found { rows: tx.query_as<AssignmentRow>(sql"SELECT entry_id, category_id, merchant_id, note FROM assignments WHERE merchant_id = $merchant")? }
 }
 
 /// Which of these transactions the ledger has.
@@ -128,7 +126,8 @@ priv fn existing(tx: sql.Tx, asked: [i64]) -> Vec<i64> needs { sql.Db } fails { 
 
 /// Reads into a `Book`, which then does the deciding, what one call needs: the categories, tags and
 /// merchants, of what is recorded about transactions only `which`, and of the ledger's
-/// transactions only whether those in `asked` exist.
+/// transactions only whether those in `asked` exist. The book is not the whole truth: it is for the
+/// one call, and thrown away after it.
 priv fn load(tx: sql.Tx, which: Which, asked: [i64]) -> Book needs { sql.Db } fails { Refusal } {
     try {
         let book = shelf(tx)?

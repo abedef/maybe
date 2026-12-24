@@ -201,3 +201,15 @@ test "the narrow pictures show the hard names: the list, then a deletion beside 
         assert crowded(d) == Vec<str>.new()
     }
 }
+
+test "a badge shows the first character as a person sees it" {
+    // A family is three people joined by zero-width joiners, a flag is two letters, and an accent can
+    // come after its letter: each is one character to look at.
+    let family = "👨‍👩‍👧"
+    let flag = "🇩🇪"
+    let accented = std.text.from_utf8_slice([0x65, 0xcc, 0x81]) ?? "?"
+    assert family.len() == 18 && flag.len() == 8 && accented.len() == 3
+    assert initial("Food") == "F" && initial("é") == "é" && initial("🍕 Pizza") == "🍕" && initial("م") == "م"
+    assert initial("$family Family") == family && initial("${flag}Berlin") == flag && initial("${accented}clair") == accented
+    assert initial("W") == "W" && initial("日本") == "日"
+}
