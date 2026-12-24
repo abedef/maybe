@@ -1,0 +1,27 @@
+name: macOS
+
+on:
+  push:
+    paths:
+      - "macos/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build
+        run: swift build 2>&1 | grep -E "error|warning: (unused|var)|Compiling|Build" | tail -80; exit ${PIPESTATUS[0]}
+      - name: Test
+        run: swift test 2>&1 | grep -vE "^Test Case.*(started|passed)|Compiling" | tail -80; exit ${PIPESTATUS[0]}
