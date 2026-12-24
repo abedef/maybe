@@ -1,5 +1,6 @@
 import AppKit
 import LedgerCore
+import ScreenCaptureKit
 import SwiftUI
 
 /// Draws the app's own windows, filled with demo data, into PNG files and quits. Set
@@ -33,7 +34,7 @@ enum Screenshots {
         func accountID(_ kind: AccountKind) -> String? { book.sortedAccounts.first { $0.kind == kind }?.id }
         func snap(_ name: String, _ target: NSWindow? = nil) async throws {
             try await settle()
-            try save(target ?? window.attachedSheet ?? window, folder.appending(path: name + ".png"))
+            try await save(target ?? window.attachedSheet ?? window, folder.appending(path: name + ".png"))
         }
 
         for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
@@ -69,14 +70,14 @@ enum Screenshots {
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
             settings.title = "Settings"
             settings.isReleasedWhenClosed = false
-            settings.orderFront(nil)
+            settings.makeKeyAndOrderFront(nil)
             try await snap(name, settings)
             settings.close()
         }
         let welcome = NSWindow(contentViewController: NSHostingController(rootView: WelcomeView().environment(model).frame(width: 900, height: 600)))
         welcome.title = "Perhaps"
         welcome.isReleasedWhenClosed = false
-        welcome.orderFront(nil)
+        welcome.makeKeyAndOrderFront(nil)
         try await snap("welcome", welcome)
     }
 
@@ -100,13 +101,21 @@ enum Screenshots {
 
     private static func settle() async throws { try await Task.sleep(for: .milliseconds(1200)) }
 
-    private static func save(_ window: NSWindow, _ url: URL) throws {
-        // The frame view includes the title bar and toolbar.
-        guard let view = window.contentView?.superview ?? window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw LedgerError("Could not draw \(url.lastPathComponent).")
+    /// Only a real capture includes the glass sidebar and toolbar. Capturing the app's own windows needs no permission.
+    private static func save(_ window: NSWindow, _ url: URL) async throws {
+        let content = try await SCShareableContent.currentProcess
+        guard let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+            throw LedgerError("Could not find the window for \(url.lastPathComponent).")
         }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw LedgerError("Could not write \(url.lastPathComponent).") }
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(window.frame.width * 2)
+        configuration.height = Int(window.frame.height * 2)
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration)
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw LedgerError("Could not write \(url.lastPathComponent).")
+        }
         try png.write(to: url)
     }
 }

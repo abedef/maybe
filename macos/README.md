@@ -55,6 +55,8 @@ Anthropic workspace. To make one, run `./setup-signing.sh` once per Mac, then `.
 with a Secure Enclave, Full Security and System Integrity Protection. `Perhaps.entitlements` lists what the app asks
 Apple for. The chat's model, Claude Opus 5.6, needs 30-day data retention in that workspace. Other builds need the user's own API key, in Settings > Claude.
 
+![A chat with Claude, with sample data](docs/screenshots/chat.png)
+
 ## Shortcuts
 
 Perhaps has actions for the Shortcuts app, Spotlight and Siri, in place of the Rails app's web API: Get
