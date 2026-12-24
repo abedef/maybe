@@ -2,7 +2,7 @@ import LedgerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Walks a CSV file through columns, bad rows and names before anything is added.
+/// Walks a CSV file or a PDF statement through columns, bad rows and names before anything is added.
 struct ImportView: View {
     private enum Step: Int, CaseIterable {
         case file, columns, names, rows
@@ -19,6 +19,11 @@ struct ImportView: View {
     @State private var shownRows = ShownRows.all
     /// Kept to read the file again with other choices.
     @State private var text = ""
+    @State private var isReading = false
+    /// The statement's own balances agree with its rows.
+    @State private var addsUp = false
+    @State private var lockedFile: URL?
+    @State private var password = ""
 
     init(snapshot: Snapshot) { self.snapshot = snapshot }
 
@@ -43,7 +48,7 @@ struct ImportView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Import CSV").font(.title3.weight(.semibold))
+                Text("Import File").font(.title3.weight(.semibold))
                 Spacer()
                 // A recognized bank file has fewer steps, so the total waits for the file.
                 Text(draft == nil ? step.title : "Step \(position + 1) of \(steps.count): \(step.title)").foregroundStyle(.secondary)
@@ -120,31 +125,45 @@ struct ImportView: View {
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 480)
+            .disabled(isReading)
             Text(explanation).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let draft {
                 Label("\(draft.fileName), \(draft.rows.count) rows", systemImage: "doc.text").font(.headline)
                 if let bank = draft.bank {
                     VStack(spacing: 6) {
                         Label("Recognized as \(bank)", systemImage: "checkmark.circle").foregroundStyle(Color.gain)
-                        Button("Match the Columns Myself") { read(draft.fileName, recognizesBanks: false) }.buttonStyle(.link)
+                        if addsUp { Label("The rows add up to the closing balance", systemImage: "checkmark.circle").foregroundStyle(Color.gain) }
+                        ForEach(draft.warnings, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary) }
+                        if !text.isEmpty { Button("Match the Columns Myself") { read(draft.fileName, recognizesBanks: false) }.buttonStyle(.link) }
                     }
                 } else if draft.isRemembered {
                     Label("Columns set up as last time", systemImage: "checkmark.circle").foregroundStyle(Color.gain)
                 }
             }
-            Button(draft == nil ? "Choose File…" : "Choose Another File…", action: chooseFile).controlSize(.large)
+            if isReading {
+                ProgressView("Reading the statement…")
+                Text("A scanned statement can take a minute the first time.").font(.callout).foregroundStyle(.secondary)
+            } else if let lockedFile {
+                Text("\(lockedFile.lastPathComponent) has a password.")
+                HStack {
+                    SecureField("Password", text: $password).textFieldStyle(.roundedBorder).frame(width: 220).onSubmit { readStatement(lockedFile) }
+                    Button("Open") { readStatement(lockedFile) }.disabled(password.isEmpty)
+                }
+            }
+            Button(draft == nil ? "Choose File…" : "Choose Another File…", action: chooseFile).controlSize(.large).disabled(isReading)
             if let problem { Text(problem).foregroundStyle(Color.loss) }
         }
         .padding(30)
         .onChange(of: kind) {
             draft = nil
             problem = nil
+            lockedFile = nil
         }
     }
 
     private var explanation: String {
         switch kind {
-        case .transactions: return "Bank or card transactions. Files from the major Canadian banks need no setup; others need a date and an amount."
+        case .transactions: return "Bank or card transactions. Files from the major Canadian banks need no setup; others need a date and an amount. RBC statements can be PDFs, which are read on this Mac."
         case .trades: return "Purchases and sales of securities. Needs a date, ticker, quantity and price."
         case .accounts: return "A list of accounts with their balances. Needs a name and a balance."
         case .mint: return "A transactions export from Mint."
@@ -155,7 +174,10 @@ struct ImportView: View {
         let panel = NSOpenPanel()
         // Some CSV files arrive named .xls.
         panel.allowedContentTypes = [.commaSeparatedText, .tabSeparatedText, .plainText] + [UTType("com.microsoft.excel.xls")].compactMap { $0 }
+        if kind == .transactions { panel.allowedContentTypes.append(.pdf) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        (addsUp, lockedFile, password) = (false, nil, "")
+        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true { return readStatement(url) }
         do {
             let data = try Data(contentsOf: url)
             guard !data.starts(with: [0xD0, 0xCF, 0x11, 0xE0]) else { throw LedgerError("This is an Excel workbook. Save it as CSV first.") }
@@ -168,6 +190,24 @@ struct ImportView: View {
         } catch {
             draft = nil
             problem = error.localizedDescription
+        }
+    }
+
+    private func readStatement(_ url: URL) {
+        (draft, problem, text, isReading) = (nil, nil, "", true)
+        let password = self.password.isEmpty ? nil : self.password
+        Task {
+            defer { isReading = false }
+            do {
+                let statement = try await StatementReader.read(url, password: password)
+                draft = try ImportDraft(fileName: url.lastPathComponent, statement: statement, book: book)
+                addsUp = statement.addsUp
+                lockedFile = nil
+            } catch is StatementReader.LockedPDF {
+                lockedFile = url
+            } catch {
+                problem = error.localizedDescription
+            }
         }
     }
 

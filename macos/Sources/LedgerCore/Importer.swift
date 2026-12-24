@@ -533,17 +533,29 @@ public struct ImportDraft: Equatable, Sendable {
         // Give new accounts an opening balance, and move openings that would hide older rows.
         for (accountID, entries) in Dictionary(grouping: added, by: \.accountID) {
             let oldest = entries.map(\.date).min()!
-            if let opening = book.openingEntry(accountID: accountID) {
+            let file = accounts.first { $0.value.id == accountID }.flatMap { fileAccounts[$0.key] }
+            if let file, let balance = file.openingBalance, let start = file.openingDate, startsHistory(accountID, start, before: record, book) {
+                let first = book.entries.all.filter { $0.accountID == accountID && $0.valuation != .openingAnchor }.map(\.date).min() ?? oldest
+                try book.setOpeningBalance(accountID: accountID, balance: balance, date: min(start, first) - 1, today: today)
+                book.accounts.update(accountID) { $0.firstStatement = start }
+            } else if let opening = book.openingEntry(accountID: accountID) {
                 if oldest <= opening.date { book.entries.update(opening.id) { $0.date = oldest - 1 } }
             } else if book.accounts[accountID]?.importID == record.id {
-                let file = accounts.first { $0.value.id == accountID }.flatMap { fileAccounts[$0.key] }
-                let date = min(file?.openingDate ?? oldest - 1, oldest - 1)
-                try book.setOpeningBalance(accountID: accountID, balance: file?.openingBalance ?? 0, date: date, today: today)
+                try book.setOpeningBalance(accountID: accountID, balance: file?.openingBalance ?? 0, date: oldest - 1, today: today)
             }
         }
         book.applyActiveRules(only: Set(added.map(\.id)))
         book.autoMatchTransfers(rates: RateTable(book.rates.all))
         return record
+    }
+
+    /// Whether a statement comes before everything else in an account, so that the account starts at its opening balance.
+    /// Accounts that the user made by hand keep the opening balance they were given.
+    private func startsHistory(_ accountID: String, _ start: Day, before record: ImportRecord, _ book: Book) -> Bool {
+        guard let account = book.accounts[accountID], account.importID != nil else { return false }
+        // A card statement has purchases from before its period, so the dates of its rows can't tell.
+        if let first = account.firstStatement { return start < first }
+        return book.entries.all.allSatisfy { $0.accountID != accountID || $0.importID == record.id || $0.valuation != nil || $0.date >= start }
     }
 
     private func currency(_ row: Row) -> String { row[.currency].isEmpty ? defaultCurrency : row[.currency].uppercased() }

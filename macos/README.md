@@ -57,7 +57,7 @@ saved in the ledger file.
 
 ## Importing bank files
 
-File > Import CSV reads the transaction files of these banks without any setup: RBC, TD, Scotiabank, BMO, CIBC,
+File > Import File reads the transaction files of these banks without any setup: RBC, TD, Scotiabank, BMO, CIBC,
 National Bank, Desjardins, Tangerine, Simplii, EQ Bank and PC Financial. RBC's credit card layout was checked against
 a real file. The others come from published descriptions, so check the first import against the bank's website. An RBC file can hold all your accounts at once.
 
@@ -67,6 +67,11 @@ a real file. The others come from published descriptions, so check the first imp
 - Rows that are in the account already are left out, and you can turn them back on. A row matches a transaction of the
   same amount on the same day, or up to three days apart if the names are alike or one came from a PDF and the other
   from a CSV. The side of a transfer you added by hand matches up to four days apart. Other rows of the same amount within three days are pointed out but still imported.
+
+RBC statements can also be PDFs. They are read on the Mac: PDFKit gives the text and its positions, and Vision reads
+scanned pages. Nothing is sent anywhere. The app checks that the rows lead from the statement's opening balance to its
+closing balance, and warns before you import if they don't. The credit card layout was checked against a real
+statement; the bank account layout has only been tried on invented ones.
 
 ## Claude
 
