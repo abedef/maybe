@@ -1,0 +1,150 @@
+/// The adapter against answers recorded from the real server on 2026-12-24 (`recorded/`), except
+/// `rate_limited.json`, which was rebuilt from the message the server gave (see the README).
+/// Nothing here uses the network.
+namespace rates.frankfurter
+
+priv const FIRST: i64 = 20_804
+priv const TODAY: i64 = 20_811
+priv const TARGET: str = "/v2/rates?base=EUR&quotes=USD,GBP,JPY,BTC&from=2026-12-17&to=2026-12-24"
+
+priv fn recorded(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for folder in ["rates/frankfurter/recorded", "frankfurter/recorded", "recorded"] {
+        if std.sys.Fs.exists("$folder/$name")? { return std.sys.Fs.read_text("$folder/$name")? }
+    }
+    std.sys.Fs.read_text(name)?
+}
+
+priv fn codes(names: [str]) -> Vec<money.Code> needs { money.Currencies } fails { money.UnknownCurrency } { [money.Code.of(n)? for n in names] }
+
+priv fn answer(target: str, status: u16, body: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on(.Get, .Target { target: target.clone() }, status, body)
+}
+
+test "recorded rates become exact quotes" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
+        answer(TARGET, 200, recorded("rates.json")?)
+        let quotes = rates.Source.between(money.Code.of("EUR")?, codes(["USD", "GBP", "JPY", "BTC"])?, FIRST, TODAY)?
+        assert quotes.len() == 31
+        for q in quotes { assert q.from.to_str() == "EUR" && q.day >= FIRST && q.day <= TODAY && q.origin == .Fetched }
+        let shown = ["${q.day} ${q.to.to_str()} ${q.rate.value().to_str()}" for q in quotes if q.day == FIRST || q.day == TODAY]
+        assert shown == ["20804 BTC 0.000023575", "20804 GBP 0.83731", "20804 JPY 173.3", "20804 USD 1.0699", "20811 GBP 0.83652", "20811 JPY 172.96", "20811 USD 1.0689"]
+        assert [r.url.clone() for r in http.ClientStubCtrl.requests()] == ["$HOST$TARGET"]
+    }
+}
+
+test "the currencies served are the ones we know too" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        let served = rates.Source.serves()?
+        assert served.len() == 164
+        for c in codes(["EUR", "USD", "BTC", "IRR"])? { assert served.contains(c) }
+        for c in codes(["SLL", "BGN"])? { assert !served.contains(c) }
+    }
+}
+
+test "an import from recorded answers fills a file, and doing it again changes nothing" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 200, recorded("rates.json")?)
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        provide { sql.sqlite.Memory, rates.Quotes.Sqlite } {
+            sql.migrate(rates.migrations())?
+            let eur = money.Code.of("EUR")?
+            let order = rates.Order { base: eur, wanted: codes(["USD", "GBP", "JPY", "BTC", "SLL"])?, first: TODAY, last: TODAY }
+            assert rates.import(order)? == rates.Report { saved: rates.Saved { written: 31 }, requests: 1, unserved: codes(["SLL"])?, silent: [] }
+            // The 17th is a week old and settled, so only the seven days after it are asked for.
+            assert rates.import(order)?.saved == rates.Saved { unchanged: 27 }
+            let urls = [r.url.clone() for r in http.ClientStubCtrl.requests() if r.url.contains("/rates?")]
+            assert urls == ["$HOST$TARGET", "$HOST${TARGET.replace("12-17", "12-18")}"]
+            provide { rates.Rates.Over(eur) } {
+                // The server had no bitcoin rate for the 24th yet.
+                let btc = rates.Rates.rate(eur, money.Code.of("BTC")?, TODAY)?
+                assert btc.age() == 1 && btc.rate() is .Some(_)
+                assert rates.Rates.rate(eur, money.Code.of("USD")?, TODAY)?.age() == 0
+            }
+        }
+    }
+}
+
+priv fn failure(body: str, status: u16) -> Option<rates.SourceError> needs { http.ClientStubCtrl, rates.Source, money.Currencies } fails { money.UnknownCurrency } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on(.Get, .Any, status, body)
+    (try rates.Source.between(money.Code.of("EUR")?, codes(["USD"])?, 1, 2)).err()
+}
+
+priv fn row(date: str, quote: str, rate: str) -> str {
+    let q = "\""
+    "[{${q}date$q:${q}$date$q,${q}base$q:${q}EUR$q,${q}quote$q:${q}$quote$q,${q}rate$q:$rate}]"
+}
+
+test "every way the server can fail has a name" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
+        assert (try rates.Source.serves()).err() is .Some(rates.SourceError.Unreachable { .. })
+        assert failure(recorded("invalid_currency.json")?, 422)? == .Some(rates.SourceError.Refused { status: 422, reason: "invalid currency: ZZZ" })
+        let limit = "rate limited: ranges starting before 2021 are limited to 10 requests per minute per IP"
+        assert failure(recorded("rate_limited.json")?, 429)? == .Some(rates.SourceError.Busy { wait: .None, reason: limit.clone() })
+        // When it says how long to stay away, that is passed on.
+        let headers = http.ClientHeaders.new()
+        headers.set("Retry-After", "17")?
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute { matcher: .Any, reply: .Ok { status: 429, headers, body: std.bytes.of_str(recorded("rate_limited.json")?) } })
+        assert (try rates.Source.between(money.Code.of("EUR")?, codes(["USD"])?, 1, 2)).err() == .Some(rates.SourceError.Busy { wait: .Some(17), reason: limit })
+        assert failure("<html>busy</html>", 503)? == .Some(rates.SourceError.Refused { status: 503, reason: "<html>busy</html>" })
+        for (body, start) in [
+            ("<html>", "rates, at byte"),
+            ("{}", "rates, at byte"),
+            (row("2026-12-1", "USD", "1.1"), "row 1 has a bad date"),
+            (row("2026-12-01", "ZZZ", "1.1"), "currency ZZZ"),
+            (row("2026-12-01", "USD", "0"), "row 1 has the rate 0"),
+            (row("2026-12-01", "USD", "-1"), "row 1 has the rate -1"),
+            (row("2026-12-01", "USD", "null"), "row 1 has a bad"),
+        ] {
+            let failed = failure(body, 200)?
+            assert failed is .Some(rates.SourceError.Unreadable { .. })
+            if failed is .Some(rates.SourceError.Unreadable { reason }) { assert (body.clone(), reason.starts_with(start)) == (body.clone(), true) }
+        }
+        assert failure(recorded("no_rates.json")?, 200)?.is_none()
+    }
+}
+
+test "a number is read from its digits, in plain or exponent form" {
+    provide { rates.AllCurrencies } {
+        for (text, kept) in [("0.1", "0.1"), ("2.3161e-05", "0.000023161"), ("2167579", "2167579"), ("1.00000000000049999", "1"), ("1.07490", "1.0749")] {
+            assert read_rates(row("2026-12-01", "USD", text))?[0].rate.value().to_str() == kept
+        }
+    }
+}
+
+/// A clock on which the server relents while we sleep: after any wait it answers with `rates`.
+priv layer Relenting(move currencies: str, move rates: str): std.sys.Clock needs { std.sys.Clock, http.ClientStubCtrl } {
+    fn sleep(d: std.time.Duration) {
+        std.sys.Clock.sleep(d)
+        http.ClientStubCtrl.clear_routes()
+        answer("/v2/currencies", 200, currencies)
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 200, rates)
+    }
+    ..
+}
+
+test "an import that meets the recorded rate limit waits a minute, asks again and finishes" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter, balance.Calendar.Fixed(TODAY), rates.Quotes.Memory } {
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 429, recorded("rate_limited.json")?)
+        provide { std.sys.Clock.Test, Relenting(recorded("currencies.json")?, recorded("rates.json")?) } {
+            let order = rates.Order { base: money.Code.of("EUR")?, wanted: codes(["USD", "GBP", "JPY", "BTC"])?, first: TODAY, last: TODAY }
+            assert rates.import(order)? == rates.Report { saved: rates.Saved { written: 31 }, requests: 2, waited: 60 }
+            assert std.sys.Clock.Test.reading() == 60_000_000_000
+            let urls = [r.url.clone() for r in http.ClientStubCtrl.requests() if r.url.contains("/rates?")]
+            assert urls == ["$HOST$TARGET", "$HOST$TARGET"]
+        }
+    }
+}
+
+test "of an answer that is not JSON the first 200 bytes are kept, whole characters only" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
+        let long = std.text.join(["0123456789" for _ in 0..30], "")
+        assert failure(long, 503)? == .Some(rates.SourceError.Refused { status: 503, reason: long[..200].clone() })
+        // The 200th byte is inside the last "é": it is left out, not cut in two.
+        let accented = "x${std.text.join(["é" for _ in 0..150], "")}"
+        assert failure(accented, 503)? == .Some(rates.SourceError.Refused { status: 503, reason: accented[..199].clone() })
+    }
+}

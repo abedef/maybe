@@ -1,0 +1,160 @@
+/// What a reviewer tried in order to break it: days and rates at and past their bounds, rates that
+/// were worked out and typed back in, and both stores on harsher generated work.
+namespace rates
+
+/// Run against both stores.
+priv fn check_edges() needs { Rates, Quotes, money.Currencies, std.test.Asserts } fails { Refusal, std.Overflow } {
+    let (eur, usd, gbp, jpy, cad) = (code("EUR"), code("USD"), code("GBP"), code("JPY"), code("CAD"))
+    assert Quotes.put(quotes(["EUR/USD 1 0.00000001", "EUR/GBP 1 100000000", "EUR/JPY 3 150"]))? == Saved { written: 3 }
+
+    // A cross of the two extremes lies far outside what a quote may be. It is an answer, but it
+    // cannot be typed back in as a quote: the file could not be read again and a cross of it would
+    // not fit. Neither store takes it, and neither is changed.
+    let .Some(tiny) = Rates.rate(gbp, usd, 1)?.rate() else { assert false; return }
+    let .Some(huge) = Rates.rate(usd, gbp, 1)?.rate() else { assert false; return }
+    assert tiny.value().to_str() == "0.0000000000000001" && huge.value().to_str() == "10000000000000000"
+    assert !tiny.is_quotable() && !huge.is_quotable() && at("0.00000001").is_quotable() && at("100000000").is_quotable() && Rate.ONE.is_quotable()
+    assert (try Rates.enter(jpy, cad, 2, tiny)).err() == .Some(Refusal.Unquotable { rate: tiny })
+    assert (try Rates.enter(eur, cad, 2, huge)).err() == .Some(Refusal.Unquotable { rate: huge })
+    assert (try Quotes.put([quote("EUR/CAD 2 1.5"), Quote { rate: tiny, ..quote("EUR/CAD 3 1") }])).err() == .Some(Refusal.Unquotable { rate: tiny })
+    assert asked("JPY", "CAD", 5)? == "missing" && asked("EUR", "CAD", 5)? == "missing" && asked("CAD", "JPY", 5)? == "missing"
+    assert Quotes.history(Pair.of(eur, cad), FIRST_DAY, LAST_DAY)?.is_empty() && Quotes.history(Pair.of(jpy, cad), FIRST_DAY, LAST_DAY)?.is_empty()
+    // An inverse that is itself within bounds can be typed.
+    let .Some(turned) = Rates.rate(jpy, eur, 3)?.rate() else { assert false; return }
+    Rates.enter(jpy, cad, 3, turned)?
+    assert asked("JPY", "CAD", 3)? == "0.006666666666667 quoted" && asked("CAD", "JPY", 3)? == "150 inverted"
+
+    // One day may be any day at all.
+    assert asked("EUR", "JPY", std.i64.MAX)? == "150 quoted, day 3, ${std.i64.MAX - 3} old"
+    assert asked("EUR", "JPY", std.i64.MIN)? == "missing" && asked("EUR", "JPY", LAST_DAY + 1)? == "150 quoted, day 3, ${LAST_DAY - 2} old"
+    // A range has only days a ledger has, so it cannot be asked for more than 300 years of them.
+    for (first, last, bad) in [(FIRST_DAY - 1, 5i64, FIRST_DAY - 1), (5, LAST_DAY + 1, LAST_DAY + 1), (std.i64.MIN, std.i64.MAX, std.i64.MIN), (std.i64.MAX, std.i64.MAX, std.i64.MAX)] {
+        assert (try Rates.daily(eur, jpy, first, last)).err() == .Some(Refusal.BadDay { day: bad })
+        assert (try Rates.daily(eur, eur, first, last)).err() == .Some(Refusal.BadDay { day: bad })
+    }
+    assert Rates.daily(eur, jpy, std.i64.MAX, std.i64.MIN)?.is_empty()
+    let whole = Rates.daily(eur, jpy, FIRST_DAY, LAST_DAY)?
+    assert whole.len() == (LAST_DAY - FIRST_DAY + 1).to_u64() && whole[0] == .Missing && told(whole[whole.len() - 1]) == "150 quoted, day 3, ${LAST_DAY - 3} old"
+
+    // A series is a range: two points that are an eternity apart are refused, not worked through.
+    let far = [Point { day: std.i64.MIN, amount: dec("1") }, Point { day: std.i64.MAX, amount: dec("1") }]
+    let refused = try { convert_series(far, eur, jpy)?; -1 } catch { Refusal.BadDay { day } => day, _ => ? }
+    assert refused == std.i64.MIN
+    let ends = convert_series([Point { day: LAST_DAY, amount: dec("2") }, Point { day: FIRST_DAY, amount: dec("2") }, Point { day: LAST_DAY, amount: dec("-0.00003") }], eur, jpy)?
+    assert ends.points == [Point { day: LAST_DAY, amount: dec("300") }, Point { day: LAST_DAY, amount: dec("-0.0045") }] && ends.missing == [FIRST_DAY] && ends.oldest == LAST_DAY - 3
+}
+
+test "edges: quotes in memory" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } { check_edges()? }
+    }
+}
+
+test "a quote from before 1970 has an age on the last day there is" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD -5 1.25", "EUR/GBP $FIRST_DAY 0.8"]))?
+            assert asked("EUR", "USD", std.i64.MAX - 5)? == "1.25 quoted, day -5, ${std.i64.MAX} old"
+            assert asked("EUR", "USD", std.i64.MAX - 6)? == "1.25 quoted, day -5, ${std.i64.MAX - 1} old"
+            assert asked("USD", "EUR", std.i64.MAX)? == "0.8 inverted, day -5, ${std.i64.MAX} old"
+            assert asked("GBP", "USD", std.i64.MAX)? == "1.5625 crossed, day $FIRST_DAY, ${std.i64.MAX} old"
+            assert Rates.rate(code("EUR"), code("USD"), std.i64.MAX)?.within(std.i64.MAX) != .Missing
+        }
+    }
+}
+
+test "edges: quotes in SQLite" {
+    provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+        sql.migrate(migrations())?
+        provide { Rates.Over(code(PIVOT)) } { check_edges()? }
+    }
+}
+
+test "an amount too large for its new currency is an overflow, and a tiny one is zero" {
+    let most = dec("79228162514264337593543950335")
+    assert (try at("100000000").convert(most)).is_err() && (try at("1.0000000000001").convert(most)).is_err()
+    assert at("0.00000001").convert(most)? == dec("792281625142643375935.4395")
+    assert at("1.5").convert(dec("-0.00003"))? == dec("0") && at("3").convert(dec("0.0000000000000000000000000001"))? == dec("0")
+    assert at("1.5").convert(dec("-0.00004"))? == dec("-0.0001")
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD 1 100000000"]))?
+            let failed = try { convert(money.Money.new(most, code("EUR")), code("USD"), 1)?; "" } catch { std.Overflow { .. } => "overflow", _ => ? }
+            assert failed == "overflow"
+        }
+    }
+}
+
+priv const HARSH_NAMES: [str; 5] = ["EUR", "USD", "GBP", "JPY", "BTC"]
+priv const HARSH_RATES: [str; 7] = ["0.00000001", "100000000", "1", "0.3333333333333", "99999999.99999", "1.25", "0.000023575"]
+
+/// Generated work at the bounds: extreme rates, days at and past both ends, rates worked out and
+/// typed back in, and everything it answered or was refused.
+priv fn harsh_session(seed: u64) -> Vec<str> needs { Quotes, Rates, money.Currencies } {
+    let t = std.tape.fresh(seed)
+    let ends: Vec<i64> = [FIRST_DAY - 1, FIRST_DAY, 0, 5, LAST_DAY - 1, LAST_DAY, LAST_DAY + 1]
+    let out: Vec<str> = []
+    for _ in 0..60 {
+        // The pivot comes up more often, so that there is something to cross through.
+        let from = code(HARSH_NAMES[if t.pick(3) == 0 { 0 } else { t.pick(5) }])
+        let to = code(HARSH_NAMES[t.pick(5)])
+        let day = if t.pick(4) == 0 { ends[t.pick(ends.len())] } else { t.int_span(1, 4) }
+        match t.pick(6) {
+            0 | 1 => {
+                let given = [Quote { from, to, day: day + i, rate: at(HARSH_RATES[t.pick(7)]), origin: if t.pick(3) == 0 { .Manual } else { .Fetched } } for i in 0..t.int_span(1, 3)]
+                out.push(std.text.show(try Quotes.put(given)))
+            }
+            2 => out.push(std.text.show(try Rates.forget(from, to, day)))
+            3 => {
+                // Whatever the two are worth in each other is typed in for another pair.
+                let other = code(HARSH_NAMES[t.pick(5)])
+                if (try Rates.rate(from, to, day)) is .Ok(a) && a.rate() is .Some(rate) { out.push(std.text.show(try Rates.enter(from, other, day, rate))) }
+            }
+            4 => out.push(std.text.show(try Quotes.history(Pair.of(from, to), day, day + t.int_span(-2, 6))))
+            _ => {
+                let range = try Rates.daily(from, to, day, day + t.int_span(-1, 4))
+                match range {
+                    .Ok(answers) => out.push(std.text.join([told(a) for a in answers], "; "))
+                    .Err(why) => out.push(std.text.show(why))
+                }
+                out.push(std.text.show(try Rates.rate(from, to, day)))
+            }
+        }
+    }
+    out
+}
+
+test "edges: both stores answer harsh generated work alike" {
+    let refused: u64 = 0
+    let crossed: u64 = 0
+    let unquotable: u64 = 0
+    let inverted: u64 = 0
+    for seed in 0u64..40 {
+        let memory = provide { AllCurrencies, Quotes.Memory } {
+            provide { Rates.Over(code(PIVOT)) } { harsh_session(seed) }
+        }
+        let file = provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+            sql.migrate(migrations())?
+            provide { Rates.Over(code(PIVOT)) } { harsh_session(seed) }
+        }
+        assert (seed, memory.clone()) == (seed, file)
+        for line in memory {
+            if line.contains("Refusal") { refused += 1 }
+            if line.contains("Unquotable") { unquotable += 1 }
+            if line.contains("rossed") { crossed += 1 }
+            if line.contains("nverted") { inverted += 1 }
+        }
+    }
+    // The sessions do reach refusals and derived rates; otherwise they would prove little.
+    assert refused > 100 && crossed > 30 && inverted > 40 && unquotable > 0
+}
+
+test "the first and the last day are the ledger's: 1900-01-01 and 2199-12-31" {
+    assert FIRST_DAY == std.time.days_from_civil(std.time.parse_date("1900-01-01")?)
+    assert LAST_DAY == std.time.days_from_civil(std.time.parse_date("2199-12-31")?)
+    provide { AllCurrencies, Quotes.Memory } {
+        assert Quotes.put(quotes(["EUR/USD -25567 1.1", "EUR/USD 84005 1.2"]))? == Saved { written: 2 }
+        assert (try Quotes.put(quotes(["EUR/USD -25568 1.1"]))).err() == .Some(Refusal.BadDay { day: -25_568 })
+        assert (try Quotes.put(quotes(["EUR/USD 84006 1.1"]))).err() == .Some(Refusal.BadDay { day: 84_006 })
+    }
+}

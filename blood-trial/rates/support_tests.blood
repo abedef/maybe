@@ -1,0 +1,44 @@
+namespace rates
+
+// Builders the test files share.
+
+priv fn code(name: str) -> money.Code needs { money.Currencies } { money.Code.of(name) ?? money.DEFAULT_CURRENCY }
+
+priv fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse_exact(text) ?? decimal.Decimal.ZERO }
+
+priv fn at(text: str) -> Rate { Rate.parse(text) ?? Rate.ONE }
+
+/// `EUR/USD 10 1.25`: on day 10 a euro was worth 1.25 dollars. A `!` at the end makes it manual.
+priv fn quote(line: str) -> Quote needs { money.Currencies, std.test.Asserts } {
+    let w = line.split(" ")
+    assert w.len() >= 3
+    Quote {
+        from: code(w[0][0..3])
+        to: code(w[0][4..7])
+        day: std.num.parse_i64(w[1]) ?? 0
+        rate: at(w[2])
+        origin: if w.len() > 3 { .Manual } else { .Fetched }
+    }
+}
+
+priv fn quotes(lines: [str]) -> Vec<Quote> needs { money.Currencies, std.test.Asserts } { [quote(l) for l in lines] }
+
+/// An answer in one line: `1.25 quoted`, `0.64 crossed, day 10, 3 old`, `same`, `missing`.
+priv fn told(a: Answer) -> str {
+    match a {
+        .Same => "same"
+        .Missing => "missing"
+        .OnDay { rate, route } => "${rate.value().to_str()} ${route_name(route)}"
+        .Carried { rate, route, day, age } => "${rate.value().to_str()} ${route_name(route)}, day $day, $age old"
+    }
+}
+
+priv fn route_name(r: Route) -> str {
+    match r {
+        .Quoted => "quoted"
+        .Inverted => "inverted"
+        .Crossed => "crossed"
+    }
+}
+
+priv fn asked(from: str, to: str, day: i64) -> str needs { Rates, money.Currencies } fails { Refusal } { told(Rates.rate(code(from), code(to), day)?) }

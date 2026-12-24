@@ -1,0 +1,226 @@
+/// Laws of `Rates`, conversion and importing on generated quotes, checked by `verify`, which shrinks
+/// a case that breaks one and prints a replay token.
+namespace rates
+
+priv const TRIALS: u64 = 200
+priv const NAMES: [str; 4] = ["EUR", "USD", "GBP", "JPY"]
+
+/// 13 digits round by at most half of the last: 5e-13 of the value. A cross of two rounded halves, or
+/// a rate and its inverse, can be off by two of those.
+priv fn one_rounding() -> decimal.Decimal { dec("0.00000000000051") }
+priv fn two_roundings() -> decimal.Decimal { dec("0.00000000000102") }
+
+priv fn draw_code(mut t: std.Tape) -> money.Code needs { money.Currencies } { code(NAMES[t.pick(4)]) }
+
+/// From 0.001 to 99,999.
+priv fn draw_rate(mut t: std.Tape) -> Rate {
+    let scale = t.pick(4).to_u8()
+    Rate.nearest(decimal.Decimal.from_i64_scale(t.int_span(1, 99_999), scale) ?? decimal.Decimal.ONE) ?? Rate.ONE
+}
+
+/// Up to 14 quotes between any two of the four currencies, on days 1 to 20.
+priv fn draw_quotes(mut t: std.Tape) -> Vec<Quote> needs { money.Currencies } {
+    let made: Vec<Quote> = []
+    for _ in 0..t.pick(15) {
+        let from = draw_code(mut t)
+        let to = draw_code(mut t)
+        if from != to { made.push(Quote { from, to, day: t.int_span(1, 20), rate: draw_rate(mut t) }) }
+    }
+    made
+}
+
+/// Whether `a` and `b` differ by at most `part` of `b`.
+priv fn near(a: decimal.Decimal, b: decimal.Decimal, part: decimal.Decimal) -> bool fails { std.Overflow } {
+    a.checked_sub(b)?.abs().le(b.abs().checked_mul(part)?)
+}
+
+/// A question about generated quotes.
+priv struct Case { quotes: Vec<Quote>, from: money.Code, to: money.Code, day: i64 }
+
+priv fn draw_case(mut t: std.Tape) -> Case needs { money.Currencies } {
+    Case { quotes: draw_quotes(mut t), from: draw_code(mut t), to: draw_code(mut t), day: t.int_span(0, 24) }
+}
+
+priv fn put_case(mut t: std.Tape) -> Case needs { money.Currencies, Quotes } fails { Refusal } {
+    let c = draw_case(mut t)
+    let _ = Quotes.put(c.quotes)?
+    c
+}
+
+/// The latest of `quotes` between the two on or before `day`, by reading them all.
+priv fn scan(quotes: [Quote], a: money.Code, b: money.Code, day: i64) -> Option<Quote> {
+    let best: Option<Quote> = .None
+    for q in quotes {
+        let is_pair = (q.from == a && q.to == b) || (q.from == b && q.to == a)
+        if is_pair && q.day <= day && (best is .None || (best ?? q).day <= q.day) { best = .Some(q) }
+    }
+    best
+}
+
+/// What one unit of the other currency is worth in `code`, as a fraction.
+priv fn fraction(q: Quote, code: money.Code) -> (decimal.Decimal, decimal.Decimal) {
+    if q.to == code { (q.rate.value(), decimal.Decimal.ONE) } else { (decimal.Decimal.ONE, q.rate.value()) }
+}
+
+test "law: the answer is the latest own quote, or a later cross, and nothing else" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "latest", seed: 21, trials: 600 }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = put_case(mut t)?
+                let pivot = code(PIVOT)
+                let answer = Rates.rate(c.from, c.to, c.day)?
+                if c.from == c.to { return answer == .Same }
+                let own = scan(c.quotes, c.from, c.to, c.day)
+                let one = if c.to == pivot { Option<Quote>.None } else { scan(c.quotes, pivot, c.from, c.day) }
+                let other = if c.from == pivot { Option<Quote>.None } else { scan(c.quotes, pivot, c.to, c.day) }
+                let own_day = if own is .Some(q) { q.day } else { -1 }
+                let cross_day = if one is .Some(a) && other is .Some(b) { std.num.min(a.day, b.day) } else { -1 }
+                let day = std.num.max(own_day, cross_day)
+                if day < 0 { return answer == .Missing }
+                let .Some(rate) = answer.rate() else { return false }
+                // Which day it is from, and how old that makes it.
+                let is_dated = match answer {
+                    .OnDay { .. } => day == c.day
+                    .Carried { day: known, age, .. } => known == day && age == c.day - day && age > 0
+                    _ => false
+                }
+                // The value, checked by multiplying where the implementation divides.
+                let (n, d) = if own_day >= cross_day {
+                    if own is .Some(q) { fraction(q, c.to) } else { return false }
+                } else {
+                    if one is .Some(a) && other is .Some(b) {
+                        let (an, ad) = fraction(a, c.from)
+                        let (bn, bd) = fraction(b, c.to)
+                        (bn.checked_mul(ad)?, an.checked_mul(bd)?)
+                    } else { return false }
+                }
+                is_dated && near(rate.value().checked_mul(d)?, n, one_rounding())?
+            }
+        }
+    }
+}
+
+test "law: a currency is worth exactly 1 of itself, whatever is known" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "same", seed: 22, trials: TRIALS }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = put_case(mut t)?
+                let amount = money.Money.new(decimal.Decimal.from_i64_scale(t.int_span(-1_000_000, 1_000_000), 6)?, c.from)
+                Rates.rate(c.from, c.from, c.day)?.rate() == .Some(Rate.ONE) && convert(amount, c.from, c.day)?.amount == amount
+            }
+        }
+    }
+}
+
+test "law: the two directions are each other's inverse, known on the same day" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "inverse", seed: 23, trials: 600 }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = put_case(mut t)?
+                let there = Rates.rate(c.from, c.to, c.day)?
+                let back = Rates.rate(c.to, c.from, c.day)?
+                if there.rate() is .Some(a) && back.rate() is .Some(b) {
+                    there.age() == back.age() && near(a.value().checked_mul(b.value())?, decimal.Decimal.ONE, two_roundings())?
+                } else {
+                    there == .Missing && back == .Missing
+                }
+            }
+        }
+    }
+}
+
+test "law: what is learned about later days changes nothing" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "no_future", seed: 24, trials: TRIALS }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = draw_case(mut t)
+                let known = [q for q in c.quotes if q.day <= c.day]
+                let _ = Quotes.put(known)?
+                let before = Rates.rate(c.from, c.to, c.day)?
+                let later = [q for q in c.quotes if q.day > c.day]
+                let _ = Quotes.put(later)?
+                let next = Quote { from: code("EUR"), to: code("USD"), day: c.day + 1, rate: draw_rate(mut t) }
+                let _ = Quotes.put([next])?
+                Rates.rate(c.from, c.to, c.day)? == before
+            }
+        }
+    }
+}
+
+test "law: a range answers as each of its days does" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "daily", seed: 25, trials: TRIALS }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = put_case(mut t)?
+                let last = c.day + t.int_span(-1, 12)
+                let one_by_one = [Rates.rate(c.from, c.to, day)? for day in c.day..=last]
+                Rates.daily(c.from, c.to, c.day, last)? == one_by_one
+            }
+        }
+    }
+}
+
+test "law: there and back again is off by no more than the two roundings" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "round_trip", seed: 26, trials: 600 }) { mut t =>
+            provide { Quotes.Memory, Rates.Over(code(PIVOT)) } {
+                let c = put_case(mut t)?
+                let limit = [99i64, 9_999_999, 999_999_999_999_999][t.pick(3)]
+                let start = money.Money.new(decimal.Decimal.from_i64_scale(t.int_span(-limit, limit), 4)?, c.from)
+                let .Some(back) = Rates.rate(c.to, c.from, c.day)?.rate() else { return true }
+                let there = convert(start, c.to, c.day)?
+                let again = convert(there.amount, c.from, c.day)?.amount
+                if c.from == c.to { return again == start }
+                // Half of a last place, turned back; half of a last place; and the two rates.
+                let half = dec("0.00005")
+                let bound = half.checked_mul(back.value())?.checked_add(half)?.checked_add(start.amount.abs().checked_mul(dec("0.0000000000011"))?)?
+                again.amount.checked_sub(start.amount)?.abs().le(bound)
+            }
+        }
+    }
+}
+
+/// Everything stored for the four currencies.
+priv fn everything() -> Vec<Quote> needs { Quotes, money.Currencies } fails { Refusal } {
+    let all: Vec<Quote> = []
+    for i in 0..4u64 {
+        for j in 0..i { all.append_copy(Quotes.history(Pair.of(code(NAMES[i]), code(NAMES[j])), 0, 5000)?) }
+    }
+    all
+}
+
+test "law: importing again, or in two halves, leaves the same rates" {
+    provide { AllCurrencies } {
+        verify.property(.{ name: "import", seed: 27, trials: TRIALS }) { mut t =>
+            // A source has one rate for a day.
+            let drawn = draw_quotes(mut t)
+            let told = [q for q in drawn if q.from == code(PIVOT) && scan(drawn, q.from, q.to, q.day) == .Some(q)]
+            let typed = [Quote { origin: .Manual, ..q } for q in draw_quotes(mut t) if t.pick(3) == 0]
+            let today = t.int_span(1, 30)
+            let first = t.int_span(1, 20)
+            let last = first + t.int_span(0, 15)
+            let middle = t.int_span(first, last)
+            let wanted: Vec<money.Code> = [code("USD"), code("GBP"), code("JPY")]
+            let whole = Order { base: code(PIVOT), wanted: wanted.clone(), first, last }
+            provide { balance.Calendar.Fixed(today), std.sys.Clock.Fixed, Source.Memory(told) } {
+                let once = provide { Quotes.Memory } {
+                    let _ = Quotes.put(typed)?
+                    let r = import(whole)?
+                    let stored = everything()?
+                    let again = import(whole)?
+                    let refreshed = import(Order { refresh: true, wanted: wanted.clone(), ..whole })?
+                    if again.saved.written != 0 || refreshed.saved.written != 0 || everything()? != stored { return false }
+                    if stored.len() < r.saved.written || stored.any({ q => q.origin is .Fetched && q.day > today }) { return false }
+                    stored
+                }
+                let halves = provide { Quotes.Memory } {
+                    let _ = Quotes.put(typed)?
+                    let _ = import(Order { last: middle, wanted: wanted.clone(), ..whole })?
+                    let _ = import(Order { first: middle, wanted: wanted.clone(), ..whole })?
+                    everything()?
+                }
+                once == halves
+            }
+        }
+    }
+}

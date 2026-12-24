@@ -1,0 +1,192 @@
+namespace rates
+
+/// Who said it. A manual rate is never replaced by a fetched one.
+@derive(Copy, Eq, Show)
+pub enum Origin { Fetched, Manual }
+
+/// On `day`, one unit of `from` was worth `rate` units of `to`. Days count from 1970-01-01.
+@derive(Copy, Eq, Show)
+pub struct Quote {
+    pub from: money.Code
+    pub to: money.Code
+    pub day: i64
+    pub rate: Rate
+    pub origin: Origin = .Fetched
+}
+
+/// Two currencies, whichever way round. There is one quote for a pair and day, so the rates of
+/// both directions always come from the same number.
+@derive(Copy, Eq, Hash, Show)
+pub struct Pair { priv low: money.Code, priv high: money.Code }
+
+pub fn Pair.of(a: money.Code, b: money.Code) -> Pair { if a < b { Pair { low: a, high: b } } else { Pair { low: b, high: a } } }
+
+/// Everything a change or a question can be refused for. A rate that is not known is not a refusal:
+/// that is `Answer.Missing`.
+@derive(Eq, Show)
+pub enum Refusal {
+    /// A currency is worth exactly 1 of itself; nothing else can be stored.
+    SameCurrency { code: money.Code }
+    /// Outside the years 1900 to 2199, which are the days the ledger accepts.
+    BadDay { day: i64 }
+    /// A rate that was worked out, not quoted, and lies outside the bounds of a quote (see
+    /// `Rate.is_quotable`). Stored, it could not be crossed with another without losing digits.
+    Unquotable { rate: Rate }
+    Unavailable { detail: str }
+}
+
+/// 1900-01-01 and 2199-12-31, as in `ledger.Day`.
+pub const FIRST_DAY: i64 = -25_567
+pub const LAST_DAY: i64 = 84_005
+
+priv fn check(quotes: [Quote]) fails { Refusal } {
+    for q in quotes {
+        if q.from == q.to { fail .SameCurrency { code: q.from } }
+        if q.day < FIRST_DAY || q.day > LAST_DAY { fail .BadDay { day: q.day } }
+        if !q.rate.is_quotable() { fail .Unquotable { rate: q.rate } }
+    }
+}
+
+/// Days a source was asked about, both included.
+@derive(Copy, Eq, Show)
+pub struct Span { pub first: i64, pub last: i64 }
+
+/// `spans` and `new` as spans that neither overlap nor touch, oldest first. `spans` must be so already.
+priv fn joined(spans: [Span], new: Span) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let whole = new
+    for s in spans {
+        if s.last + 1 < whole.first {
+            out.push(s)
+        } else if s.first <= whole.last + 1 {
+            whole = Span { first: std.num.min(whole.first, s.first), last: std.num.max(whole.last, s.last) }
+        }
+    }
+    out.push(whole)
+    for s in spans { if s.first > whole.last + 1 { out.push(s) } }
+    out
+}
+
+/// `spans` without `day`.
+priv fn parted(spans: [Span], day: i64) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for s in spans {
+        if day < s.first || day > s.last {
+            out.push(s)
+            continue
+        }
+        if s.first < day { out.push(Span { first: s.first, last: day - 1 }) }
+        if day < s.last { out.push(Span { first: day + 1, last: s.last }) }
+    }
+    out
+}
+
+/// The span when there is one to remember, refused when it leaves the days a quote may have.
+priv fn span(first: i64, last: i64) -> Option<Span> fails { Refusal } {
+    if first > last { return .None }
+    if first < FIRST_DAY { fail .BadDay { day: first } }
+    if last > LAST_DAY { fail .BadDay { day: last } }
+    .Some(Span { first, last })
+}
+
+/// What came of putting quotes away.
+@derive(Copy, Eq, Show)
+pub struct Saved {
+    pub written: u64 = 0
+    /// Already there, exactly so.
+    pub unchanged: u64 = 0
+    /// Fetched, but a manual rate stands on that day.
+    pub kept_manual: u64 = 0
+}
+
+/// Counts what happens to `new` when `old` stands in its place, and says whether to write it.
+priv fn admit(mut s: Saved, old: Option<Quote>, new: Quote) -> bool {
+    if old is .Some(q) {
+        if q == new {
+            s.unchanged += 1
+            return false
+        }
+        if q.origin is .Manual && new.origin is .Fetched {
+            s.kept_manual += 1
+            return false
+        }
+    }
+    s.written += 1
+    true
+}
+
+/// Where quotes are kept. It knows nothing about inverses, crosses or carrying forward: see `Rates`.
+pub service Quotes {
+    /// The pair's quotes from the last one on or before `first` to `last`, oldest first. This is
+    /// all that is needed to know the rate of every day between the two.
+    fn history(pair: Pair, first: i64, last: i64) -> Vec<Quote> fails { Refusal };
+    /// Stores all of them, or none. A later quote for a pair and day replaces the earlier one,
+    /// except that a fetched one leaves a manual one alone.
+    fn put(quotes: [Quote]) -> Saved fails { Refusal };
+    /// Takes the manual quote of that day away. False when there is none. The day then counts as
+    /// never asked about, so that the next import fetches it.
+    fn forget(pair: Pair, day: i64) -> bool fails { Refusal };
+    /// The days on which a source was asked what the pair was worth, whether it knew or not: spans
+    /// that neither overlap nor touch, oldest first. A day in one of them that has no quote is a
+    /// day the source had nothing for, and need not be asked about again.
+    fn asked(pair: Pair) -> Vec<Span> fails { Refusal };
+    /// Remembers that a source was asked about every day from `first` to `last`. Nothing when
+    /// `last` is before `first`; refused with `BadDay` outside `FIRST_DAY` to `LAST_DAY`.
+    fn note_asked(pair: Pair, first: i64, last: i64) fails { Refusal };
+}
+
+/// The quotes of each pair, oldest first.
+priv struct Shelf { by_pair: Map<Pair, Vec<Quote>> = Map.new(), asked: Map<Pair, Vec<Span>> = Map.new() }
+
+priv fn Shelf.put(mut s: Shelf, quotes: [Quote]) -> Saved fails { Refusal } {
+    check(quotes)?
+    let saved = Saved {}
+    for q in quotes {
+        let pair = Pair.of(q.from, q.to)
+        let days = s.by_pair.remove(pair) ?? []
+        let at = std.slice.partition_point(days.view_of()) { d => d.day < q.day }
+        // `at` is a place in `days` or its end, so inserting there never fails.
+        let stands = at < days.len() && days[at].day == q.day
+        if admit(mut saved, if stands { .Some(days[at]) } else { .None }, q) {
+            if stands { days[at] = q } else { days.insert(at, q) ?? () }
+        }
+        s.by_pair.insert(pair, move days)
+    }
+    saved
+}
+
+priv fn Shelf.history(s: Shelf, pair: Pair, first: i64, last: i64) -> Vec<Quote> {
+    let .Some(days) = s.by_pair.get_view(pair) else { return [] }
+    let after = std.slice.partition_point(days.view_of()) { q => q.day <= first }
+    let end = std.slice.partition_point(days.view_of()) { q => q.day <= last }
+    let start = if after == 0 { 0 } else { after - 1 }
+    if start >= end { [] } else { days.slice(start, end) }
+}
+
+priv fn Shelf.forget(mut s: Shelf, pair: Pair, day: i64) -> bool {
+    let days = s.by_pair.remove(pair) ?? []
+    let before = days.len()
+    days.retain { q => !(q.day == day && q.origin is .Manual) }
+    let found = days.len() < before
+    s.by_pair.insert(pair, move days)
+    if found { s.asked.insert(pair, parted(s.asked.lookup(pair) ?? [], day)) }
+    found
+}
+
+priv fn Shelf.note_asked(mut s: Shelf, pair: Pair, first: i64, last: i64) fails { Refusal } {
+    let .Some(new) = span(first, last)? else { return }
+    s.asked.insert(pair, joined(s.asked.lookup(pair) ?? [], new))
+}
+
+priv fn new_shelf() -> Shared<Mutex<Shelf>> { Shared.new_mutex<Shelf>(Shelf {}) }
+
+/// Quotes that last as long as the `provide` block. It starts empty.
+pub layer Quotes.Memory: Quotes {
+    let shelf: Shared<Mutex<Shelf>> = new_shelf()
+
+    fn history(pair: Pair, first: i64, last: i64) -> Vec<Quote> fails { Refusal } { shelf.with_mutex { s => s.history(pair, first, last) } }
+    fn put(quotes: [Quote]) -> Saved fails { Refusal } { shelf.with_mutex { s => s.put(quotes)? } }
+    fn forget(pair: Pair, day: i64) -> bool fails { Refusal } { shelf.with_mutex { s => s.forget(pair, day) } }
+    fn asked(pair: Pair) -> Vec<Span> fails { Refusal } { shelf.with_mutex { s => s.asked.lookup(pair) ?? [] } }
+    fn note_asked(pair: Pair, first: i64, last: i64) fails { Refusal } { shelf.with_mutex { s => s.note_asked(pair, first, last)? } }
+}

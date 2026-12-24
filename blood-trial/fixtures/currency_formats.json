@@ -1,0 +1,4127 @@
+{
+  "source": "tools/oracle/currencies.rb",
+  "amounts": [
+    "1234567.891",
+    "-1234.5",
+    "0.00000049"
+  ],
+  "currencies": [
+    {
+      "code": "USD",
+      "fields": {
+        "name": "United States Dollar",
+        "priority": 1,
+        "iso_code": "USD",
+        "iso_numeric": "840",
+        "html_code": "&dollar;",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "$1,234,567.89",
+        "-$1,234.50",
+        "$0.00"
+      ]
+    },
+    {
+      "code": "EUR",
+      "fields": {
+        "name": "Euro",
+        "priority": 2,
+        "iso_code": "EUR",
+        "iso_numeric": "978",
+        "html_code": "&euro;",
+        "symbol": "€",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "€1,234,567.89",
+        "-€1,234.50",
+        "€0.00"
+      ]
+    },
+    {
+      "code": "GBP",
+      "fields": {
+        "name": "British Pound",
+        "priority": 3,
+        "iso_code": "GBP",
+        "iso_numeric": "826",
+        "html_code": "&pound;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "AUD",
+      "fields": {
+        "name": "Australian Dollar",
+        "priority": 4,
+        "iso_code": "AUD",
+        "iso_numeric": "036",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "AU$1,234,567.89",
+        "-AU$1,234.50",
+        "AU$0.00"
+      ]
+    },
+    {
+      "code": "CAD",
+      "fields": {
+        "name": "Canadian Dollar",
+        "priority": 5,
+        "iso_code": "CAD",
+        "iso_numeric": "124",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "CA$1,234,567.89",
+        "-CA$1,234.50",
+        "CA$0.00"
+      ]
+    },
+    {
+      "code": "JPY",
+      "fields": {
+        "name": "Japanese Yen",
+        "priority": 6,
+        "iso_code": "JPY",
+        "iso_numeric": "392",
+        "html_code": "&yen;",
+        "symbol": "¥",
+        "minor_unit": null,
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "¥1,234,568",
+        "-¥1,235",
+        "¥0"
+      ]
+    },
+    {
+      "code": "BYR",
+      "fields": {
+        "name": "Belarusian Ruble",
+        "priority": 50,
+        "iso_code": "BYR",
+        "iso_numeric": "974",
+        "html_code": "",
+        "symbol": "Br",
+        "minor_unit": null,
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1 234 568 Br",
+        "-1 235 Br",
+        "0 Br"
+      ]
+    },
+    {
+      "code": "SAR",
+      "fields": {
+        "name": "Saudi Riyal",
+        "priority": 100,
+        "iso_code": "SAR",
+        "iso_numeric": "682",
+        "html_code": "&#xFDFC;",
+        "symbol": "ر.س",
+        "minor_unit": "Hallallah",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "ر.س1,234,567.89",
+        "-ر.س1,234.50",
+        "ر.س0.00"
+      ]
+    },
+    {
+      "code": "SBD",
+      "fields": {
+        "name": "Solomon Islands Dollar",
+        "priority": 100,
+        "iso_code": "SBD",
+        "iso_numeric": "090",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 SB$",
+        "-1,234.50 SB$",
+        "0.00 SB$"
+      ]
+    },
+    {
+      "code": "SCR",
+      "fields": {
+        "name": "Seychellois Rupee",
+        "priority": 100,
+        "iso_code": "SCR",
+        "iso_numeric": "690",
+        "html_code": "&#x20A8;",
+        "symbol": "₨",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₨",
+        "-1,234.50 ₨",
+        "0.00 ₨"
+      ]
+    },
+    {
+      "code": "SDG",
+      "fields": {
+        "name": "Sudanese Pound",
+        "priority": 100,
+        "iso_code": "SDG",
+        "iso_numeric": "938",
+        "html_code": "",
+        "symbol": "£",
+        "minor_unit": "Piastre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "SEK",
+      "fields": {
+        "name": "Swedish Krona",
+        "priority": 100,
+        "iso_code": "SEK",
+        "iso_numeric": "752",
+        "html_code": "",
+        "symbol": "kr",
+        "minor_unit": "Öre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1 234 567,89 kr",
+        "-1 234,50 kr",
+        "0,00 kr"
+      ]
+    },
+    {
+      "code": "SGD",
+      "fields": {
+        "name": "Singapore Dollar",
+        "priority": 100,
+        "iso_code": "SGD",
+        "iso_numeric": "702",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "SG$1,234,567.89",
+        "-SG$1,234.50",
+        "SG$0.00"
+      ]
+    },
+    {
+      "code": "SHP",
+      "fields": {
+        "name": "Saint Helenian Pound",
+        "priority": 100,
+        "iso_code": "SHP",
+        "iso_numeric": "654",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 £",
+        "-1,234.50 £",
+        "0.00 £"
+      ]
+    },
+    {
+      "code": "SKK",
+      "fields": {
+        "name": "Slovak Koruna",
+        "priority": 100,
+        "iso_code": "SKK",
+        "iso_numeric": "703",
+        "html_code": "",
+        "symbol": "Sk",
+        "minor_unit": "Halier",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Sk1,234,567.89",
+        "-Sk1,234.50",
+        "Sk0.00"
+      ]
+    },
+    {
+      "code": "SLE",
+      "fields": {
+        "name": "New Leone",
+        "priority": 100,
+        "iso_code": "SLE",
+        "iso_numeric": "925",
+        "html_code": "",
+        "symbol": "Le",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Le",
+        "-1,234.50 Le",
+        "0.00 Le"
+      ]
+    },
+    {
+      "code": "SLL",
+      "fields": {
+        "name": "Sierra Leonean Leone",
+        "priority": 100,
+        "iso_code": "SLL",
+        "iso_numeric": "694",
+        "html_code": "",
+        "symbol": "Le",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Le",
+        "-1,234.50 Le",
+        "0.00 Le"
+      ]
+    },
+    {
+      "code": "SOS",
+      "fields": {
+        "name": "Somali Shilling",
+        "priority": 100,
+        "iso_code": "SOS",
+        "iso_numeric": "706",
+        "html_code": "",
+        "symbol": "Sh",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Sh",
+        "-1,234.50 Sh",
+        "0.00 Sh"
+      ]
+    },
+    {
+      "code": "SRD",
+      "fields": {
+        "name": "Surinamese Dollar",
+        "priority": 100,
+        "iso_code": "SRD",
+        "iso_numeric": "968",
+        "html_code": "",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 SR$",
+        "-1,234.50 SR$",
+        "0.00 SR$"
+      ]
+    },
+    {
+      "code": "SSP",
+      "fields": {
+        "name": "South Sudanese Pound",
+        "priority": 100,
+        "iso_code": "SSP",
+        "iso_numeric": "728",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "piaster",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 £",
+        "-1,234.50 £",
+        "0.00 £"
+      ]
+    },
+    {
+      "code": "STD",
+      "fields": {
+        "name": "São Tomé and Príncipe Dobra",
+        "priority": 100,
+        "iso_code": "STD",
+        "iso_numeric": "678",
+        "html_code": "",
+        "symbol": "Db",
+        "minor_unit": "Cêntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Db",
+        "-1,234.50 Db",
+        "0.00 Db"
+      ]
+    },
+    {
+      "code": "STN",
+      "fields": {
+        "name": "São Tomé and Príncipe Second Dobra",
+        "priority": 100,
+        "iso_code": "STN",
+        "iso_numeric": "930",
+        "html_code": "",
+        "symbol": "Db",
+        "minor_unit": "Cêntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Db",
+        "-1,234.50 Db",
+        "0.00 Db"
+      ]
+    },
+    {
+      "code": "SVC",
+      "fields": {
+        "name": "Salvadoran Colón",
+        "priority": 100,
+        "iso_code": "SVC",
+        "iso_numeric": "222",
+        "html_code": "&#x20A1;",
+        "symbol": "₡",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₡1,234,567.89",
+        "-₡1,234.50",
+        "₡0.00"
+      ]
+    },
+    {
+      "code": "SYP",
+      "fields": {
+        "name": "Syrian Pound",
+        "priority": 100,
+        "iso_code": "SYP",
+        "iso_numeric": "760",
+        "html_code": "&#x00A3;",
+        "symbol": "£S",
+        "minor_unit": "Piastre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 £S",
+        "-1,234.50 £S",
+        "0.00 £S"
+      ]
+    },
+    {
+      "code": "SZL",
+      "fields": {
+        "name": "Swazi Lilangeni",
+        "priority": 100,
+        "iso_code": "SZL",
+        "iso_numeric": "748",
+        "html_code": "",
+        "symbol": "E",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "E1,234,567.89",
+        "-E1,234.50",
+        "E0.00"
+      ]
+    },
+    {
+      "code": "XBC",
+      "fields": {
+        "name": "European Unit of Account 9",
+        "priority": 100,
+        "iso_code": "XBC",
+        "iso_numeric": "957",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 ",
+        "-1,235 ",
+        "0 "
+      ]
+    },
+    {
+      "code": "MVR",
+      "fields": {
+        "name": "Maldivian Rufiyaa",
+        "priority": 100,
+        "iso_code": "MVR",
+        "iso_numeric": "462",
+        "html_code": "",
+        "symbol": "MVR",
+        "minor_unit": "Laari",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 MVR",
+        "-1,234.50 MVR",
+        "0.00 MVR"
+      ]
+    },
+    {
+      "code": "MWK",
+      "fields": {
+        "name": "Malawian Kwacha",
+        "priority": 100,
+        "iso_code": "MWK",
+        "iso_numeric": "454",
+        "html_code": "",
+        "symbol": "MK",
+        "minor_unit": "Tambala",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 MK",
+        "-1,234.50 MK",
+        "0.00 MK"
+      ]
+    },
+    {
+      "code": "MXN",
+      "fields": {
+        "name": "Mexican Peso",
+        "priority": 100,
+        "iso_code": "MXN",
+        "iso_numeric": "484",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "MX$1,234,567.89",
+        "-MX$1,234.50",
+        "MX$0.00"
+      ]
+    },
+    {
+      "code": "MYR",
+      "fields": {
+        "name": "Malaysian Ringgit",
+        "priority": 100,
+        "iso_code": "MYR",
+        "iso_numeric": "458",
+        "html_code": "",
+        "symbol": "RM",
+        "minor_unit": "Sen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "RM1,234,567.89",
+        "-RM1,234.50",
+        "RM0.00"
+      ]
+    },
+    {
+      "code": "MZN",
+      "fields": {
+        "name": "Mozambican Metical",
+        "priority": 100,
+        "iso_code": "MZN",
+        "iso_numeric": "943",
+        "html_code": "",
+        "symbol": "MTn",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "MTn1.234.567,89",
+        "-MTn1.234,50",
+        "MTn0,00"
+      ]
+    },
+    {
+      "code": "NAD",
+      "fields": {
+        "name": "Namibian Dollar",
+        "priority": 100,
+        "iso_code": "NAD",
+        "iso_numeric": "516",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 NA$",
+        "-1,234.50 NA$",
+        "0.00 NA$"
+      ]
+    },
+    {
+      "code": "NGN",
+      "fields": {
+        "name": "Nigerian Naira",
+        "priority": 100,
+        "iso_code": "NGN",
+        "iso_numeric": "566",
+        "html_code": "&#x20A6;",
+        "symbol": "₦",
+        "minor_unit": "Kobo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₦1,234,567.89",
+        "-₦1,234.50",
+        "₦0.00"
+      ]
+    },
+    {
+      "code": "NIO",
+      "fields": {
+        "name": "Nicaraguan Córdoba",
+        "priority": 100,
+        "iso_code": "NIO",
+        "iso_numeric": "558",
+        "html_code": "",
+        "symbol": "C$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "C$1,234,567.89",
+        "-C$1,234.50",
+        "C$0.00"
+      ]
+    },
+    {
+      "code": "NOK",
+      "fields": {
+        "name": "Norwegian Krone",
+        "priority": 100,
+        "iso_code": "NOK",
+        "iso_numeric": "578",
+        "html_code": "kr",
+        "symbol": "kr",
+        "minor_unit": "Øre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1.234.567,89 kr",
+        "-1.234,50 kr",
+        "0,00 kr"
+      ]
+    },
+    {
+      "code": "NPR",
+      "fields": {
+        "name": "Nepalese Rupee",
+        "priority": 100,
+        "iso_code": "NPR",
+        "iso_numeric": "524",
+        "html_code": "&#x20A8;",
+        "symbol": "Rs.",
+        "minor_unit": "Paisa",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Rs.1,234,567.89",
+        "-Rs.1,234.50",
+        "Rs.0.00"
+      ]
+    },
+    {
+      "code": "NZD",
+      "fields": {
+        "name": "New Zealand Dollar",
+        "priority": 100,
+        "iso_code": "NZD",
+        "iso_numeric": "554",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "NZ$1,234,567.89",
+        "-NZ$1,234.50",
+        "NZ$0.00"
+      ]
+    },
+    {
+      "code": "OMR",
+      "fields": {
+        "name": "Omani Rial",
+        "priority": 100,
+        "iso_code": "OMR",
+        "iso_numeric": "512",
+        "html_code": "&#xFDFC;",
+        "symbol": "ر.ع.",
+        "minor_unit": "Baisa",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 3
+      },
+      "formatted": [
+        "ر.ع.1,234,567.891",
+        "-ر.ع.1,234.500",
+        "ر.ع.0.000"
+      ]
+    },
+    {
+      "code": "PAB",
+      "fields": {
+        "name": "Panamanian Balboa",
+        "priority": 100,
+        "iso_code": "PAB",
+        "iso_numeric": "590",
+        "html_code": "",
+        "symbol": "B/.",
+        "minor_unit": "Centésimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "B/.1,234,567.89",
+        "-B/.1,234.50",
+        "B/.0.00"
+      ]
+    },
+    {
+      "code": "PEN",
+      "fields": {
+        "name": "Peruvian Sol",
+        "priority": 100,
+        "iso_code": "PEN",
+        "iso_numeric": "604",
+        "html_code": "S/",
+        "symbol": "S/",
+        "minor_unit": "Céntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "S/1.234.567,89",
+        "-S/1.234,50",
+        "S/0,00"
+      ]
+    },
+    {
+      "code": "PGK",
+      "fields": {
+        "name": "Papua New Guinean Kina",
+        "priority": 100,
+        "iso_code": "PGK",
+        "iso_numeric": "598",
+        "html_code": "",
+        "symbol": "K",
+        "minor_unit": "Toea",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 K",
+        "-1,234.50 K",
+        "0.00 K"
+      ]
+    },
+    {
+      "code": "PHP",
+      "fields": {
+        "name": "Philippine Peso",
+        "priority": 100,
+        "iso_code": "PHP",
+        "iso_numeric": "608",
+        "html_code": "&#x20B1;",
+        "symbol": "₱",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₱1,234,567.89",
+        "-₱1,234.50",
+        "₱0.00"
+      ]
+    },
+    {
+      "code": "PKR",
+      "fields": {
+        "name": "Pakistani Rupee",
+        "priority": 100,
+        "iso_code": "PKR",
+        "iso_numeric": "586",
+        "html_code": "&#x20A8;",
+        "symbol": "₨",
+        "minor_unit": "Paisa",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₨1,234,567.89",
+        "-₨1,234.50",
+        "₨0.00"
+      ]
+    },
+    {
+      "code": "PLN",
+      "fields": {
+        "name": "Polish Złoty",
+        "priority": 100,
+        "iso_code": "PLN",
+        "iso_numeric": "985",
+        "html_code": "z&#322;",
+        "symbol": "zł",
+        "minor_unit": "Grosz",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1 234 567,89 zł",
+        "-1 234,50 zł",
+        "0,00 zł"
+      ]
+    },
+    {
+      "code": "PYG",
+      "fields": {
+        "name": "Paraguayan Guaraní",
+        "priority": 100,
+        "iso_code": "PYG",
+        "iso_numeric": "600",
+        "html_code": "&#x20B2;",
+        "symbol": "₲",
+        "minor_unit": "Céntimo",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 5000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "₲1,234,568",
+        "-₲1,235",
+        "₲0"
+      ]
+    },
+    {
+      "code": "QAR",
+      "fields": {
+        "name": "Qatari Riyal",
+        "priority": 100,
+        "iso_code": "QAR",
+        "iso_numeric": "634",
+        "html_code": "&#xFDFC;",
+        "symbol": "ر.ق",
+        "minor_unit": "Dirham",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ر.ق",
+        "-1,234.50 ر.ق",
+        "0.00 ر.ق"
+      ]
+    },
+    {
+      "code": "RON",
+      "fields": {
+        "name": "Romanian Leu",
+        "priority": 100,
+        "iso_code": "RON",
+        "iso_numeric": "946",
+        "html_code": "",
+        "symbol": "Lei",
+        "minor_unit": "Bani",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1.234.567,89 Lei",
+        "-1.234,50 Lei",
+        "0,00 Lei"
+      ]
+    },
+    {
+      "code": "RSD",
+      "fields": {
+        "name": "Serbian Dinar",
+        "priority": 100,
+        "iso_code": "RSD",
+        "iso_numeric": "941",
+        "html_code": "",
+        "symbol": "РСД",
+        "minor_unit": "Para",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "РСД1,234,567.89",
+        "-РСД1,234.50",
+        "РСД0.00"
+      ]
+    },
+    {
+      "code": "RUB",
+      "fields": {
+        "name": "Russian Ruble",
+        "priority": 100,
+        "iso_code": "RUB",
+        "iso_numeric": "643",
+        "html_code": "&#x20BD;",
+        "symbol": "₽",
+        "minor_unit": "Kopeck",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1.234.567,89 ₽",
+        "-1.234,50 ₽",
+        "0,00 ₽"
+      ]
+    },
+    {
+      "code": "RWF",
+      "fields": {
+        "name": "Rwandan Franc",
+        "priority": 100,
+        "iso_code": "RWF",
+        "iso_numeric": "646",
+        "html_code": "",
+        "symbol": "FRw",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 FRw",
+        "-1,235 FRw",
+        "0 FRw"
+      ]
+    },
+    {
+      "code": "XBD",
+      "fields": {
+        "name": "European Unit of Account 17",
+        "priority": 100,
+        "iso_code": "XBD",
+        "iso_numeric": "958",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 ",
+        "-1,235 ",
+        "0 "
+      ]
+    },
+    {
+      "code": "XCD",
+      "fields": {
+        "name": "East Caribbean Dollar",
+        "priority": 100,
+        "iso_code": "XCD",
+        "iso_numeric": "951",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "XC$1,234,567.89",
+        "-XC$1,234.50",
+        "XC$0.00"
+      ]
+    },
+    {
+      "code": "XDR",
+      "fields": {
+        "name": "Special Drawing Rights",
+        "priority": 100,
+        "iso_code": "XDR",
+        "iso_numeric": "960",
+        "html_code": "$",
+        "symbol": "SDR",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 SDR",
+        "-1,235 SDR",
+        "0 SDR"
+      ]
+    },
+    {
+      "code": "XOF",
+      "fields": {
+        "name": "West African Cfa Franc",
+        "priority": 100,
+        "iso_code": "XOF",
+        "iso_numeric": "952",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fr",
+        "-1,235 Fr",
+        "0 Fr"
+      ]
+    },
+    {
+      "code": "XPD",
+      "fields": {
+        "name": "Palladium",
+        "priority": 100,
+        "iso_code": "XPD",
+        "iso_numeric": "964",
+        "html_code": "",
+        "symbol": "oz t",
+        "minor_unit": "oz",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 oz t",
+        "-1,235 oz t",
+        "0 oz t"
+      ]
+    },
+    {
+      "code": "XPF",
+      "fields": {
+        "name": "Cfp Franc",
+        "priority": 100,
+        "iso_code": "XPF",
+        "iso_numeric": "953",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fr",
+        "-1,235 Fr",
+        "0 Fr"
+      ]
+    },
+    {
+      "code": "XPT",
+      "fields": {
+        "name": "Platinum",
+        "priority": 100,
+        "iso_code": "XPT",
+        "iso_numeric": "962",
+        "html_code": "",
+        "symbol": "oz t",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": "",
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 oz t",
+        "-1,235 oz t",
+        "0 oz t"
+      ]
+    },
+    {
+      "code": "XTS",
+      "fields": {
+        "name": "Codes specifically reserved for testing purposes",
+        "priority": 100,
+        "iso_code": "XTS",
+        "iso_numeric": "963",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": "",
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 ",
+        "-1,235 ",
+        "0 "
+      ]
+    },
+    {
+      "code": "YER",
+      "fields": {
+        "name": "Yemeni Rial",
+        "priority": 100,
+        "iso_code": "YER",
+        "iso_numeric": "886",
+        "html_code": "&#xFDFC;",
+        "symbol": "﷼",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ﷼",
+        "-1,234.50 ﷼",
+        "0.00 ﷼"
+      ]
+    },
+    {
+      "code": "ZAR",
+      "fields": {
+        "name": "South African Rand",
+        "priority": 100,
+        "iso_code": "ZAR",
+        "iso_numeric": "710",
+        "html_code": "&#x0052;",
+        "symbol": "R",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "R1 234 567,89",
+        "-R1 234,50",
+        "R0,00"
+      ]
+    },
+    {
+      "code": "ZMK",
+      "fields": {
+        "name": "Zambian Kwacha",
+        "priority": 100,
+        "iso_code": "ZMK",
+        "iso_numeric": "894",
+        "html_code": "",
+        "symbol": "ZK",
+        "minor_unit": "Ngwee",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ZK",
+        "-1,234.50 ZK",
+        "0.00 ZK"
+      ]
+    },
+    {
+      "code": "ZMW",
+      "fields": {
+        "name": "Zambian Kwacha",
+        "priority": 100,
+        "iso_code": "ZMW",
+        "iso_numeric": "967",
+        "html_code": "",
+        "symbol": "K",
+        "minor_unit": "Ngwee",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "K1,234,567.89",
+        "-K1,234.50",
+        "K0.00"
+      ]
+    },
+    {
+      "code": "BTC",
+      "fields": {
+        "name": "Bitcoin",
+        "priority": 100,
+        "iso_code": "BTC",
+        "iso_numeric": "",
+        "html_code": "&#x20bf;",
+        "symbol": "₿",
+        "minor_unit": "Satoshi",
+        "minor_unit_conversion": 100000000,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 8
+      },
+      "formatted": [
+        "₿1,234,567.89100000",
+        "-₿1,234.50000000",
+        "₿0.00000049"
+      ]
+    },
+    {
+      "code": "JEP",
+      "fields": {
+        "name": "Jersey Pound",
+        "priority": 100,
+        "iso_code": "JEP",
+        "iso_numeric": "",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "GGP",
+      "fields": {
+        "name": "Guernsey Pound",
+        "priority": 100,
+        "iso_code": "GGP",
+        "iso_numeric": "",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "IMP",
+      "fields": {
+        "name": "Isle of Man Pound",
+        "priority": 100,
+        "iso_code": "IMP",
+        "iso_numeric": "",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "XFU",
+      "fields": {
+        "name": "UIC Franc",
+        "priority": 100,
+        "iso_code": "XFU",
+        "iso_numeric": "",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": "",
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89",
+        "-1,234.50",
+        "0.00"
+      ]
+    },
+    {
+      "code": "GBX",
+      "fields": {
+        "name": "British Penny",
+        "priority": 100,
+        "iso_code": "GBX",
+        "iso_numeric": "",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568",
+        "-1,235",
+        "0"
+      ]
+    },
+    {
+      "code": "CNH",
+      "fields": {
+        "name": "Chinese Renminbi Yuan Offshore",
+        "priority": 100,
+        "iso_code": "CNH",
+        "iso_numeric": "",
+        "html_code": "￥",
+        "symbol": "¥",
+        "minor_unit": "Fen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "¥1,234,567.89",
+        "-¥1,234.50",
+        "¥0.00"
+      ]
+    },
+    {
+      "code": "USDC",
+      "fields": {
+        "name": "USD Coin",
+        "priority": 100,
+        "iso_code": "USDC",
+        "iso_numeric": "",
+        "html_code": "$",
+        "symbol": "USDC",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "USDC1,234,567.89",
+        "-USDC1,234.50",
+        "USDC0.00"
+      ]
+    },
+    {
+      "code": "THB",
+      "fields": {
+        "name": "Thai Baht",
+        "priority": 100,
+        "iso_code": "THB",
+        "iso_numeric": "764",
+        "html_code": "&#x0E3F;",
+        "symbol": "฿",
+        "minor_unit": "Satang",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "฿1,234,567.89",
+        "-฿1,234.50",
+        "฿0.00"
+      ]
+    },
+    {
+      "code": "TJS",
+      "fields": {
+        "name": "Tajikistani Somoni",
+        "priority": 100,
+        "iso_code": "TJS",
+        "iso_numeric": "972",
+        "html_code": "",
+        "symbol": "ЅМ",
+        "minor_unit": "Diram",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ЅМ",
+        "-1,234.50 ЅМ",
+        "0.00 ЅМ"
+      ]
+    },
+    {
+      "code": "TMT",
+      "fields": {
+        "name": "Turkmenistani Manat",
+        "priority": 100,
+        "iso_code": "TMT",
+        "iso_numeric": "934",
+        "html_code": "",
+        "symbol": "T",
+        "minor_unit": "Tenge",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 T",
+        "-1,234.50 T",
+        "0.00 T"
+      ]
+    },
+    {
+      "code": "TND",
+      "fields": {
+        "name": "Tunisian Dinar",
+        "priority": 100,
+        "iso_code": "TND",
+        "iso_numeric": "788",
+        "html_code": "",
+        "symbol": "د.ت",
+        "minor_unit": "Millime",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 3
+      },
+      "formatted": [
+        "1,234,567.891 د.ت",
+        "-1,234.500 د.ت",
+        "0.000 د.ت"
+      ]
+    },
+    {
+      "code": "TOP",
+      "fields": {
+        "name": "Tongan Paʻanga",
+        "priority": 100,
+        "iso_code": "TOP",
+        "iso_numeric": "776",
+        "html_code": "",
+        "symbol": "T$",
+        "minor_unit": "Seniti",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "T$1,234,567.89",
+        "-T$1,234.50",
+        "T$0.00"
+      ]
+    },
+    {
+      "code": "TRY",
+      "fields": {
+        "name": "Turkish Lira",
+        "priority": 100,
+        "iso_code": "TRY",
+        "iso_numeric": "949",
+        "html_code": "&#8378;",
+        "symbol": "₺",
+        "minor_unit": "kuruş",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₺1.234.567,89",
+        "-₺1.234,50",
+        "₺0,00"
+      ]
+    },
+    {
+      "code": "TTD",
+      "fields": {
+        "name": "Trinidad and Tobago Dollar",
+        "priority": 100,
+        "iso_code": "TTD",
+        "iso_numeric": "780",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 TT$",
+        "-1,234.50 TT$",
+        "0.00 TT$"
+      ]
+    },
+    {
+      "code": "TWD",
+      "fields": {
+        "name": "New Taiwan Dollar",
+        "priority": 100,
+        "iso_code": "TWD",
+        "iso_numeric": "901",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "TW$1,234,567.89",
+        "-TW$1,234.50",
+        "TW$0.00"
+      ]
+    },
+    {
+      "code": "TZS",
+      "fields": {
+        "name": "Tanzanian Shilling",
+        "priority": 100,
+        "iso_code": "TZS",
+        "iso_numeric": "834",
+        "html_code": "",
+        "symbol": "Sh",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Sh1,234,567.89",
+        "-Sh1,234.50",
+        "Sh0.00"
+      ]
+    },
+    {
+      "code": "UAH",
+      "fields": {
+        "name": "Ukrainian Hryvnia",
+        "priority": 100,
+        "iso_code": "UAH",
+        "iso_numeric": "980",
+        "html_code": "&#x20B4;",
+        "symbol": "₴",
+        "minor_unit": "Kopiyka",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₴",
+        "-1,234.50 ₴",
+        "0.00 ₴"
+      ]
+    },
+    {
+      "code": "UGX",
+      "fields": {
+        "name": "Ugandan Shilling",
+        "priority": 100,
+        "iso_code": "UGX",
+        "iso_numeric": "800",
+        "html_code": "",
+        "symbol": "USh",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 USh",
+        "-1,235 USh",
+        "0 USh"
+      ]
+    },
+    {
+      "code": "UYU",
+      "fields": {
+        "name": "Uruguayan Peso",
+        "priority": 100,
+        "iso_code": "UYU",
+        "iso_numeric": "858",
+        "html_code": "$U",
+        "symbol": "$U",
+        "minor_unit": "Centésimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "$U1.234.567,89",
+        "-$U1.234,50",
+        "$U0,00"
+      ]
+    },
+    {
+      "code": "UZS",
+      "fields": {
+        "name": "Uzbekistan Som",
+        "priority": 100,
+        "iso_code": "UZS",
+        "iso_numeric": "860",
+        "html_code": "",
+        "symbol": "so'm",
+        "minor_unit": "Tiyin",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 so'm",
+        "-1,234.50 so'm",
+        "0.00 so'm"
+      ]
+    },
+    {
+      "code": "VES",
+      "fields": {
+        "name": "Venezuelan Bolívar Soberano",
+        "priority": 100,
+        "iso_code": "VES",
+        "iso_numeric": "928",
+        "html_code": "",
+        "symbol": "Bs",
+        "minor_unit": "Céntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Bs1.234.567,89",
+        "-Bs1.234,50",
+        "Bs0,00"
+      ]
+    },
+    {
+      "code": "VND",
+      "fields": {
+        "name": "Vietnamese Đồng",
+        "priority": 100,
+        "iso_code": "VND",
+        "iso_numeric": "704",
+        "html_code": "&#x20AB;",
+        "symbol": "₫",
+        "minor_unit": "Hào",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1.234.568 ₫",
+        "-1.235 ₫",
+        "0 ₫"
+      ]
+    },
+    {
+      "code": "VUV",
+      "fields": {
+        "name": "Vanuatu Vatu",
+        "priority": 100,
+        "iso_code": "VUV",
+        "iso_numeric": "548",
+        "html_code": "",
+        "symbol": "Vt",
+        "minor_unit": null,
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "Vt1,234,568",
+        "-Vt1,235",
+        "Vt0"
+      ]
+    },
+    {
+      "code": "WST",
+      "fields": {
+        "name": "Samoan Tala",
+        "priority": 100,
+        "iso_code": "WST",
+        "iso_numeric": "882",
+        "html_code": "",
+        "symbol": "T",
+        "minor_unit": "Sene",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 T",
+        "-1,234.50 T",
+        "0.00 T"
+      ]
+    },
+    {
+      "code": "XAF",
+      "fields": {
+        "name": "Central African Cfa Franc",
+        "priority": 100,
+        "iso_code": "XAF",
+        "iso_numeric": "950",
+        "html_code": "",
+        "symbol": "CFA",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 CFA",
+        "-1,235 CFA",
+        "0 CFA"
+      ]
+    },
+    {
+      "code": "XAG",
+      "fields": {
+        "name": "Silver (Troy Ounce)",
+        "priority": 100,
+        "iso_code": "XAG",
+        "iso_numeric": "961",
+        "html_code": "",
+        "symbol": "oz t",
+        "minor_unit": "oz",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 oz t",
+        "-1,235 oz t",
+        "0 oz t"
+      ]
+    },
+    {
+      "code": "XAU",
+      "fields": {
+        "name": "Gold (Troy Ounce)",
+        "priority": 100,
+        "iso_code": "XAU",
+        "iso_numeric": "959",
+        "html_code": "",
+        "symbol": "oz t",
+        "minor_unit": "oz",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 oz t",
+        "-1,235 oz t",
+        "0 oz t"
+      ]
+    },
+    {
+      "code": "XBA",
+      "fields": {
+        "name": "European Composite Unit",
+        "priority": 100,
+        "iso_code": "XBA",
+        "iso_numeric": "955",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 ",
+        "-1,235 ",
+        "0 "
+      ]
+    },
+    {
+      "code": "XBB",
+      "fields": {
+        "name": "European Monetary Unit",
+        "priority": 100,
+        "iso_code": "XBB",
+        "iso_numeric": "956",
+        "html_code": "",
+        "symbol": "",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": null,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 ",
+        "-1,235 ",
+        "0 "
+      ]
+    },
+    {
+      "code": "BYN",
+      "fields": {
+        "name": "Belarusian Ruble",
+        "priority": 100,
+        "iso_code": "BYN",
+        "iso_numeric": "933",
+        "html_code": "",
+        "symbol": "Br",
+        "minor_unit": "Kapeyka",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1 234 567,89 Br",
+        "-1 234,50 Br",
+        "0,00 Br"
+      ]
+    },
+    {
+      "code": "BZD",
+      "fields": {
+        "name": "Belize Dollar",
+        "priority": 100,
+        "iso_code": "BZD",
+        "iso_numeric": "084",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "BZ$1,234,567.89",
+        "-BZ$1,234.50",
+        "BZ$0.00"
+      ]
+    },
+    {
+      "code": "CDF",
+      "fields": {
+        "name": "Congolese Franc",
+        "priority": 100,
+        "iso_code": "CDF",
+        "iso_numeric": "976",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Fr",
+        "-1,234.50 Fr",
+        "0.00 Fr"
+      ]
+    },
+    {
+      "code": "CHF",
+      "fields": {
+        "name": "Swiss Franc",
+        "priority": 100,
+        "iso_code": "CHF",
+        "iso_numeric": "756",
+        "html_code": "",
+        "symbol": "CHF",
+        "minor_unit": "Rappen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u %n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "CHF 1,234,567.89",
+        "-CHF 1,234.50",
+        "CHF 0.00"
+      ]
+    },
+    {
+      "code": "CLF",
+      "fields": {
+        "name": "Unidad de Fomento",
+        "priority": 100,
+        "iso_code": "CLF",
+        "iso_numeric": "990",
+        "html_code": "&#x20B1;",
+        "symbol": "UF",
+        "minor_unit": "Peso",
+        "minor_unit_conversion": 10000,
+        "smallest_denomination": null,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 4
+      },
+      "formatted": [
+        "UF1.234.567,8910",
+        "-UF1.234,5000",
+        "UF0,0000"
+      ]
+    },
+    {
+      "code": "CLP",
+      "fields": {
+        "name": "Chilean Peso",
+        "priority": 100,
+        "iso_code": "CLP",
+        "iso_numeric": "152",
+        "html_code": "&#36;",
+        "symbol": "$",
+        "minor_unit": "Peso",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "CL$1.234.568",
+        "-CL$1.235",
+        "CL$0"
+      ]
+    },
+    {
+      "code": "CNY",
+      "fields": {
+        "name": "Chinese Renminbi Yuan",
+        "priority": 100,
+        "iso_code": "CNY",
+        "iso_numeric": "156",
+        "html_code": "￥",
+        "symbol": "¥",
+        "minor_unit": "Fen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "¥1,234,567.89",
+        "-¥1,234.50",
+        "¥0.00"
+      ]
+    },
+    {
+      "code": "COP",
+      "fields": {
+        "name": "Colombian Peso",
+        "priority": 100,
+        "iso_code": "COP",
+        "iso_numeric": "170",
+        "html_code": "&#36;",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 20,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "CO$1.234.567,89",
+        "-CO$1.234,50",
+        "CO$0,00"
+      ]
+    },
+    {
+      "code": "CRC",
+      "fields": {
+        "name": "Costa Rican Colón",
+        "priority": 100,
+        "iso_code": "CRC",
+        "iso_numeric": "188",
+        "html_code": "&#x20A1;",
+        "symbol": "₡",
+        "minor_unit": "Céntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 500,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₡1.234.567,89",
+        "-₡1.234,50",
+        "₡0,00"
+      ]
+    },
+    {
+      "code": "CUC",
+      "fields": {
+        "name": "Cuban Convertible Peso",
+        "priority": 100,
+        "iso_code": "CUC",
+        "iso_numeric": "931",
+        "html_code": "",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 CU$",
+        "-1,234.50 CU$",
+        "0.00 CU$"
+      ]
+    },
+    {
+      "code": "CUP",
+      "fields": {
+        "name": "Cuban Peso",
+        "priority": 100,
+        "iso_code": "CUP",
+        "iso_numeric": "192",
+        "html_code": "&#x20B1;",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "CU$1,234,567.89",
+        "-CU$1,234.50",
+        "CU$0.00"
+      ]
+    },
+    {
+      "code": "CVE",
+      "fields": {
+        "name": "Cape Verdean Escudo",
+        "priority": 100,
+        "iso_code": "CVE",
+        "iso_numeric": "132",
+        "html_code": "",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 CV$",
+        "-1,234.50 CV$",
+        "0.00 CV$"
+      ]
+    },
+    {
+      "code": "CZK",
+      "fields": {
+        "name": "Czech Koruna",
+        "priority": 100,
+        "iso_code": "CZK",
+        "iso_numeric": "203",
+        "html_code": "",
+        "symbol": "Kč",
+        "minor_unit": "Haléř",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1 234 567,89 Kč",
+        "-1 234,50 Kč",
+        "0,00 Kč"
+      ]
+    },
+    {
+      "code": "DJF",
+      "fields": {
+        "name": "Djiboutian Franc",
+        "priority": 100,
+        "iso_code": "DJF",
+        "iso_numeric": "262",
+        "html_code": "",
+        "symbol": "Fdj",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fdj",
+        "-1,235 Fdj",
+        "0 Fdj"
+      ]
+    },
+    {
+      "code": "DKK",
+      "fields": {
+        "name": "Danish Krone",
+        "priority": 100,
+        "iso_code": "DKK",
+        "iso_numeric": "208",
+        "html_code": "",
+        "symbol": "kr.",
+        "minor_unit": "Øre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1.234.567,89 kr.",
+        "-1.234,50 kr.",
+        "0,00 kr."
+      ]
+    },
+    {
+      "code": "DOP",
+      "fields": {
+        "name": "Dominican Peso",
+        "priority": 100,
+        "iso_code": "DOP",
+        "iso_numeric": "214",
+        "html_code": "&#x20B1;",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "DO$1,234,567.89",
+        "-DO$1,234.50",
+        "DO$0.00"
+      ]
+    },
+    {
+      "code": "DZD",
+      "fields": {
+        "name": "Algerian Dinar",
+        "priority": 100,
+        "iso_code": "DZD",
+        "iso_numeric": "012",
+        "html_code": "",
+        "symbol": "د.ج",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 د.ج",
+        "-1,234.50 د.ج",
+        "0.00 د.ج"
+      ]
+    },
+    {
+      "code": "EGP",
+      "fields": {
+        "name": "Egyptian Pound",
+        "priority": 100,
+        "iso_code": "EGP",
+        "iso_numeric": "818",
+        "html_code": "&#x00A3;",
+        "symbol": "ج.م",
+        "minor_unit": "Piastre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 25,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "ج.م1,234,567.89",
+        "-ج.م1,234.50",
+        "ج.م0.00"
+      ]
+    },
+    {
+      "code": "ERN",
+      "fields": {
+        "name": "Eritrean Nakfa",
+        "priority": 100,
+        "iso_code": "ERN",
+        "iso_numeric": "232",
+        "html_code": "",
+        "symbol": "Nfk",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Nfk",
+        "-1,234.50 Nfk",
+        "0.00 Nfk"
+      ]
+    },
+    {
+      "code": "ETB",
+      "fields": {
+        "name": "Ethiopian Birr",
+        "priority": 100,
+        "iso_code": "ETB",
+        "iso_numeric": "230",
+        "html_code": "",
+        "symbol": "Br",
+        "minor_unit": "Santim",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Br",
+        "-1,234.50 Br",
+        "0.00 Br"
+      ]
+    },
+    {
+      "code": "FJD",
+      "fields": {
+        "name": "Fijian Dollar",
+        "priority": 100,
+        "iso_code": "FJD",
+        "iso_numeric": "242",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 FJ$",
+        "-1,234.50 FJ$",
+        "0.00 FJ$"
+      ]
+    },
+    {
+      "code": "KHR",
+      "fields": {
+        "name": "Cambodian Riel",
+        "priority": 100,
+        "iso_code": "KHR",
+        "iso_numeric": "116",
+        "html_code": "&#x17DB;",
+        "symbol": "៛",
+        "minor_unit": "Sen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ៛",
+        "-1,234.50 ៛",
+        "0.00 ៛"
+      ]
+    },
+    {
+      "code": "AED",
+      "fields": {
+        "name": "United Arab Emirates Dirham",
+        "priority": 100,
+        "iso_code": "AED",
+        "iso_numeric": "784",
+        "html_code": "",
+        "symbol": "د.إ",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 25,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 د.إ",
+        "-1,234.50 د.إ",
+        "0.00 د.إ"
+      ]
+    },
+    {
+      "code": "AFN",
+      "fields": {
+        "name": "Afghan Afghani",
+        "priority": 100,
+        "iso_code": "AFN",
+        "iso_numeric": "971",
+        "html_code": "",
+        "symbol": "؋",
+        "minor_unit": "Pul",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ؋",
+        "-1,234.50 ؋",
+        "0.00 ؋"
+      ]
+    },
+    {
+      "code": "ALL",
+      "fields": {
+        "name": "Albanian Lek",
+        "priority": 100,
+        "iso_code": "ALL",
+        "iso_numeric": "008",
+        "html_code": "",
+        "symbol": "L",
+        "minor_unit": "Qintar",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 L",
+        "-1,234.50 L",
+        "0.00 L"
+      ]
+    },
+    {
+      "code": "AMD",
+      "fields": {
+        "name": "Armenian Dram",
+        "priority": 100,
+        "iso_code": "AMD",
+        "iso_numeric": "051",
+        "html_code": "&#1423;",
+        "symbol": "֏",
+        "minor_unit": "Luma",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ֏",
+        "-1,234.50 ֏",
+        "0.00 ֏"
+      ]
+    },
+    {
+      "code": "ANG",
+      "fields": {
+        "name": "Netherlands Antillean Gulden",
+        "priority": 100,
+        "iso_code": "ANG",
+        "iso_numeric": "532",
+        "html_code": "&#x0192;",
+        "symbol": "ƒ",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "ƒ1.234.567,89",
+        "-ƒ1.234,50",
+        "ƒ0,00"
+      ]
+    },
+    {
+      "code": "AOA",
+      "fields": {
+        "name": "Angolan Kwanza",
+        "priority": 100,
+        "iso_code": "AOA",
+        "iso_numeric": "973",
+        "html_code": "",
+        "symbol": "Kz",
+        "minor_unit": "Cêntimo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Kz",
+        "-1,234.50 Kz",
+        "0.00 Kz"
+      ]
+    },
+    {
+      "code": "ARS",
+      "fields": {
+        "name": "Argentine Peso",
+        "priority": 100,
+        "iso_code": "ARS",
+        "iso_numeric": "032",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "AR$1.234.567,89",
+        "-AR$1.234,50",
+        "AR$0,00"
+      ]
+    },
+    {
+      "code": "AWG",
+      "fields": {
+        "name": "Aruban Florin",
+        "priority": 100,
+        "iso_code": "AWG",
+        "iso_numeric": "533",
+        "html_code": "&#x0192;",
+        "symbol": "ƒ",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ƒ",
+        "-1,234.50 ƒ",
+        "0.00 ƒ"
+      ]
+    },
+    {
+      "code": "AZN",
+      "fields": {
+        "name": "Azerbaijani Manat",
+        "priority": 100,
+        "iso_code": "AZN",
+        "iso_numeric": "944",
+        "html_code": "",
+        "symbol": "₼",
+        "minor_unit": "Qəpik",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₼1,234,567.89",
+        "-₼1,234.50",
+        "₼0.00"
+      ]
+    },
+    {
+      "code": "BAM",
+      "fields": {
+        "name": "Bosnia and Herzegovina Convertible Mark",
+        "priority": 100,
+        "iso_code": "BAM",
+        "iso_numeric": "977",
+        "html_code": "",
+        "symbol": "КМ",
+        "minor_unit": "Fening",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "КМ1,234,567.89",
+        "-КМ1,234.50",
+        "КМ0.00"
+      ]
+    },
+    {
+      "code": "BBD",
+      "fields": {
+        "name": "Barbadian Dollar",
+        "priority": 100,
+        "iso_code": "BBD",
+        "iso_numeric": "052",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "BB$1,234,567.89",
+        "-BB$1,234.50",
+        "BB$0.00"
+      ]
+    },
+    {
+      "code": "BDT",
+      "fields": {
+        "name": "Bangladeshi Taka",
+        "priority": 100,
+        "iso_code": "BDT",
+        "iso_numeric": "050",
+        "html_code": "",
+        "symbol": "৳",
+        "minor_unit": "Paisa",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "৳1,234,567.89",
+        "-৳1,234.50",
+        "৳0.00"
+      ]
+    },
+    {
+      "code": "BGN",
+      "fields": {
+        "name": "Bulgarian Lev",
+        "priority": 100,
+        "iso_code": "BGN",
+        "iso_numeric": "975",
+        "html_code": "",
+        "symbol": "лв.",
+        "minor_unit": "Stotinka",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 лв.",
+        "-1,234.50 лв.",
+        "0.00 лв."
+      ]
+    },
+    {
+      "code": "BHD",
+      "fields": {
+        "name": "Bahraini Dinar",
+        "priority": 100,
+        "iso_code": "BHD",
+        "iso_numeric": "048",
+        "html_code": "",
+        "symbol": "د.ب",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 3
+      },
+      "formatted": [
+        "د.ب1,234,567.891",
+        "-د.ب1,234.500",
+        "د.ب0.000"
+      ]
+    },
+    {
+      "code": "BIF",
+      "fields": {
+        "name": "Burundian Franc",
+        "priority": 100,
+        "iso_code": "BIF",
+        "iso_numeric": "108",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fr",
+        "-1,235 Fr",
+        "0 Fr"
+      ]
+    },
+    {
+      "code": "BMD",
+      "fields": {
+        "name": "Bermudian Dollar",
+        "priority": 100,
+        "iso_code": "BMD",
+        "iso_numeric": "060",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "BM$1,234,567.89",
+        "-BM$1,234.50",
+        "BM$0.00"
+      ]
+    },
+    {
+      "code": "BND",
+      "fields": {
+        "name": "Brunei Dollar",
+        "priority": 100,
+        "iso_code": "BND",
+        "iso_numeric": "096",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Sen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "BN$1,234,567.89",
+        "-BN$1,234.50",
+        "BN$0.00"
+      ]
+    },
+    {
+      "code": "BOB",
+      "fields": {
+        "name": "Bolivian Boliviano",
+        "priority": 100,
+        "iso_code": "BOB",
+        "iso_numeric": "068",
+        "html_code": "",
+        "symbol": "Bs.",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Bs.1,234,567.89",
+        "-Bs.1,234.50",
+        "Bs.0.00"
+      ]
+    },
+    {
+      "code": "BRL",
+      "fields": {
+        "name": "Brazilian Real",
+        "priority": 100,
+        "iso_code": "BRL",
+        "iso_numeric": "986",
+        "html_code": "R$",
+        "symbol": "R$",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "R$1.234.567,89",
+        "-R$1.234,50",
+        "R$0,00"
+      ]
+    },
+    {
+      "code": "BSD",
+      "fields": {
+        "name": "Bahamian Dollar",
+        "priority": 100,
+        "iso_code": "BSD",
+        "iso_numeric": "044",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "BS$1,234,567.89",
+        "-BS$1,234.50",
+        "BS$0.00"
+      ]
+    },
+    {
+      "code": "BTN",
+      "fields": {
+        "name": "Bhutanese Ngultrum",
+        "priority": 100,
+        "iso_code": "BTN",
+        "iso_numeric": "064",
+        "html_code": "",
+        "symbol": "Nu.",
+        "minor_unit": "Chertrum",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 Nu.",
+        "-1,234.50 Nu.",
+        "0.00 Nu."
+      ]
+    },
+    {
+      "code": "BWP",
+      "fields": {
+        "name": "Botswana Pula",
+        "priority": 100,
+        "iso_code": "BWP",
+        "iso_numeric": "072",
+        "html_code": "",
+        "symbol": "P",
+        "minor_unit": "Thebe",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "P1,234,567.89",
+        "-P1,234.50",
+        "P0.00"
+      ]
+    },
+    {
+      "code": "KMF",
+      "fields": {
+        "name": "Comorian Franc",
+        "priority": 100,
+        "iso_code": "KMF",
+        "iso_numeric": "174",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fr",
+        "-1,235 Fr",
+        "0 Fr"
+      ]
+    },
+    {
+      "code": "KPW",
+      "fields": {
+        "name": "North Korean Won",
+        "priority": 100,
+        "iso_code": "KPW",
+        "iso_numeric": "408",
+        "html_code": "&#x20A9;",
+        "symbol": "₩",
+        "minor_unit": "Chŏn",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₩",
+        "-1,234.50 ₩",
+        "0.00 ₩"
+      ]
+    },
+    {
+      "code": "KRW",
+      "fields": {
+        "name": "South Korean Won",
+        "priority": 100,
+        "iso_code": "KRW",
+        "iso_numeric": "410",
+        "html_code": "&#x20A9;",
+        "symbol": "₩",
+        "minor_unit": null,
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 0
+      },
+      "formatted": [
+        "₩1,234,568",
+        "-₩1,235",
+        "₩0"
+      ]
+    },
+    {
+      "code": "KWD",
+      "fields": {
+        "name": "Kuwaiti Dinar",
+        "priority": 100,
+        "iso_code": "KWD",
+        "iso_numeric": "414",
+        "html_code": "",
+        "symbol": "د.ك",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 3
+      },
+      "formatted": [
+        "د.ك1,234,567.891",
+        "-د.ك1,234.500",
+        "د.ك0.000"
+      ]
+    },
+    {
+      "code": "KYD",
+      "fields": {
+        "name": "Cayman Islands Dollar",
+        "priority": 100,
+        "iso_code": "KYD",
+        "iso_numeric": "136",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "KY$1,234,567.89",
+        "-KY$1,234.50",
+        "KY$0.00"
+      ]
+    },
+    {
+      "code": "KZT",
+      "fields": {
+        "name": "Kazakhstani Tenge",
+        "priority": 100,
+        "iso_code": "KZT",
+        "iso_numeric": "398",
+        "html_code": "",
+        "symbol": "₸",
+        "minor_unit": "Tiyn",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₸",
+        "-1,234.50 ₸",
+        "0.00 ₸"
+      ]
+    },
+    {
+      "code": "LAK",
+      "fields": {
+        "name": "Lao Kip",
+        "priority": 100,
+        "iso_code": "LAK",
+        "iso_numeric": "418",
+        "html_code": "&#x20AD;",
+        "symbol": "₭",
+        "minor_unit": "Att",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₭",
+        "-1,234.50 ₭",
+        "0.00 ₭"
+      ]
+    },
+    {
+      "code": "LBP",
+      "fields": {
+        "name": "Lebanese Pound",
+        "priority": 100,
+        "iso_code": "LBP",
+        "iso_numeric": "422",
+        "html_code": "&#x00A3;",
+        "symbol": "ل.ل",
+        "minor_unit": "Piastre",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 25000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "ل.ل1,234,567.89",
+        "-ل.ل1,234.50",
+        "ل.ل0.00"
+      ]
+    },
+    {
+      "code": "LKR",
+      "fields": {
+        "name": "Sri Lankan Rupee",
+        "priority": 100,
+        "iso_code": "LKR",
+        "iso_numeric": "144",
+        "html_code": "&#8360;",
+        "symbol": "₨",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₨",
+        "-1,234.50 ₨",
+        "0.00 ₨"
+      ]
+    },
+    {
+      "code": "LRD",
+      "fields": {
+        "name": "Liberian Dollar",
+        "priority": 100,
+        "iso_code": "LRD",
+        "iso_numeric": "430",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 LR$",
+        "-1,234.50 LR$",
+        "0.00 LR$"
+      ]
+    },
+    {
+      "code": "LSL",
+      "fields": {
+        "name": "Lesotho Loti",
+        "priority": 100,
+        "iso_code": "LSL",
+        "iso_numeric": "426",
+        "html_code": "",
+        "symbol": "L",
+        "minor_unit": "Sente",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 L",
+        "-1,234.50 L",
+        "0.00 L"
+      ]
+    },
+    {
+      "code": "LYD",
+      "fields": {
+        "name": "Libyan Dinar",
+        "priority": 100,
+        "iso_code": "LYD",
+        "iso_numeric": "434",
+        "html_code": "",
+        "symbol": "ل.د",
+        "minor_unit": "Dirham",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 3
+      },
+      "formatted": [
+        "1,234,567.891 ل.د",
+        "-1,234.500 ل.د",
+        "0.000 ل.د"
+      ]
+    },
+    {
+      "code": "MAD",
+      "fields": {
+        "name": "Moroccan Dirham",
+        "priority": 100,
+        "iso_code": "MAD",
+        "iso_numeric": "504",
+        "html_code": "",
+        "symbol": "د.م.",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 د.م.",
+        "-1,234.50 د.م.",
+        "0.00 د.م."
+      ]
+    },
+    {
+      "code": "MDL",
+      "fields": {
+        "name": "Moldovan Leu",
+        "priority": 100,
+        "iso_code": "MDL",
+        "iso_numeric": "498",
+        "html_code": "",
+        "symbol": "L",
+        "minor_unit": "Ban",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 L",
+        "-1,234.50 L",
+        "0.00 L"
+      ]
+    },
+    {
+      "code": "MGA",
+      "fields": {
+        "name": "Malagasy Ariary",
+        "priority": 100,
+        "iso_code": "MGA",
+        "iso_numeric": "969",
+        "html_code": "",
+        "symbol": "Ar",
+        "minor_unit": "Iraimbilanja",
+        "minor_unit_conversion": 5,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 1
+      },
+      "formatted": [
+        "Ar1,234,567.9",
+        "-Ar1,234.5",
+        "Ar0.0"
+      ]
+    },
+    {
+      "code": "MKD",
+      "fields": {
+        "name": "Macedonian Denar",
+        "priority": 100,
+        "iso_code": "MKD",
+        "iso_numeric": "807",
+        "html_code": "",
+        "symbol": "ден",
+        "minor_unit": "Deni",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ден",
+        "-1,234.50 ден",
+        "0.00 ден"
+      ]
+    },
+    {
+      "code": "MMK",
+      "fields": {
+        "name": "Myanmar Kyat",
+        "priority": 100,
+        "iso_code": "MMK",
+        "iso_numeric": "104",
+        "html_code": "",
+        "symbol": "K",
+        "minor_unit": "Pya",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 K",
+        "-1,234.50 K",
+        "0.00 K"
+      ]
+    },
+    {
+      "code": "MNT",
+      "fields": {
+        "name": "Mongolian Tögrög",
+        "priority": 100,
+        "iso_code": "MNT",
+        "iso_numeric": "496",
+        "html_code": "&#x20AE;",
+        "symbol": "₮",
+        "minor_unit": "Möngö",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 2000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₮",
+        "-1,234.50 ₮",
+        "0.00 ₮"
+      ]
+    },
+    {
+      "code": "MOP",
+      "fields": {
+        "name": "Macanese Pataca",
+        "priority": 100,
+        "iso_code": "MOP",
+        "iso_numeric": "446",
+        "html_code": "",
+        "symbol": "P",
+        "minor_unit": "Avo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 P",
+        "-1,234.50 P",
+        "0.00 P"
+      ]
+    },
+    {
+      "code": "MRU",
+      "fields": {
+        "name": "Mauritanian Ouguiya",
+        "priority": 100,
+        "iso_code": "MRU",
+        "iso_numeric": "929",
+        "html_code": "",
+        "symbol": "UM",
+        "minor_unit": "Khoums",
+        "minor_unit_conversion": 5,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 1
+      },
+      "formatted": [
+        "1,234,567.9 UM",
+        "-1,234.5 UM",
+        "0.0 UM"
+      ]
+    },
+    {
+      "code": "MUR",
+      "fields": {
+        "name": "Mauritian Rupee",
+        "priority": 100,
+        "iso_code": "MUR",
+        "iso_numeric": "480",
+        "html_code": "&#x20A8;",
+        "symbol": "₨",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₨1,234,567.89",
+        "-₨1,234.50",
+        "₨0.00"
+      ]
+    },
+    {
+      "code": "FKP",
+      "fields": {
+        "name": "Falkland Pound",
+        "priority": 100,
+        "iso_code": "FKP",
+        "iso_numeric": "238",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 £",
+        "-1,234.50 £",
+        "0.00 £"
+      ]
+    },
+    {
+      "code": "GEL",
+      "fields": {
+        "name": "Georgian Lari",
+        "priority": 100,
+        "iso_code": "GEL",
+        "iso_numeric": "981",
+        "html_code": "",
+        "symbol": "₾",
+        "minor_unit": "Tetri",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 ₾",
+        "-1,234.50 ₾",
+        "0.00 ₾"
+      ]
+    },
+    {
+      "code": "GHS",
+      "fields": {
+        "name": "Ghanaian Cedi",
+        "priority": 100,
+        "iso_code": "GHS",
+        "iso_numeric": "936",
+        "html_code": "&#x20B5;",
+        "symbol": "₵",
+        "minor_unit": "Pesewa",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₵1,234,567.89",
+        "-₵1,234.50",
+        "₵0.00"
+      ]
+    },
+    {
+      "code": "GIP",
+      "fields": {
+        "name": "Gibraltar Pound",
+        "priority": 100,
+        "iso_code": "GIP",
+        "iso_numeric": "292",
+        "html_code": "&#x00A3;",
+        "symbol": "£",
+        "minor_unit": "Penny",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "£1,234,567.89",
+        "-£1,234.50",
+        "£0.00"
+      ]
+    },
+    {
+      "code": "GMD",
+      "fields": {
+        "name": "Gambian Dalasi",
+        "priority": 100,
+        "iso_code": "GMD",
+        "iso_numeric": "270",
+        "html_code": "",
+        "symbol": "D",
+        "minor_unit": "Butut",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 D",
+        "-1,234.50 D",
+        "0.00 D"
+      ]
+    },
+    {
+      "code": "GNF",
+      "fields": {
+        "name": "Guinean Franc",
+        "priority": 100,
+        "iso_code": "GNF",
+        "iso_numeric": "324",
+        "html_code": "",
+        "symbol": "Fr",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1,234,568 Fr",
+        "-1,235 Fr",
+        "0 Fr"
+      ]
+    },
+    {
+      "code": "GTQ",
+      "fields": {
+        "name": "Guatemalan Quetzal",
+        "priority": 100,
+        "iso_code": "GTQ",
+        "iso_numeric": "320",
+        "html_code": "",
+        "symbol": "Q",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Q1,234,567.89",
+        "-Q1,234.50",
+        "Q0.00"
+      ]
+    },
+    {
+      "code": "GYD",
+      "fields": {
+        "name": "Guyanese Dollar",
+        "priority": 100,
+        "iso_code": "GYD",
+        "iso_numeric": "328",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 100,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 GY$",
+        "-1,234.50 GY$",
+        "0.00 GY$"
+      ]
+    },
+    {
+      "code": "HKD",
+      "fields": {
+        "name": "Hong Kong Dollar",
+        "priority": 100,
+        "iso_code": "HKD",
+        "iso_numeric": "344",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "HK$1,234,567.89",
+        "-HK$1,234.50",
+        "HK$0.00"
+      ]
+    },
+    {
+      "code": "HNL",
+      "fields": {
+        "name": "Honduran Lempira",
+        "priority": 100,
+        "iso_code": "HNL",
+        "iso_numeric": "340",
+        "html_code": "",
+        "symbol": "L",
+        "minor_unit": "Centavo",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "L1,234,567.89",
+        "-L1,234.50",
+        "L0.00"
+      ]
+    },
+    {
+      "code": "HTG",
+      "fields": {
+        "name": "Haitian Gourde",
+        "priority": 100,
+        "iso_code": "HTG",
+        "iso_numeric": "332",
+        "html_code": "",
+        "symbol": "G",
+        "minor_unit": "Centime",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 G",
+        "-1,234.50 G",
+        "0.00 G"
+      ]
+    },
+    {
+      "code": "HUF",
+      "fields": {
+        "name": "Hungarian Forint",
+        "priority": 100,
+        "iso_code": "HUF",
+        "iso_numeric": "348",
+        "html_code": "",
+        "symbol": "Ft",
+        "minor_unit": "",
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 5,
+        "separator": ",",
+        "delimiter": " ",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1 234 568 Ft",
+        "-1 235 Ft",
+        "0 Ft"
+      ]
+    },
+    {
+      "code": "IDR",
+      "fields": {
+        "name": "Indonesian Rupiah",
+        "priority": 100,
+        "iso_code": "IDR",
+        "iso_numeric": "360",
+        "html_code": "",
+        "symbol": "Rp",
+        "minor_unit": "Sen",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5000,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "Rp1.234.567,89",
+        "-Rp1.234,50",
+        "Rp0,00"
+      ]
+    },
+    {
+      "code": "ILS",
+      "fields": {
+        "name": "Israeli New Sheqel",
+        "priority": 100,
+        "iso_code": "ILS",
+        "iso_numeric": "376",
+        "html_code": "&#x20AA;",
+        "symbol": "₪",
+        "minor_unit": "Agora",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 10,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₪1,234,567.89",
+        "-₪1,234.50",
+        "₪0.00"
+      ]
+    },
+    {
+      "code": "INR",
+      "fields": {
+        "name": "Indian Rupee",
+        "priority": 100,
+        "iso_code": "INR",
+        "iso_numeric": "356",
+        "html_code": "&#x20b9;",
+        "symbol": "₹",
+        "minor_unit": "Paisa",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "₹1,234,567.89",
+        "-₹1,234.50",
+        "₹0.00"
+      ]
+    },
+    {
+      "code": "IQD",
+      "fields": {
+        "name": "Iraqi Dinar",
+        "priority": 100,
+        "iso_code": "IQD",
+        "iso_numeric": "368",
+        "html_code": "",
+        "symbol": "ع.د",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 50000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 3
+      },
+      "formatted": [
+        "1,234,567.891 ع.د",
+        "-1,234.500 ع.د",
+        "0.000 ع.د"
+      ]
+    },
+    {
+      "code": "IRR",
+      "fields": {
+        "name": "Iranian Rial",
+        "priority": 100,
+        "iso_code": "IRR",
+        "iso_numeric": "364",
+        "html_code": "&#xFDFC;",
+        "symbol": "﷼",
+        "minor_unit": null,
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 5000,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "﷼1,234,567.89",
+        "-﷼1,234.50",
+        "﷼0.00"
+      ]
+    },
+    {
+      "code": "ISK",
+      "fields": {
+        "name": "Icelandic Króna",
+        "priority": 100,
+        "iso_code": "ISK",
+        "iso_numeric": "352",
+        "html_code": "",
+        "symbol": "kr.",
+        "minor_unit": null,
+        "minor_unit_conversion": 1,
+        "smallest_denomination": 1,
+        "separator": ",",
+        "delimiter": ".",
+        "default_format": "%n %u",
+        "default_precision": 0
+      },
+      "formatted": [
+        "1.234.568 kr.",
+        "-1.235 kr.",
+        "0 kr."
+      ]
+    },
+    {
+      "code": "JMD",
+      "fields": {
+        "name": "Jamaican Dollar",
+        "priority": 100,
+        "iso_code": "JMD",
+        "iso_numeric": "388",
+        "html_code": "$",
+        "symbol": "$",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "JM$1,234,567.89",
+        "-JM$1,234.50",
+        "JM$0.00"
+      ]
+    },
+    {
+      "code": "JOD",
+      "fields": {
+        "name": "Jordanian Dinar",
+        "priority": 100,
+        "iso_code": "JOD",
+        "iso_numeric": "400",
+        "html_code": "",
+        "symbol": "د.ا",
+        "minor_unit": "Fils",
+        "minor_unit_conversion": 1000,
+        "smallest_denomination": 5,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 3
+      },
+      "formatted": [
+        "د.ا1,234,567.891",
+        "-د.ا1,234.500",
+        "د.ا0.000"
+      ]
+    },
+    {
+      "code": "KES",
+      "fields": {
+        "name": "Kenyan Shilling",
+        "priority": 100,
+        "iso_code": "KES",
+        "iso_numeric": "404",
+        "html_code": "",
+        "symbol": "KSh",
+        "minor_unit": "Cent",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 50,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%u%n",
+        "default_precision": 2
+      },
+      "formatted": [
+        "KSh1,234,567.89",
+        "-KSh1,234.50",
+        "KSh0.00"
+      ]
+    },
+    {
+      "code": "KGS",
+      "fields": {
+        "name": "Kyrgyzstani Som",
+        "priority": 100,
+        "iso_code": "KGS",
+        "iso_numeric": "417",
+        "html_code": "",
+        "symbol": "som",
+        "minor_unit": "Tyiyn",
+        "minor_unit_conversion": 100,
+        "smallest_denomination": 1,
+        "separator": ".",
+        "delimiter": ",",
+        "default_format": "%n %u",
+        "default_precision": 2
+      },
+      "formatted": [
+        "1,234,567.89 som",
+        "-1,234.50 som",
+        "0.00 som"
+      ]
+    }
+  ]
+}

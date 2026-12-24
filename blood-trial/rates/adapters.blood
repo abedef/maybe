@@ -1,0 +1,108 @@
+/// Lets the ported calculators run on `Rates` without changing them.
+///
+/// They ask small services of their own that can only answer `.None`, and most then count the amount
+/// at a rate of 1. So whoever runs one also provides `Gaps`, where every rate that was asked for and
+/// not known is written down, and calls `Gaps.check` before believing the result.
+namespace rates
+
+/// Why a calculator was told `.None`.
+@derive(Eq, Show)
+pub enum Reason {
+    Unknown
+    /// The table of currencies has no such code.
+    NotACurrency
+    Refused { why: Refusal }
+}
+
+/// A rate that a calculator asked for and did not get.
+@derive(Eq, Show)
+pub struct Gap { pub from: str, pub to: str, pub day: i64, pub reason: Reason }
+
+/// Some of the rates behind a result were missing, so the result is wrong.
+@derive(Eq, Show)
+pub struct Incomplete { pub gaps: Vec<Gap> }
+
+pub service Gaps {
+    fn note(gap: Gap);
+    /// Every gap once, in the order met.
+    fn all() -> Vec<Gap>;
+}
+
+priv fn new_list() -> Shared<Mutex<Vec<Gap>>> { Shared.new_mutex<Vec<Gap>>([]) }
+
+pub layer Gaps.Memory: Gaps {
+    let seen: Shared<Mutex<Vec<Gap>>> = new_list()
+
+    fn note(gap: Gap) { seen.with_mutex { s => if !s.contains(gap) { s.push(gap.clone()) } } }
+    fn all() -> Vec<Gap> { seen.with_mutex { s => s.clone() } }
+}
+
+/// Fails unless every rate asked for so far was known.
+pub fn Gaps.check() needs { Gaps } fails { Incomplete } {
+    let gaps = Gaps.all()
+    if !gaps.is_empty() { fail Incomplete { gaps } }
+}
+
+/// The rate, or a note of why there is none.
+priv fn known(from: str, to: str, day: i64, answer: Result<Answer, Refusal>) -> Option<decimal.Decimal> needs { Gaps } {
+    let reason: Reason = match answer {
+        .Ok(a) => {
+            if a.rate() is .Some(r) { return .Some(r.value()) }
+            .Unknown
+        }
+        .Err(why) => .Refused { why: why.clone() }
+    }
+    Gaps.note(Gap { from: from.clone(), to: to.clone(), day, reason })
+    .None
+}
+
+priv fn by_name(from: str, to: str, day: i64) -> Option<decimal.Decimal> needs { Rates, Gaps, money.Currencies } {
+    let (a, b) = try { (money.Code.of(from)?, money.Code.of(to)?) } catch { money.UnknownCurrency { .. } => {
+        Gaps.note(Gap { from: from.clone(), to: to.clone(), day, reason: .NotACurrency })
+        return .None
+    } }
+    known(from, to, day, try Rates.rate(a, b, day))
+}
+
+/// For `money` and `holding`.
+pub layer ForMoney: money.Rates needs { Rates, Gaps } {
+    fn find(from: money.Code, to: money.Code, date: std.time.Date) -> Option<money.Rate> {
+        let day = std.time.days_from_civil(date)
+        let .Some(value) = known(from.to_str(), to.to_str(), day, try Rates.rate(from, to, day)) else { return .None }
+        // Not negative, so never refused.
+        (try money.Rate.new(value)).ok()
+    }
+}
+
+/// For `balance`.
+pub layer ForBalance: balance.ExchangeRates needs { Rates, Gaps, money.Currencies } {
+    fn find(from: str, to: str, date: i64) -> Option<balance.Rate> {
+        let .Some(value) = by_name(from, to, date) else { return .None }
+        // More than zero, so never refused.
+        (try balance.Rate.new(value)).ok()
+    }
+}
+
+/// For `transfer` and `income`.
+pub layer ForTransfer: transfer.ExchangeRates needs { Rates, Gaps, money.Currencies } {
+    fn find(from: str, to: str, date: i64) -> Option<decimal.Decimal> { by_name(from, to, date) }
+}
+
+/// For `sheet`, which takes its rates as a list and looks for the exact day in it: a quote for every
+/// day from `first` to `last` of what each of `sources` is worth in `target`. Days on which a rate is
+/// not known are left out and noted in `Gaps`. The list also fills the `Memory` layers of `balance`
+/// and `transfer`, which is quicker than asking day by day.
+pub fn quotes_into(target: str, sources: [str], first: i64, last: i64) -> Vec<transfer.Quote> needs { Rates, Gaps, money.Currencies } fails { Refusal, money.UnknownCurrency } {
+    let to = money.Code.of(target)?
+    let quotes: Vec<transfer.Quote> = []
+    for name in sources {
+        let answers = Rates.daily(money.Code.of(name)?, to, first, last)?
+        for i in 0..answers.len() {
+            let day = first + i.to_i64()
+            if known(name, target, day, .Ok(answers[i])) is .Some(rate) {
+                quotes.push(transfer.Quote { from: name.clone(), to: target.clone(), date: day, rate })
+            }
+        }
+    }
+    quotes
+}

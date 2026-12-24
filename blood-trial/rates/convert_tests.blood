@@ -1,0 +1,34 @@
+namespace rates
+
+priv fn cash(amount: str, currency: str) -> money.Money needs { money.Currencies } { money.Money.new(dec(amount), code(currency)) }
+
+test "an amount converts at the rate of its day, and says which that was" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD 10 1.25", "EUR/USD 20 2"]))?
+            let done = convert(cash("99.99", "USD"), code("EUR"), 13)?
+            assert done.amount == cash("79.992", "EUR") && told(done.with) == "0.8 inverted, day 10, 3 old"
+            assert convert(cash("-3", "EUR"), code("USD"), 25)?.amount == cash("-6", "USD")
+            // Already there: not even rounded.
+            let same = convert(cash("0.123456789", "BTC"), code("BTC"), 1)?
+            assert same.amount == cash("0.123456789", "BTC") && same.with == .Same
+            // Not at 1, and not at zero: not at all.
+            let none = (try { convert(cash("5", "EUR"), code("USD"), 9)?; "" } catch { NoRate { day, .. } => "no rate on $day", _ => ? })
+            assert none == "no rate on 9"
+        }
+    }
+}
+
+test "a series converts each point at its own day and lists the days it cannot" {
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } {
+            Quotes.put(quotes(["EUR/USD 10 1.25", "EUR/USD 12 2"]))?
+            let points = [Point { day, amount: dec("100.00005") } for day in [15i64, 9, 10, 11, 12, 8]]
+            let done = convert_series(points, code("EUR"), code("USD"))?
+            assert [(p.day, p.amount.to_str()) for p in done.points] == [(15, "200.0001"), (10, "125.0001"), (11, "125.0001"), (12, "200.0001")]
+            assert done.missing == [9, 8] && done.oldest == 3
+            assert convert_series([], code("EUR"), code("USD"))? == ConvertedSeries { points: [], missing: [], oldest: 0 }
+            assert convert_series(points, code("USD"), code("USD"))? == ConvertedSeries { points: points.clone(), missing: [], oldest: 0 }
+        }
+    }
+}
