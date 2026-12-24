@@ -1,0 +1,12 @@
+namespace api
+
+/// Decodes a finished response into the operation's own type or the server's typed error. For a
+/// host that did the request itself from `LedgerApi.Url`, such as a page calling `fetch`.
+pub fn answer<T: std.Json>(status: u16, body: [u8]) -> T fails { ledger.Error } {
+    if status < 200 || status > 299 { fail refusal(status, body) }
+    try { std.json.decode_bytes<T>(body)? } catch { bad => fail ledger.Error.Unavailable { detail: bad.format() } }
+}
+
+priv fn refusal(status: u16, body: [u8]) -> ledger.Error {
+    std.json.decode_bytes<ledger.Error>(body) ?? ledger.Error.Unavailable { detail: "status $status" }
+}

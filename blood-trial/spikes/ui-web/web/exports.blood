@@ -1,0 +1,163 @@
+/// The exports `ui.web`'s `js/window.js` calls, plus `take_call` and `deliver_reply`, which carry
+/// HTTP across: the page runs `fetch`, because a `ui.web` module may import nothing.
+namespace web
+
+/// One open page: the app's state and the surface that draws it.
+priv struct Page {
+    state: ledger_ui.State
+    surface: ui.web.Surface<ledger_ui.Msg>
+}
+
+/// `update` in the shape `Surface.step_with` takes: it passes the command list in and out by value.
+priv fn on(mut s: ledger_ui.State, move msg: ledger_ui.Msg, move cmds: ui.Cmds<ledger_ui.Msg>) -> ui.Cmds<ledger_ui.Msg> {
+    ledger_ui.update(mut s, move msg, mut cmds)
+    cmds
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: u32) -> u64 {
+    std.hot.box_new(Page { state: ledger_ui.State.start(), surface: ui.web.Surface.open<ledger_ui.Msg>(width, height, reduced != 0) })
+}
+
+@export("close_surface")
+pub fn close_surface(page: u64) { std.hot.box_drop<Page>(page) }
+
+@export("step_surface")
+pub fn step_surface(page: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let h = p.surface.step_with(mut p.state, now_ns, kind, mods, a, b, ledger_ui.draw, on)
+    std.hot.box_put(page, move p)
+    ui.web.write_header(h, mut header)
+}
+
+@export("edit_surface")
+pub fn edit_surface(page: u64, id: u64, now_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, text: [u8]) -> u32 {
+    std.hot.with_box_mut<Page, u32>(page) { mut p =>
+        if p.surface.edit_with(mut p.state, id, now_ns, basis, command, anchor, caret, text, ledger_ui.draw, on) { 1 } else { 0 }
+    }
+}
+
+/// Takes the oldest unsent request as JSON and returns its length: 0 when there is none. One that
+/// doesn't fit `out` stays queued.
+@export("take_call")
+pub fn take_call(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let need: u32 = 0
+    if !p.state.outbox.is_empty() {
+        let text = std.bytes.of_str(std.json.encode(p.state.outbox[0]))
+        need = text.len().to_u32()
+        if text.len() <= out.len() {
+            let _ = std.slice.copy_from<u8>(mut out, text)
+            let _ = try p.state.outbox.remove(0)
+        }
+    }
+    std.hot.box_put(page, move p)
+    need
+}
+
+/// Hands the app the answer to a call; the next step draws it.
+@export("deliver_reply")
+pub fn deliver_reply(page: u64, status: u32, body: [u8]) {
+    let text = std.text.from_utf8_slice(body) ?? ""
+    std.hot.with_box_mut<Page, ()>(page) { mut p =>
+        let cmds = ui.Cmds.new<ledger_ui.Msg>()
+        ledger_ui.update(mut p.state, .Reply { status: status.to_u16(), body: text.clone() }, mut cmds)
+        p.surface.win.invalidate()
+    }
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(page: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_quads(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(page: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_tris(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(page: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_icons(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(page: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_runs(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(page: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_glyphs(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(page: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_strokes(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(page: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_images(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(page: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_clips(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_text(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(page: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_controls(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(page: u64, mut out: [u8]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_names(mut out)
+    std.hot.box_put(page, move p)
+    n
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(page: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let p = std.hot.box_take<Page>(page)
+    let n = p.surface.copy_surfaces(mut out)
+    std.hot.box_put(page, move p)
+    n
+}

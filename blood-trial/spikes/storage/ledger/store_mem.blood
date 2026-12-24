@@ -1,0 +1,129 @@
+/// Plain structs in a `Vec`, in date order: the baseline every other store is compared with.
+namespace ledger
+
+pub fn mem_history(log: [Entry], account: i64, from: i64, to: i64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    let i = log.len()
+    while i > 0 {
+        i -= 1
+        if log[i].day < from { break }
+        if log[i].day <= to && log[i].account == account { out.push(log[i].clone()) }
+    }
+    out
+}
+
+/// Dense month-by-category grid. Shared by every store that hands rows to Blood code.
+pub struct MonthGrid {
+    first_month: i64
+    cells: Vec<MonthTotal>
+}
+
+pub fn MonthGrid.new(year: i64) -> MonthGrid {
+    let cells: Vec<MonthTotal> = Vec.with_capacity(12 * 31)
+    for m in 0..12i64 {
+        for c in 0..=CATEGORIES {
+            cells.push(MonthTotal { month: year * 100 + m + 1, category: c, income: 0, expense: 0 })
+        }
+    }
+    MonthGrid { first_month: year * 100 + 1, cells: move cells }
+}
+
+pub fn MonthGrid.add(mut g: MonthGrid, month: i64, category: i64, kind: i64, units: i64) {
+    let at = ((month - g.first_month) * (CATEGORIES + 1) + category).to_u64()
+    if kind == 1 { g.cells[at].income += units } else if kind == 2 { g.cells[at].expense -= units }
+}
+
+pub fn MonthGrid.rows(g: MonthGrid) -> Vec<MonthTotal> {
+    let out: Vec<MonthTotal> = []
+    for c in g.cells {
+        if c.income != 0 || c.expense != 0 { out.push(c) }
+    }
+    out
+}
+
+pub fn mem_months(log: [Entry], year: i64) -> Vec<MonthTotal> {
+    let from = day_of(year.to_i32(), 1, 1)
+    let to = day_of(year.to_i32(), 12, 31)
+    let grid = MonthGrid.new(year)
+    let day = from - 1
+    let month: i64 = 0
+    for e in log {
+        if e.day < from || e.day > to { continue }
+        if e.day != day {
+            day = e.day
+            month = month_of(day)
+        }
+        grid.add(month, e.category, e.kind.code(), e.amount.units)
+    }
+    grid.rows()
+}
+
+/// Per account and day: opening balance before `from`, then the change on each day.
+pub struct DayGrid {
+    from: i64
+    days: i64
+    opening: Vec<i64>
+    change: Vec<i64>
+}
+
+pub fn DayGrid.new(from: i64, to: i64) -> DayGrid {
+    let days = to - from + 1
+    let opening: Vec<i64> = []
+    let change: Vec<i64> = Vec.with_capacity((days * ACCOUNTS).to_u64())
+    for _a in 0..ACCOUNTS { opening.push(0) }
+    for _d in 0..days * ACCOUNTS { change.push(0) }
+    DayGrid { from, days, opening: move opening, change: move change }
+}
+
+pub fn DayGrid.add(mut g: DayGrid, account: i64, day: i64, units: i64) {
+    if day < g.from {
+        g.opening[(account - 1).to_u64()] += units
+    } else if day < g.from + g.days {
+        g.change[((account - 1) * g.days + day - g.from).to_u64()] += units
+    }
+}
+
+pub fn DayGrid.rows(g: DayGrid) -> Vec<DayBalance> {
+    let out: Vec<DayBalance> = Vec.with_capacity(g.change.len())
+    for a in 0..ACCOUNTS {
+        let balance = g.opening[a.to_u64()]
+        for d in 0..g.days {
+            balance += g.change[(a * g.days + d).to_u64()]
+            out.push(DayBalance { account: a + 1, day: g.from + d, balance })
+        }
+    }
+    out
+}
+
+pub fn mem_balances(log: [Entry], year: i64) -> Vec<DayBalance> {
+    let grid = DayGrid.new(day_of(year.to_i32(), 1, 1), day_of(year.to_i32(), 12, 31))
+    for e in log { grid.add(e.account, e.day, e.amount.units) }
+    grid.rows()
+}
+
+/// ASCII case-insensitive substring test. `needle` must be lower case and not empty.
+pub fn contains_fold(hay: [u8], needle: [u8]) -> bool {
+    if hay.len() < needle.len() { return false }
+    for i in 0..=hay.len() - needle.len() {
+        let j: u64 = 0
+        while j < needle.len() {
+            let c = hay[i + j]
+            let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            if low != needle[j] { break }
+            j += 1
+        }
+        if j == needle.len() { return true }
+    }
+    false
+}
+
+/// Ids of matching entries, newest first.
+pub fn mem_search(log: [Entry], needle: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let i = log.len()
+    while i > 0 {
+        i -= 1
+        if contains_fold(log[i].payee, needle) || contains_fold(log[i].notes, needle) { out.push(log[i].id) }
+    }
+    out
+}

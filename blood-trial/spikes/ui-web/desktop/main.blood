@@ -1,0 +1,28 @@
+namespace desktop
+
+const SERVER: str = "http://127.0.0.1:8137"
+
+/// Sends every queued call and applies the answers. It blocks the window, which is fine on loopback.
+priv fn settle(mut s: ledger_ui.State, mut cmds: ui.Cmds<ledger_ui.Msg>) needs { http.Client } {
+    for call in std.mem.take(mut s.outbox) {
+        let url = "$SERVER${call.path}"
+        let req = if call.method == "POST" { http.ClientRequest.post(url).with_json_body(call.body) } else { http.ClientRequest.get(url) }
+        let (status, body): (u16, str) = try {
+            let r = http.Client.execute(req)?
+            (r.status, r.text()?)
+        } catch { _ => (503u16, "") }
+        ledger_ui.update(mut s, .Reply { status, body: move body }, mut cmds)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        let state = ledger_ui.State.start()
+        let first = ui.Cmds.new<ledger_ui.Msg>()
+        settle(mut state, mut first)
+        ui.app.run("Ledger", 1000.0, 720.0, move state, ledger_ui.draw) { mut s, move msg, mut cmds =>
+            ledger_ui.update(mut s, move msg, mut cmds)
+            settle(mut s, mut cmds)
+        }
+    }
+}

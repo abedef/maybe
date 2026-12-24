@@ -1,0 +1,156 @@
+namespace money
+
+/// How `Money.div` and `Money.ratio` round a quotient that does not fit a 96-bit decimal.
+pub const DIVISION_ROUNDING: decimal.Rounding = .HalfAwayFromZero
+
+/// Amount text that is not a decimal number.
+@derive(std.Eq, std.Show)
+pub struct InvalidAmount { pub text: str }
+
+/// Two currencies met where the operation wanted one. Raised only by the `*_strict` operations.
+@derive(Copy, std.Eq, std.Show)
+pub struct CurrencyMismatch { pub left: Code, pub right: Code }
+
+/// An exact decimal amount in one currency: sixteen bytes of number and one word of code, so
+/// it copies freely and its arithmetic touches no heap. Nothing here rounds except division
+/// (see `div`) and `format`. Equal when amount and currency are both equal; ordered by
+/// amount, and by code only when the amounts tie.
+@derive(Copy, std.Eq, std.Ord, std.Hash, std.Show)
+pub struct Money {
+    pub amount: decimal.Decimal,
+    pub currency: Code,
+}
+
+/// `amount` in `currency`.
+pub fn Money.new(amount: decimal.Decimal, currency: Code) -> Money { Money { amount, currency } }
+
+/// `amount` in the currency named `code` (any letter case), or in `DEFAULT_CURRENCY` for `.None`.
+pub fn Money.of(amount: decimal.Decimal, code: Option<str>) -> Money needs { Currencies } fails { UnknownCurrency } {
+    if code is .Some(named) { return Money { amount, currency: Code.of(named)? } }
+    // `DEFAULT_CURRENCY` is a constant, not something the table handed out, so ask.
+    if !Currencies.contains(DEFAULT_CURRENCY) { fail UnknownCurrency { code: DEFAULT_CURRENCY.to_str() } }
+    Money { amount, currency: DEFAULT_CURRENCY }
+}
+
+/// Like `of`, reading the amount from decimal text so `"1000.899"` is exactly 1000.899.
+pub fn Money.parse(text: str, code: Option<str>) -> Money needs { Currencies } fails { InvalidAmount, UnknownCurrency } {
+    Money.of(parse_amount(text)?, code)?
+}
+
+/// A record's money field: `.None` when the value or the record's currency is not set.
+pub fn Money.from_optional(amount: Option<decimal.Decimal>, code: Option<str>) -> Option<Money>
+    needs { Currencies }
+    fails { UnknownCurrency }
+{
+    let .Some(value) = amount else { return .None }
+    let .Some(named) = code else { return .None }
+    .Some(Money { amount: value, currency: Code.of(named)? })
+}
+
+/// The exact decimal `text` spells.
+priv fn parse_amount(text: str) -> decimal.Decimal fails { InvalidAmount } {
+    decimal.Decimal.parse_exact(text) catch {
+        std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } => fail InvalidAmount { text: text.clone() },
+    }
+}
+
+pub fn Money.is_zero(m: Money) -> bool { m.amount.is_zero() }
+pub fn Money.is_negative(m: Money) -> bool { m.amount.signum() < 0 }
+pub fn Money.is_positive(m: Money) -> bool { m.amount.signum() > 0 }
+
+/// The same amount with the opposite sign.
+pub fn Money.neg(m: Money) -> Money
+    ensures { r => r.is_negative() == m.is_positive() && r.currency == m.currency }
+{
+    Money { amount: m.amount.neg(), ..m }
+}
+
+/// The amount without its sign.
+pub fn Money.abs(m: Money) -> Money
+    ensures { r => !r.is_negative() && r.currency == m.currency }
+{
+    Money { amount: m.amount.abs(), ..m }
+}
+
+/// Sum in `a`'s currency. As in the Ruby original the currencies are NOT checked or converted:
+/// USD 1000 + EUR 500 is USD 1500. Use `add_strict` to refuse mixed currencies.
+pub fn Money.add(a: Money, b: Money) -> Money fails { std.Overflow }
+    ensures { r => r.currency == a.currency }
+{
+    a.add_scalar(b.amount)?
+}
+
+/// Difference in `a`'s currency, with no currency check (see `add`).
+pub fn Money.sub(a: Money, b: Money) -> Money fails { std.Overflow }
+    ensures { r => r.currency == a.currency }
+{
+    a.sub_scalar(b.amount)?
+}
+
+/// `a` plus a plain number.
+pub fn Money.add_scalar(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
+    Money { amount: a.amount.checked_add(n)?, ..a }
+}
+
+/// `a` minus a plain number.
+pub fn Money.sub_scalar(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
+    Money { amount: a.amount.checked_sub(n)?, ..a }
+}
+
+/// `a` times a plain number, exact while the product fits 28 decimal places.
+pub fn Money.mul(a: Money, n: decimal.Decimal) -> Money fails { std.Overflow } {
+    Money { amount: a.amount.checked_mul(n)?, ..a }
+}
+
+/// `a` divided by a plain number. An exact quotient is returned as is; any other is rounded
+/// with `DIVISION_ROUNDING` to as many decimal places as a 96-bit decimal holds (at most 28
+/// places and about 28 significant digits: 1000 / 3 is 333.33333333333333333333333333).
+pub fn Money.div(a: Money, n: decimal.Decimal) -> Money fails { std.DivByZero, std.Overflow } {
+    Money { amount: a.amount.div_with(n, DIVISION_ROUNDING)?, ..a }
+}
+
+/// `a` divided by a plain number, rounded to exactly `places` decimal places.
+pub fn Money.div_rounded(a: Money, n: decimal.Decimal, places: Precision, rounding: decimal.Rounding) -> Money
+    fails { std.DivByZero, std.Overflow }
+{
+    // A `Precision` is a valid scale, so `InvalidScale` cannot be raised.
+    let amount = a.amount.div_rounded(n, places, rounding) catch {
+        decimal.InvalidScale { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+    Money { amount, ..a }
+}
+
+/// How many times `b` goes into `a`, as a plain number rounded like `div`. No currency check.
+pub fn Money.ratio(a: Money, b: Money) -> decimal.Decimal fails { std.DivByZero, std.Overflow } {
+    a.amount.div_with(b.amount, DIVISION_ROUNDING)?
+}
+
+/// `add` that refuses two different currencies.
+pub fn Money.add_strict(a: Money, b: Money) -> Money fails { CurrencyMismatch, std.Overflow } {
+    a.require_same_currency(b)?
+    a.add(b)?
+}
+
+/// `sub` that refuses two different currencies.
+pub fn Money.sub_strict(a: Money, b: Money) -> Money fails { CurrencyMismatch, std.Overflow } {
+    a.require_same_currency(b)?
+    a.sub(b)?
+}
+
+/// `ratio` that refuses two different currencies.
+pub fn Money.ratio_strict(a: Money, b: Money) -> decimal.Decimal fails { CurrencyMismatch, std.DivByZero, std.Overflow } {
+    a.require_same_currency(b)?
+    a.ratio(b)?
+}
+
+/// Ordering by amount that refuses two different currencies.
+pub fn Money.cmp_strict(a: Money, b: Money) -> Ordering fails { CurrencyMismatch } {
+    a.require_same_currency(b)?
+    a.amount.cmp(b.amount)
+}
+
+/// Fails unless `a` and `b` are in the same currency.
+pub fn Money.require_same_currency(a: Money, b: Money) fails { CurrencyMismatch } {
+    if a.currency != b.currency { fail CurrencyMismatch { left: a.currency, right: b.currency } }
+}

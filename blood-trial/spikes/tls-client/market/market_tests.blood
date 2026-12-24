@@ -1,0 +1,116 @@
+namespace market
+
+// Everything here runs without a network: tapes recorded by `market record`, pages in memory,
+// or a stubbed HTTP client.
+
+priv const TAPES: str = "market/tapes"
+
+priv bundle Offline = { std.sys.SystemFs, std.tasks.PoolTasks }
+
+test "taped rates become exact quotes" {
+    provide { Offline } {
+        provide { Web.Replay(TAPES.clone()), MarketData.Live, money.Currencies.File("market/currencies.json") } {
+            let usd = money.Code.of("USD")?
+            let eur = money.Code.of("EUR")?
+            let quotes = MarketData.rates(usd, [eur, money.Code.of("GBP")?, money.Code.of("CAD")?, money.Code.of("JPY")?], Span.parse("2026-12-01", "2026-12-10")?)?
+            assert quotes.len() == 40
+            let first = [q for q in quotes if q.to == eur][0]
+            assert std.time.format_date(first.date) == "2026-12-01"
+            assert first.rate.value().to_str() == "0.91718"
+        }
+    }
+}
+
+test "taped closes are rounded to four places" {
+    provide { Offline } {
+        provide { Web.Replay(TAPES.clone()), MarketData.Live, money.Currencies.File("market/currencies.json") } {
+            let closes = MarketData.closes("AAPL", money.Code.of("USD")?, Span.parse("2026-12-01", "2026-12-10")?)?
+            assert closes.len() == 8
+            for c in closes { assert c.price.amount.scale() <= 4 }
+        }
+    }
+}
+
+test "money converts at a rate from the tape" {
+    provide { Offline } {
+        provide { Web.Replay(TAPES.clone()), MarketData.Live, money.Currencies.File("market/currencies.json") } {
+            let usd = money.Code.of("USD")?
+            let eur = money.Code.of("EUR")?
+            let price = money.Money.parse("100", .Some("USD"))?
+            let known: Vec<money.Code> = [eur, money.Code.of("GBP")?, money.Code.of("CAD")?, money.Code.of("JPY")?]
+            provide { money.Rates.Market(usd, move known, Span.parse("2026-12-01", "2026-12-10")?) } {
+                assert price.exchange_on(eur, std.time.parse_date("2026-12-01")?, .None)?.amount.to_str() == "91.71800"
+                // Past the last rate: the latest one stands. Before the first: none.
+                assert price.exchange_on(eur, std.time.parse_date("2026-12-25")?, .None)?.amount.to_str() == "92.00500"
+                assert (try { price.exchange_on(eur, std.time.parse_date("2026-11-30")?, .None)?; "" } catch { money.ConversionError { .. } => "none", _ => ? }) == "none"
+            }
+        }
+    }
+}
+
+test "an address that was never taped is refused, not fetched" {
+    provide { Offline } {
+        provide { Web.Replay(TAPES.clone()) } {
+            assert (try Web.get("https://example.com/?apikey=hush&x=1")) == Result.Err(Error.NoTape { url: "https://example.com/?apikey=***&x=1" })
+        }
+    }
+}
+
+test "what is recorded can be replayed, without the key" {
+    provide { std.sys.MemFs } {
+        let url = "https://feed.test/prices?apikey=hush&s=A"
+        let sent = Page { url: url.clone(), status: 200, encoding: "gzip", body: std.compress.gzip.compress(std.bytes.of_str("1.25")) }
+        provide { Web.Memory([sent.clone()]) } {
+            provide { Web.Record("t") } { assert Web.get(url)? == sent }
+        }
+        provide { Web.Replay("t") } {
+            let back = Web.get(url)?
+            assert back == sent
+            assert back.text()? == "1.25"
+        }
+        assert !std.text.from_utf8_slice(std.sys.Fs.read(tape_path("t", url))?[0..60])?.contains("hush")
+    }
+}
+
+test "ranges fetched together come back in order" {
+    provide { Offline } {
+        provide { money.Currencies.File("market/currencies.json") } {
+            let usd = money.Code.of("USD")?
+            let eur = money.Code.of("EUR")?
+            let spans = Span.run(std.time.parse_date("2025-01-01")?, 1, 20)
+            let pages = [Page {
+                url: frankfurter_url(usd, [eur], s), status: 200, encoding: "",
+                body: std.bytes.of_str("[{\"date\":\"${std.time.format_date(s.from)}\",\"base\":\"USD\",\"quote\":\"EUR\",\"rate\":0.9}]"),
+            } for s in spans]
+            provide { Web.Memory(move pages), MarketData.Live } {
+                let days = [std.time.format_date(q.date) for q in rates_over(usd, [eur], spans)?]
+                assert days.len() == 20 && days[0] == "2025-01-01" && days[19] == "2025-01-20"
+            }
+        }
+    }
+}
+
+test "a feed that answers nonsense is named" {
+    provide { Offline } {
+        provide { money.Currencies.File("market/currencies.json") } {
+            let usd = money.Code.of("USD")?
+            for text in ["", "{}", "[{\"date\":\"x\",\"base\":\"USD\",\"quote\":\"USD\",\"rate\":1}]", "[{\"date\":\"2026-01-01\",\"base\":\"USD\",\"quote\":\"USD\",\"rate\":-1}]"] {
+                assert (try { parse_frankfurter(text, usd, [usd])?; "" } catch { Error.BadFeed { feed, .. } => feed, _ => ? }) == "frankfurter"
+            }
+            assert (try { parse_alpha_vantage("{\"Information\": \"rate limit\"}", usd)?; "" } catch { Error.BadFeed { reason, .. } => reason, _ => ? }) == "not a price table"
+            // Smaller than a float would keep apart, and in exponent form.
+            let tiny = parse_frankfurter("[{\"date\":\"2026-01-01\",\"base\":\"USD\",\"quote\":\"USD\",\"rate\":1.000000000000000000001}]", usd, [usd])?
+            assert tiny[0].rate.value().to_str() == "1.000000000000000000001"
+        }
+    }
+}
+
+test "a busy server is asked three times" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/x", 503, "")
+        provide { http.Client.Retry(retry_policy()), Web.Live } {
+            assert Web.get("https://feed.test/x")?.status == 503
+        }
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}

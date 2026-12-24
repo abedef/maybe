@@ -1,0 +1,109 @@
+/// `server DIR [PORT]`: the browser build in DIR, and the ledger as JSON, on loopback.
+namespace server
+
+const ROUTE_LEDGER: u32 = 1
+const ROUTE_ADD: u32 = 2
+const ROUTE_PAGE: u32 = 3
+const ROUTE_FILE: u32 = 4
+
+/// The files in DIR, read once at start.
+pub struct Site { pub files: Map<str, Vec<u8>> }
+
+pub fn content_type(name: str) -> str {
+    if name.ends_with(".html") { return "text/html; charset=utf-8" }
+    if name.ends_with(".js") { return "text/javascript; charset=utf-8" }
+    if name.ends_with(".wasm") { return "application/wasm" }
+    "text/plain; charset=utf-8"
+}
+
+pub fn read_site(dir: str) -> Site needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Map<str, Vec<u8>> = Map.new()
+    for e in std.sys.Fs.list(dir)? { files.insert(e.name.clone(), std.sys.Fs.read("$dir/${e.name}")?) }
+    Site { files }
+}
+
+pub fn sample() -> ledger_ui.Ledger {
+    let checking: Vec<ledger_ui.Transaction> = []
+    let names = ["Groceries", "Rent", "Salary", "Coffee", "Transit"]
+    let cents = [-8412i64, -145000, 310000, -475, -325]
+    for i in 0u64..60 {
+        let day = i % 28 + 1
+        let date = if day < 10 { "2026-1${i / 30}-0$day" } else { "2026-1${i / 30}-$day" }
+        checking.push(ledger_ui.Transaction { id: i + 1, date, name: names[i % 5].clone(), cents: cents[i % 5] })
+    }
+    let savings: Vec<ledger_ui.Transaction> = [ledger_ui.Transaction { id: 100, date: "2026-12-01", name: "Transfer in", cents: 50000 }]
+    ledger_ui.Ledger { accounts: [
+        ledger_ui.Account { id: 1, name: "Checking", opening: 250000, transactions: checking }
+        ledger_ui.Account { id: 2, name: "Savings", opening: 1200000, transactions: savings }
+    ] }
+}
+
+/// Adds the transaction to its account; false when there is no such account.
+pub fn add(mut l: ledger_ui.Ledger, new: ledger_ui.NewTransaction) -> bool {
+    let next: u64 = 1
+    for a in l.accounts { for t in a.transactions { next = std.num.max(next, t.id + 1) } }
+    for a in mut l.accounts {
+        if a.id == new.account_id {
+            a.transactions.push(ledger_ui.Transaction { id: next, date: "2026-12-23", name: new.name.clone(), cents: new.cents })
+            return true
+        }
+    }
+    false
+}
+
+pub layer Web(move site: Site, move start: ledger_ui.Ledger): http.App {
+    let book: Mutex<ledger_ui.Ledger> = Mutex.new(move start)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/ledger", ROUTE_LEDGER)?
+        b.add(.Post, "/api/transactions", ROUTE_ADD)?
+        b.add(.Get, "/", ROUTE_PAGE)?
+        b.add(.Get, "/{file}", ROUTE_FILE)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_id() {
+            ROUTE_LEDGER => json(book.with { l => std.json.encode(l) })
+            ROUTE_ADD => {
+                let new: ledger_ui.NewTransaction = try { req.json<ledger_ui.NewTransaction>()? } catch { http.Answered { answer } => return answer.clone() }
+                let text = book.with { mut l => if add(mut l, new) { std.json.encode(l) } else { "" } }
+                if text.is_empty() { return http.Response.error_json(404, "no_account", "There is no such account") }
+                json(move text)
+            }
+            ROUTE_PAGE => file(site, "index.html")
+            _ => file(site, req.param(0) ?? "")
+        }
+    }
+}
+
+priv fn json(move text: str) -> http.Response { http.Response.ok(move text).with_content_type("application/json") }
+
+priv fn file(site: Site, name: str) -> http.Response {
+    let .Some(data) = site.files.get_view_str(name) else { return http.Response.status(404) }
+    http.Response.bytes(200, data.to_owned()).with_content_type(content_type(name))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            let args = std.os.args()
+            let dir = if args.len() > 0 { args[0].clone() } else { "site" }
+            let port = std.num.parse_u64(if args.len() > 1 { args[1] } else { "8137" })?
+            let site = read_site(dir)?
+            provide { Web(move site, sample()) } {
+                std.sys.Stdio.write_out("listening on http://127.0.0.1:$port\n")?
+                http.serve(port.to_u16())?
+            }
+            0
+        } catch {
+            std.sys.IoError { .. } => usage("cannot read DIR or listen on PORT")
+            std.Malformed { .. } | std.Overflow {} => usage("PORT is not a number")
+            _ => usage("two routes overlap")
+        }
+    }
+}
+
+priv fn usage(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("server: $why")
+    1
+}

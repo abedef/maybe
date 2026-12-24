@@ -1,0 +1,21 @@
+namespace ledger
+
+test "a page walks newest first and stops at the end" {
+    provide { Ledger.Memory(Book.sample()) } {
+        for d in ["2026-03-01", "2026-03-09", "2026-04-02"] {
+            Ledger.add_entry(1, NewEntry { date: Date.parse(d)?, name: "Shop", amount: decimal.Decimal.parse("-12.50")? })?
+        }
+        let first = Ledger.entries(1, EntryQuery { limit: 2 })?
+        assert first.entries.len() == 2 && first.entries[0].date.to_text() == "2026-04-02"
+        let rest = Ledger.entries(1, EntryQuery { limit: 2, after: first.next })?
+        assert rest.entries.len() == 1 && rest.next == .None
+        assert Ledger.accounts()?[0].balance.to_str() == "-37.50"
+        assert Ledger.month_report(Month.parse("2026-03")?)?.net.to_str() == "-25.00"
+    }
+}
+
+test "errors keep their payload as JSON" {
+    let e = Error.BadEntry { field: "name", reason: "blank" }
+    assert std.json.encode(e) == r#"{"code":"bad_entry","field":"name","reason":"blank"}"#
+    assert std.json.decode<Error>(std.json.encode(e))? == e
+}

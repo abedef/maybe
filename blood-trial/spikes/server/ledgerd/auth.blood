@@ -1,0 +1,93 @@
+/// Single-user login: an Argon2id password hash from the settings, and a JWT session in a cookie.
+namespace ledgerd
+
+const ARGON_MEM_KIB: u32 = 65536
+const ARGON_ITERATIONS: u32 = 3
+const ARGON_LANES: u32 = 4
+const TAG_LEN: u64 = 32
+pub const SESSION_COOKIE: str = "ledgerd_session"
+
+@derive(Eq, Show)
+pub enum BadHash { Malformed }
+
+/// `password` hashed with Argon2id as a PHC string. `std.crypto` has the function but no PHC text form.
+pub fn hash_password(password: [u8], salt: [u8]) -> str fails { std.crypto.Argon2Error } {
+    let tag: Vec<u8> = std.crypto.argon2id(password, salt, ARGON_MEM_KIB, ARGON_ITERATIONS, ARGON_LANES, TAG_LEN)?
+    let salt64: str = std.enc.base64_str(salt, .StandardNoPad)
+    let tag64: str = std.enc.base64_str(tag, .StandardNoPad)
+    "$$argon2id$$v=19$$m=${ARGON_MEM_KIB},t=${ARGON_ITERATIONS},p=${ARGON_LANES}$$${salt64}$$${tag64}"
+}
+
+priv fn param(text: str, key: str) -> u32 fails { BadHash } {
+    if !text.starts_with(key) { fail .Malformed }
+    let digits: view str = text[key.len()..]
+    let n: u64 = std.num.parse_u64(digits) ?? fail .Malformed
+    if n > 1_048_576 { fail .Malformed }
+    n.to_u32()
+}
+
+/// Whether `password` matches the PHC string `phc`, compared in constant time.
+pub fn verify_password(password: [u8], phc: str) -> bool fails { BadHash } {
+    let parts: Vec<str> = phc.split("$")
+    if parts.len() != 6 || parts[1] != "argon2id" || parts[2] != "v=19" { fail .Malformed }
+    let costs: Vec<str> = parts[3].split(",")
+    if costs.len() != 3 { fail .Malformed }
+    let salt: Vec<u8> = std.enc.base64_decode_vec(parts[4], .StandardNoPad) ?? fail .Malformed
+    let want: Vec<u8> = std.enc.base64_decode_vec(parts[5], .StandardNoPad) ?? fail .Malformed
+    let got: Vec<u8> = std.crypto.argon2id(password, salt, param(costs[0], "m=")?, param(costs[1], "t=")?, param(costs[2], "p=")?, want.len()) ?? fail .Malformed
+    std.crypto.ct_eq(got, want)
+}
+
+pub struct AuthConfig {
+    pub user: str
+    pub password_hash: str
+    pub secret: Vec<u8>
+    pub session_secs: i64
+}
+
+/// Issues and checks the one user's session.
+pub shareable service Auth {
+    /// A session token when the credentials match. Slow on purpose (Argon2id).
+    fn login(user: str, password: str) -> Option<str>
+    /// The signed-in user's name when `token` is a live session.
+    fn verify(token: str) -> Option<str>
+    /// Ends every session issued so far.
+    fn revoke_all()
+    fn session_secs() -> i64
+}
+
+priv fn signing_key(config: AuthConfig) -> jwt.SigningKey fails { jwt.Error } { jwt.SigningKey.hs256(config.secret)? }
+priv fn verifying_key(config: AuthConfig) -> jwt.VerifyingKey fails { jwt.Error } { jwt.VerifyingKey.hs256(config.secret)? }
+
+pub layer Auth.Single(config: AuthConfig): Auth needs { std.sys.Clock } fails { jwt.Error } {
+    let signing: jwt.SigningKey = signing_key(config)?
+    let verifying: jwt.VerifyingKey = verifying_key(config)?
+    let epoch: Atomic<u64> = Atomic.new<u64>(0)
+
+    fn login(user: str, password: str) -> Option<str> {
+        // Hash even for a wrong name, so the answer takes the same time.
+        let ok: bool = verify_password(password, config.password_hash) ?? false
+        if !ok || user != config.user { return .None }
+        let now: i64 = std.sys.Clock.wall().ns / 1_000_000_000
+        let claims = jwt.Claims {
+            sub: .Some(user.clone()),
+            iat: .Some(now),
+            exp: .Some(now + config.session_secs),
+            jti: .Some("${epoch.load(.Acquire)}"),
+        }
+        (try jwt.sign(jwt.Header.new(.HS256), claims, signing)).ok()
+    }
+
+    fn verify(token: str) -> Option<str> {
+        let policy = jwt.Validation {
+            allowed_algorithms: jwt.AlgorithmSet.only(.HS256),
+            now: std.sys.Clock.wall().ns / 1_000_000_000,
+        }
+        let .Ok(t) = try jwt.verify(token, verifying, policy) else { return .None }
+        if t.claims.jti != .Some("${epoch.load(.Acquire)}") { return .None }
+        t.claims.sub.clone()
+    }
+
+    fn revoke_all() { let _ = epoch.fetch_add(1, .AcqRel) }
+    fn session_secs() -> i64 { config.session_secs }
+}

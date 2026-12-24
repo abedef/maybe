@@ -1,0 +1,15 @@
+namespace store
+
+test "the file-backed ledger answers like the one in memory" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        sql.migrate(migrations())?
+        for (d, a) in [("2026-03-01", "-12.5000"), ("2026-03-09", "0.1"), ("2026-04-02", "0.2")] {
+            ledger.Ledger.add_entry(1, ledger.NewEntry { date: ledger.Date.parse(d)?, name: "Shop", amount: decimal.Decimal.parse(a)? })?
+        }
+        assert ledger.Ledger.accounts()?[0].balance.to_str() == "-12.2000"
+        assert ledger.Ledger.entries(1, ledger.EntryQuery { limit: 2 })?.next == .Some(2)
+        assert ledger.Ledger.month_report(ledger.Month.parse("2026-03")?)?.net.to_str() == "-12.4000"
+        let missing = try ledger.Ledger.entries(9, ledger.EntryQuery {})
+        assert missing == .Err(ledger.Error.UnknownAccount { account: 9 })
+    }
+}

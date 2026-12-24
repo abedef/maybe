@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ledger</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #111214; }
+  main { height: 100%; }
+</style>
+</head>
+<body>
+<!-- `app.js` gives the div its id: `host.js` would start by itself if it found #surface. -->
+<main><div data-surface style="height:100%"><canvas id="back"></canvas><canvas id="labels"></canvas><div id="access"></div></div></main>
+<p id="error" role="alert" hidden></p>
+<script type="module" src="app.js"></script>
+</body>
+</html>

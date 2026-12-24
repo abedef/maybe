@@ -1,0 +1,123 @@
+/// The words of the domain. Nothing here knows about HTTP, sockets or SQL.
+namespace ledger
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Date { priv days: i64 }
+
+pub fn Date.parse(s: str) -> Date fails { std.Malformed } {
+    Date { days: std.time.days_from_civil(std.time.parse_date(s)?) }
+}
+
+pub fn Date.to_text(d: Date) -> str { std.time.format_date(std.time.civil_from_days(d.days)) }
+
+pub fn Date.epoch() -> Date { Date { days: 0 } }
+
+pub fn Date.add_days(d: Date, n: i64) -> Date { Date { days: d.days + n } }
+
+/// A calendar month, `2026-03` as text.
+@derive(Copy, Eq, Ord, Show)
+pub struct Month { priv first: Date }
+
+pub fn Month.parse(s: str) -> Month fails { std.Malformed } { Month { first: Date.parse("$s-01")? } }
+
+pub fn Month.to_text(m: Month) -> str { m.first.to_text()[0..7].clone() }
+
+pub fn Month.of(d: Date) -> Month { Month.parse(d.to_text()[0..7]) ?? Month { first: d } }
+
+/// Dates travel as `"2026-03-31"`, never as numbers.
+impl std.Json for Date {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json(x.to_text(), mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { date_at(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } { date_at(bytes, mut at)? }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, field: .None, expected: "Date", found: .Missing }
+    }
+}
+
+priv fn date_at(bytes: [u8], mut at: u64) -> Date fails { std.json.Bad } {
+    let start = at
+    let text = std.json.get_str(bytes, mut at)?
+    try { Date.parse(text)? } catch {
+        std.Malformed { .. } => fail std.json.Bad { at: start, field: .None, expected: "Date", found: .Str },
+    }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Kind { Checking, Savings, CreditCard }
+
+@derive(Eq, Show, std.Json)
+pub struct Account {
+    pub id: u64
+    pub name: str
+    pub kind: Kind
+    pub currency: str
+    pub balance: decimal.Decimal
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    pub id: u64
+    pub account: u64
+    pub date: Date
+    pub name: str
+    pub category: str
+    pub amount: decimal.Decimal
+}
+
+/// An entry before the ledger has numbered it.
+@derive(Eq, Show, std.Json)
+pub struct NewEntry {
+    pub date: Date
+    pub name: str
+    pub category: str = "Uncategorized"
+    pub amount: decimal.Decimal
+}
+
+/// Newest first; `next` is the cursor for the following page.
+@derive(Eq, Show, std.Json)
+pub struct EntryPage {
+    pub entries: Vec<Entry>
+    pub next: Option<u64> = .None
+}
+
+/// Which entries to list. Both dates are inclusive.
+pub struct EntryQuery {
+    pub from: Option<Date> = .None
+    pub to: Option<Date> = .None
+    pub after: Option<u64> = .None
+    pub limit: u64 = 50
+}
+
+@derive(Eq, Show, std.Json)
+pub struct CategoryTotal {
+    pub category: str
+    pub total: decimal.Decimal
+}
+
+@derive(Eq, Show, std.Json)
+pub struct MonthReport {
+    pub month: str
+    pub income: decimal.Decimal
+    pub spending: decimal.Decimal
+    pub net: decimal.Decimal
+    pub by_category: Vec<CategoryTotal>
+}
+
+/// Everything a ledger call can refuse, wherever the ledger runs.
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "code", rename_all: "snake_case")
+pub enum Error {
+    UnknownAccount { account: u64 }
+    BadEntry { field: str, reason: str }
+    BadRange { from: Date, to: Date }
+    /// The ledger could not be reached or gave an answer that made no sense.
+    Unavailable { detail: str }
+}
+
+/// The seam. The UI, the command line and the HTTP server all speak to this and nothing else.
+pub service Ledger {
+    fn accounts() -> Vec<Account> fails { Error };
+    fn entries(account: u64, query: EntryQuery) -> EntryPage fails { Error };
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { Error };
+    fn month_report(month: Month) -> MonthReport fails { Error };
+}

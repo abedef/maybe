@@ -1,0 +1,5 @@
+/// The whole app, shared by the browser and the desktop: data, `Msg`, `draw` and `update`.
+Package {
+    name: "ledger_ui"
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }]
+}

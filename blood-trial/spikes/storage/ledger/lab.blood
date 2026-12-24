@@ -1,0 +1,54 @@
+/// SQLite-only variants measured against the portable ones in `store_sql.blood`.
+namespace ledger
+
+pub fn sql_enable_fts() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("""
+        CREATE VIRTUAL TABLE entries_fts USING fts5(payee, notes, content='entries', content_rowid='id');
+        CREATE TRIGGER entries_fts_insert AFTER INSERT ON entries BEGIN
+            INSERT INTO entries_fts(rowid, payee, notes) VALUES (new.id, new.payee, new.notes);
+        END
+        """)?
+}
+
+pub fn sql_fts(query: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    sql.column<i64>(sql"SELECT rowid FROM entries_fts WHERE entries_fts MATCH $query ORDER BY rowid DESC")?
+}
+
+@derive(sql.Row)
+pub struct MonthSum {
+    pub month: i64
+    pub category_id: i64
+    pub income: i64
+    pub expense: i64
+}
+
+pub fn sql_months_strftime(year: i64) -> Vec<MonthTotal> needs { sql.Db } fails { sql.Error } {
+    let from = day_of(year.to_i32(), 1, 1)
+    let to = day_of(year.to_i32(), 12, 31)
+    let out: Vec<MonthTotal> = []
+    for r in sql"SELECT CAST(strftime('%Y%m', day * 86400, 'unixepoch') AS INTEGER) AS month, category_id, SUM(CASE WHEN kind = 1 THEN amount ELSE 0 END) AS income, SUM(CASE WHEN kind = 2 THEN -amount ELSE 0 END) AS expense FROM entries WHERE day BETWEEN $from AND $to AND kind IN (1, 2) GROUP BY 1, 2 ORDER BY 1, 2".query_as<MonthSum>()? {
+        out.push(MonthTotal { month: r.month, category: r.category_id, income: r.income, expense: r.expense })
+    }
+    out
+}
+
+/// Running balance by window function; days with no entries are still filled in Blood.
+pub fn sql_balances_window(year: i64) -> Vec<DayBalance> needs { sql.Db } fails { sql.Error } {
+    let from = day_of(year.to_i32(), 1, 1)
+    let to = day_of(year.to_i32(), 12, 31)
+    let last: i64 = -1
+    let out: Vec<DayBalance> = []
+    let rows = sql"SELECT account_id, day, SUM(total) OVER (PARTITION BY account_id ORDER BY day) AS total FROM (SELECT account_id, CASE WHEN day < $from THEN $from - 1 ELSE day END AS day, SUM(amount) AS total FROM entries WHERE day <= $to GROUP BY 1, 2) AS d ORDER BY account_id, day".query_as<DaySum>()?
+    let i: u64 = 0
+    for a in 1..=ACCOUNTS {
+        last = 0
+        for d in from - 1..=to {
+            if i < rows.len() && rows[i].account_id == a && rows[i].day == d {
+                last = rows[i].total
+                i += 1
+            }
+            if d >= from { out.push(DayBalance { account: a, day: d, balance: last }) }
+        }
+    }
+    out
+}

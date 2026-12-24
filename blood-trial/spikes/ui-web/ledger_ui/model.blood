@@ -1,0 +1,139 @@
+/// The app's data, what can happen to it (`Msg`), and the one function that changes it (`update`).
+/// Nothing here does I/O: `update` queues a `Call`, the host carries it out, and the answer comes
+/// back as `Msg.Reply`.
+namespace ledger_ui
+
+@derive(std.Json, Eq, Show)
+pub struct Transaction {
+    pub id: u64
+    pub date: str
+    pub name: str
+    /// Minor units; negative is money out.
+    pub cents: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Account {
+    pub id: u64
+    pub name: str
+    pub opening: i64
+    /// Oldest first.
+    pub transactions: Vec<Transaction>
+}
+
+@derive(std.Json)
+pub struct Ledger {
+    pub accounts: Vec<Account>
+}
+
+@derive(std.Json)
+pub struct NewTransaction {
+    pub account_id: u64
+    pub name: str
+    pub cents: i64
+}
+
+/// A request to the server, for the host to send.
+@derive(std.Json, Eq, Show)
+pub struct Call {
+    pub method: str
+    pub path: str
+    pub body: str
+}
+
+pub struct State {
+    pub accounts: Vec<Account> = []
+    pub selected: u64 = 0
+    pub filter: str = ""
+    pub notice: str = "Loading"
+    /// Requests the host has not sent yet, oldest first.
+    pub outbox: Vec<Call> = []
+}
+
+pub enum Msg {
+    Select { index: u64 }
+    Filter { text: str }
+    Add
+    Reload
+    Reply { status: u16, body: str }
+}
+
+/// The state a host starts with: empty, with the first load queued.
+pub fn State.start() -> State { State { outbox: [load_call()] } }
+
+priv fn load_call() -> Call { Call { method: "GET", path: "/api/ledger", body: "" } }
+
+pub fn Account.balance(a: Account) -> i64 {
+    let total = a.opening
+    for t in a.transactions { total += t.cents }
+    total
+}
+
+/// The running balance: the opening figure, then one per transaction.
+pub fn Account.series(a: Account) -> Vec<i64> {
+    let running = a.opening
+    let out = [running]
+    for t in a.transactions {
+        running += t.cents
+        out.push(running)
+    }
+    out
+}
+
+/// Transactions of the selected account whose name contains the filter, as indexes, newest first.
+pub fn State.visible(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if s.selected >= s.accounts.len() { return out }
+    let all = s.accounts[s.selected].transactions.view_of()
+    let want = std.text.lower(s.filter)
+    let i = all.len()
+    while i > 0 {
+        i -= 1
+        if want.is_empty() || std.text.lower(all[i].name).contains(want) { out.push(i) }
+    }
+    out
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Select { index } => { s.selected = index }
+        .Filter { text } => { s.filter = move text }
+        .Reload => s.outbox.push(load_call())
+        .Add => {
+            if s.selected < s.accounts.len() {
+                let new = NewTransaction { account_id: s.accounts[s.selected].id, name: "Coffee", cents: -475 }
+                s.outbox.push(Call { method: "POST", path: "/api/transactions", body: std.json.encode(new) })
+            }
+        }
+        .Reply { status, body } => receive(mut s, status, body)
+    }
+}
+
+/// Every route answers with the whole ledger.
+priv fn receive(mut s: State, status: u16, body: str) {
+    if status != 200 {
+        s.notice = "Server error $status"
+        return
+    }
+    let fresh: Ledger = std.json.decode<Ledger>(body) catch {
+        std.json.Bad { .. } => {
+            s.notice = "Unreadable reply"
+            return
+        }
+    }
+    s.accounts = fresh.accounts
+    s.notice = ""
+}
+
+/// `-$1,234.05`.
+pub fn money(cents: i64) -> str {
+    let size = if cents < 0 { (0 - cents).to_u64() } else { cents.to_u64() }
+    let whole = "${size / 100}"
+    let out = if cents < 0 { "-$$" } else { "$$" }
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        out.push(whole[i..i + 1])
+    }
+    let rest = size % 100
+    if rest < 10 { "$out.0$rest" } else { "$out.$rest" }
+}

@@ -1,0 +1,6 @@
+Workspace {
+    members: ["money", "market", "proof"]
+    grants: [
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

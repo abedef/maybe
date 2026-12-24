@@ -1,0 +1,36 @@
+/// The desktop app with the ledger linked in: no server, no HTTP, no second thread.
+/// `embedded [FILE]` keeps the ledger in FILE, a SQLite database.
+namespace desktop.embedded
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    try {
+        provide { sql.sqlite.Open(if args.len() > 0 { args[0].clone() } else { "ledger.db" }, .{}), store.Sqlite, ui.WindowHost } {
+            sql.migrate(store.migrations())?
+            show()
+        }
+        0
+    } catch { e => {
+        std.sys.Stdio.eprintln("embedded: ${std.text.show(e)}")
+        1
+    } }
+}
+
+priv fn show() needs { ui.WindowHost, ledger.Ledger, std.sys.Stdio } {
+    let s = desktop.State {}
+    desktop.update(mut s, .Buy, mut ui.Cmds.new<desktop.Msg>())
+    let r = ui.app.Runner.open_headless<u8, desktop.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(1)
+    for turn in 0..20 {
+        for job in move std.mem.take(mut s.outbox) {
+            let began = ui.WindowHost.now_ns()
+            let reply = desktop.perform(move job)
+            std.sys.Stdio.eprintln("turn $turn: answered in ${(ui.WindowHost.now_ns() - began) / 1000} us")
+            desktop.update(mut s, .Arrived(move reply), mut ui.Cmds.new<desktop.Msg>())
+            r.invalidate_all()
+        }
+        if !r.next(mut s, desktop.shell, desktop.window, desktop.update) { break }
+    }
+    std.sys.Stdio.eprintln("windows ${r.open_count()}, ${s.accounts[0].name} ${s.accounts[0].balance.to_str()}, note '${s.note}'")
+}

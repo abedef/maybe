@@ -1,0 +1,40 @@
+/// Settings: built-in defaults, then a TOML file, then `LEDGERD_*` environment variables.
+namespace ledgerd
+
+@derive(config.Config)
+pub struct Settings {
+    @config.Config(env: "LEDGERD_BIND")
+    pub bind: str = "127.0.0.1"
+    @config.Config(env: "LEDGERD_PORT")
+    pub port: u16 = 8443
+    @config.Config(env: "LEDGERD_TLS")
+    pub tls: bool = true
+    /// PEM paths; when absent a throwaway self-signed certificate is made at startup.
+    @config.Config(env: "LEDGERD_TLS_CERT")
+    pub tls_cert: Option<str>
+    @config.Config(env: "LEDGERD_TLS_KEY")
+    pub tls_key: Option<str>
+    @config.Config(env: "LEDGERD_USER")
+    pub user: str = "owner"
+    /// PHC string printed by `ledgerd hash-password`.
+    @config.Config(env: "LEDGERD_PASSWORD_HASH")
+    pub password_hash: str
+    /// Session signing secret, at least 32 bytes.
+    @config.Config(env: "LEDGERD_SECRET")
+    pub secret: std.Redacted<str>
+    @config.Config(env: "LEDGERD_SESSION_SECS")
+    pub session_secs: i64 = 604800
+    /// A cron line for the recompute job; when empty it runs every `job_secs`.
+    @config.Config(env: "LEDGERD_JOB_CRON")
+    pub job_cron: str = ""
+    @config.Config(env: "LEDGERD_JOB_SECS")
+    pub job_secs: u64 = 5
+}
+
+const ENV_KEYS: [str; 11] = ["LEDGERD_BIND", "LEDGERD_PORT", "LEDGERD_TLS", "LEDGERD_TLS_CERT", "LEDGERD_TLS_KEY", "LEDGERD_USER", "LEDGERD_PASSWORD_HASH", "LEDGERD_SECRET", "LEDGERD_SESSION_SECS", "LEDGERD_JOB_CRON", "LEDGERD_JOB_SECS"]
+
+pub fn load_settings(path: Option<str>) -> Settings needs { std.sys.Fs, std.sys.Env } fails { config.Error } {
+    let loader = config.Loader.new()
+    if path is .Some(p) { loader = config.Loader.with_toml_file(move loader, p) }
+    config.Loader.with_env_keys(move loader, ENV_KEYS).decode<Settings>()?
+}

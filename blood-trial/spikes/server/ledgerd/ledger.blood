@@ -1,0 +1,199 @@
+/// The in-memory ledger: one mutex-guarded state behind a `shareable` service, so the HTTP reactor,
+/// the worker pool and the background job all reach the same data.
+namespace ledgerd
+
+@derive(std.Json, Eq, Show)
+pub struct Account {
+    pub id: u64
+    pub name: str
+    pub currency: str
+    /// Balance as of the last recompute, in minor units.
+    pub balance_cents: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Transaction {
+    pub id: u64
+    pub account_id: u64
+    pub date: str
+    pub amount_cents: i64
+    pub category: str
+    pub name: str
+}
+
+@derive(std.Json)
+pub struct NewTransaction {
+    pub account_id: u64
+    pub date: str
+    pub amount_cents: i64
+    pub category: str
+    pub name: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CategoryTotal {
+    pub category: str
+    pub total_cents: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MonthReport {
+    pub month: str
+    pub income_cents: i64
+    pub expense_cents: i64
+    pub net_cents: i64
+    pub by_category: Vec<CategoryTotal>
+}
+
+/// What one run of the background job did; also the payload of the `recomputed` event.
+@derive(std.Json, Eq, Show)
+pub struct Recomputed {
+    pub run: u64
+    pub accounts: u64
+    pub transactions: u64
+    pub net_worth_cents: i64
+}
+
+@derive(Copy, Eq, Show)
+pub enum LedgerError {
+    UnknownAccount
+    BadDate
+}
+
+impl http.Status for LedgerError {
+    fn status(e: Self) -> u16 {
+        match e {
+            .UnknownAccount => 404
+            .BadDate => 422
+        }
+    }
+}
+
+pub shareable service Ledger {
+    fn accounts() -> Vec<Account>
+    fn transactions(account_id: Option<u64>) -> Vec<Transaction>
+    fn add(input: NewTransaction) -> Transaction fails { LedgerError }
+    fn report(month: str) -> MonthReport
+    fn recompute() -> Recomputed
+}
+
+priv struct State {
+    priv accounts: Vec<Account>
+    priv transactions: Vec<Transaction>
+    priv runs: u64
+}
+
+priv fn seed() -> State {
+    State {
+        accounts: [
+            Account { id: 1, name: "Checking", currency: "USD", balance_cents: 0 },
+            Account { id: 2, name: "Savings", currency: "USD", balance_cents: 0 },
+        ],
+        transactions: [
+            Transaction { id: 1, account_id: 1, date: "2026-12-01", amount_cents: 500_000, category: "Salary", name: "Payroll" },
+            Transaction { id: 2, account_id: 1, date: "2026-12-03", amount_cents: -4_250, category: "Groceries", name: "Market" },
+        ],
+        runs: 0,
+    }
+}
+
+pub layer Ledger.Memory: Ledger {
+    let state: Mutex<State> = Mutex.new(seed())
+
+    fn accounts() -> Vec<Account> {
+        state.with { mut s => s.accounts.clone() }
+    }
+
+    fn transactions(account_id: Option<u64>) -> Vec<Transaction> {
+        state.with { mut s =>
+            let out: Vec<Transaction> = []
+            for t in s.transactions {
+                if account_id is .None || account_id == .Some(t.account_id) { out.push(t.clone()) }
+            }
+            out
+        }
+    }
+
+    fn add(input: NewTransaction) -> Transaction fails { LedgerError } {
+        if (try std.time.parse_date(input.date)).is_err() { fail .BadDate }
+        let added: Option<Transaction> = state.with { mut s => insert(mut s, input) }
+        added ?? fail .UnknownAccount
+    }
+
+    fn report(month: str) -> MonthReport {
+        state.with { mut s => month_report(s.transactions, month) }
+    }
+
+    fn recompute() -> Recomputed {
+        state.with { mut s => recompute_state(mut s) }
+    }
+}
+
+priv fn insert(mut s: State, input: NewTransaction) -> Option<Transaction> {
+    let known: bool = false
+    for a in s.accounts { if a.id == input.account_id { known = true } }
+    if !known { return .None }
+    let t = Transaction {
+        id: s.transactions.len() + 1,
+        account_id: input.account_id,
+        date: input.date.clone(),
+        amount_cents: input.amount_cents,
+        category: input.category.clone(),
+        name: input.name.clone(),
+    }
+    s.transactions.push(t.clone())
+    .Some(t)
+}
+
+priv fn recompute_state(mut s: State) -> Recomputed {
+    let net: i64 = 0
+    for a in mut s.accounts {
+        let sum: i64 = 0
+        for t in s.transactions { if t.account_id == a.id { sum += t.amount_cents } }
+        a.balance_cents = sum
+        net += sum
+    }
+    s.runs += 1
+    Recomputed { run: s.runs, accounts: s.accounts.len(), transactions: s.transactions.len(), net_worth_cents: net }
+}
+
+/// Income, expense and per-category totals of the transactions dated in `month` (`YYYY-MM`).
+pub fn month_report(transactions: Vec<Transaction>, month: str) -> MonthReport {
+    let income: i64 = 0
+    let expense: i64 = 0
+    let totals: std.OrderedMap<str, i64> = std.OrderedMap.new()
+    for t in transactions {
+        if !t.date.starts_with(month) { continue }
+        if t.amount_cents >= 0 { income += t.amount_cents } else { expense += t.amount_cents }
+        let before: i64 = totals.get_cloned(t.category) ?? 0
+        totals.insert(t.category.clone(), before + t.amount_cents)
+    }
+    let by_category: Vec<CategoryTotal> = []
+    totals.for_each { k, v => by_category.push(CategoryTotal { category: k.clone(), total_cents: v }) }
+    MonthReport { month: month.clone(), income_cents: income, expense_cents: expense, net_cents: income + expense, by_category }
+}
+
+/// The JSON API as a plain Blood service: the derive writes the router, the JSON coding, the typed
+/// client and the OpenAPI document.
+@derive(http.Api)
+@http.api(prefix: "/api", summary: "Ledger API")
+pub service LedgerApi {
+    @http.get(path: "/accounts")
+    fn accounts() -> Vec<Account>
+
+    @http.get(path: "/transactions")
+    fn transactions(account_id: Option<u64>) -> Vec<Transaction>
+
+    @http.post(path: "/transactions", status: 201)
+    fn add_transaction(input: NewTransaction) -> Transaction fails { LedgerError }
+
+    @http.get(path: "/reports/{month}")
+    fn report(month: str) -> MonthReport
+}
+
+pub layer LedgerApi.Live: LedgerApi needs { Ledger } {
+    fn accounts() -> Vec<Account> { Ledger.accounts() }
+    fn transactions(account_id: Option<u64>) -> Vec<Transaction> { Ledger.transactions(account_id) }
+    fn add_transaction(input: NewTransaction) -> Transaction fails { LedgerError } { Ledger.add(input)? }
+    fn report(month: str) -> MonthReport { Ledger.report(month) }
+}

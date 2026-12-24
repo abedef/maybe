@@ -1,0 +1,52 @@
+/// `blood bench`: the reports that need no database, over 20,000 entries.
+namespace ledger
+
+pub fn bench_mem_months(mut b: std.perf.Bencher) -> u64 {
+    let log = generate(20_000)
+    let acc: u64 = 0
+    while b.step() { acc = acc ^ mem_months(log, YEAR).len() }
+    acc
+}
+
+pub fn bench_mem_balances(mut b: std.perf.Bencher) -> u64 {
+    let log = generate(20_000)
+    let acc: u64 = 0
+    while b.step() { acc = acc ^ mem_balances(log, YEAR).len() }
+    acc
+}
+
+pub fn bench_mem_search(mut b: std.perf.Bencher) -> u64 {
+    let log = generate(20_000)
+    let acc: u64 = 0
+    while b.step() { acc = acc ^ mem_search(log, NEEDLE).len() }
+    acc
+}
+
+pub fn bench_arrow_months(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let built = try { Columns.of(arrow_build(generate(20_000))?)? }
+    if built is .Ok(c) {
+        while b.step() { acc = acc ^ (arrow_months(c, YEAR) ?? []).len() }
+    }
+    acc
+}
+
+pub fn bench_arrow_balances(mut b: std.perf.Bencher) -> u64 {
+    let acc: u64 = 0
+    let built = try { Columns.of(arrow_build(generate(20_000))?)? }
+    if built is .Ok(c) {
+        while b.step() { acc = acc ^ (arrow_balances(c, YEAR) ?? []).len() }
+    }
+    acc
+}
+
+pub fn bench_amount_from_decimal(mut b: std.perf.Bencher) -> u64 {
+    let cents: u64 = 123_456
+    let acc: u64 = 0
+    while b.step() {
+        let d = decimal.Decimal.from_u64_scale(cents.black_box(), 2) ?? decimal.Decimal.ONE
+        let a = Amount.from_decimal(d) ?? Amount { units: 0 }
+        acc = acc ^ a.units.to_u64()
+    }
+    acc
+}

@@ -1,0 +1,8 @@
+namespace server
+
+test "add numbers the transaction and refuses an unknown account" {
+    let l = sample()
+    assert add(mut l, ledger_ui.NewTransaction { account_id: 2, name: "Coffee", cents: -475 })
+    assert l.accounts[1].transactions[1].id == 101
+    assert !add(mut l, ledger_ui.NewTransaction { account_id: 9, name: "Coffee", cents: -475 })
+}

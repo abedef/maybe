@@ -1,0 +1,15 @@
+Package {
+    name: "ledgerd"
+    version: "0.1.0"
+    entry: "ledgerd.main"
+    deps: [
+        Dep { name: "jwt", source: .Blood },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] },
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] },
+        Dep { name: "config", source: .Blood, caps: [.Env, .Fs] },
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] },
+    ]
+}

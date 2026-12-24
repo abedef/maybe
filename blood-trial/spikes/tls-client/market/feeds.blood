@@ -1,0 +1,119 @@
+namespace market
+
+// The three public feeds: addresses to ask, and pure parsers from their text. A number goes
+// from the digits on the wire to a Decimal; no float is ever made.
+
+/// The days from `from` to `to`, both included.
+@derive(Copy)
+pub struct Span { pub from: std.time.Date, pub to: std.time.Date }
+
+pub fn Span.parse(from: str, to: str) -> Span fails { std.Malformed } {
+    Span { from: std.time.parse_date(from)?, to: std.time.parse_date(to)? }
+}
+
+/// `count` spans of `days` days each, one after another, starting at `from`.
+pub fn Span.run(from: std.time.Date, days: i64, count: i64) -> Vec<Span> requires days > 0 {
+    [Span { from: std.time.add_days(from, i * days), to: std.time.add_days(from, (i + 1) * days - 1) } for i in 0..count]
+}
+
+/// What one share or coin cost when trading ended on `date`.
+@derive(Copy)
+pub struct Close { pub date: std.time.Date, pub price: money.Money }
+
+/// Frankfurter v2 (central-bank reference rates, no key; v1 is marked deprecated).
+pub fn frankfurter_url(base: money.Code, quotes: [money.Code], span: Span) -> str {
+    let wanted = std.text.join([q.to_str() for q in quotes], ",")
+    "https://api.frankfurter.dev/v2/rates?base=${base.to_str()}&quotes=$wanted&from=${std.time.format_date(span.from)}&to=${std.time.format_date(span.to)}"
+}
+
+/// Yahoo's chart endpoint: any ticker, no key, unofficial.
+pub fn yahoo_url(ticker: str, span: Span) -> str {
+    let start = std.time.days_from_civil(span.from) * 86_400
+    let end = (std.time.days_from_civil(span.to) + 1) * 86_400
+    "https://query1.finance.yahoo.com/v8/finance/chart/$ticker?interval=1d&period1=$start&period2=$end"
+}
+
+/// Alpha Vantage daily prices as CSV; the published `demo` key serves IBM only.
+pub fn alpha_vantage_url(ticker: str, key: str) -> str {
+    "https://www.alphavantage.co/query?function=TIME_SERIES_DAILY&symbol=$ticker&apikey=$key&datatype=csv"
+}
+
+/// `[{"date":"2026-12-01","base":"USD","quote":"EUR","rate":0.91718}, ...]`
+pub fn parse_frankfurter(text: str, base: money.Code, wanted: [money.Code]) -> Vec<money.Quote> fails { Error } {
+    let bad = "frankfurter"
+    try {
+        let out: Vec<money.Quote> = []
+        let rows = std.json.Cursor.new(text)
+        while rows.next_elem()? is .Some(row) {
+            let to = asked(row.field("quote")?.as_str()?, wanted) ?? fail Error.BadFeed { feed: bad, reason: "a currency nobody asked for" }
+            out.push(money.Quote {
+                from: base,
+                to,
+                date: std.time.parse_date(row.field("date")?.as_str()?)?,
+                rate: money.Rate.new(decimal.Decimal.parse_bytes_exact(row.field("rate")?.raw()?)?)?,
+            })
+        }
+        out
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. } | money.NegativeRate { .. } => fail .BadFeed { feed: bad, reason: "unreadable" },
+        _ => ?,
+    }
+}
+
+priv fn asked(name: str, wanted: [money.Code]) -> Option<money.Code> {
+    for code in wanted { if code.to_str() == name { return .Some(code) } }
+    .None
+}
+
+/// Yahoo sends 32-bit floats printed in full (`328.7300109863281`), so prices are rounded to
+/// four places on the way in. A day with a null close (a gap in Yahoo's data) is left out.
+pub fn parse_yahoo(text: str, currency: money.Code) -> Vec<Close> fails { Error } {
+    let bad = "yahoo"
+    try {
+        let result = std.json.Cursor.new(text).field("chart")?.field("result")?.index(0)?
+        let meta = result.field("meta")?
+        let quoted = meta.field("currency")?.as_str()?
+        if quoted != currency.to_str() { fail Error.BadFeed { feed: bad, reason: "priced in $quoted" } }
+        let offset = meta.field("gmtoffset")?.as_i64()?
+        let times = result.field("timestamp")?
+        let closes = result.field("indicators")?.field("quote")?.index(0)?.field("close")?
+        let out: Vec<Close> = []
+        while times.next_elem()? is .Some(time) {
+            let .Some(close) = closes.next_elem()? else { fail Error.BadFeed { feed: bad, reason: "fewer closes than days" } }
+            if close.kind()? is .Null { continue }
+            let day = std.i64.div_floor(time.as_i64()? + offset, 86_400)
+            let price = decimal.Decimal.parse_bytes(close.raw()?)?.round_dp(4)?
+            out.push(Close { date: std.time.civil_from_days(day), price: money.Money.new(price, currency) })
+        }
+        out
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } => fail .BadFeed { feed: bad, reason: "unreadable" },
+        _ => ?,
+    }
+}
+
+/// `timestamp,open,high,low,close,volume`, newest first; the result is oldest first.
+pub fn parse_alpha_vantage(text: str, currency: money.Code) -> Vec<Close> fails { Error } {
+    let bad = "alpha vantage"
+    try {
+        let data = std.bytes.of_str(text)
+        let rows = csv.Cursor.new(csv.bom_len(data), 1)
+        let row = csv.OwnedRecord.new()
+        let out: Vec<Close> = []
+        let opts = csv.Options.rfc4180()
+        // The service reports errors as JSON with status 200, so the header is the check.
+        let headed = rows.next_record(data, opts, mut row)? is .Some(_) && row.len() == 6 && std.bytes.eq(row.field(4), "close")
+        if !headed { fail Error.BadFeed { feed: bad, reason: "not a price table" } }
+        while rows.next_record(data, opts, mut row)? is .Some(_) {
+            let date = std.time.parse_date(std.text.from_utf8_slice(row.field(0))?)?
+            out.push(Close { date, price: money.Money.new(decimal.Decimal.parse_bytes_exact(row.field(4))?, currency) })
+        }
+        out.reverse()
+        out
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } | decimal.Inexact { .. }
+            | csv.Error.UnclosedQuote { .. } | csv.Error.BareQuote { .. } | csv.Error.TrailingAfterQuote { .. }
+            | csv.Error.FieldTooLarge { .. } | csv.Error.TooManyFields { .. } => fail .BadFeed { feed: bad, reason: "unreadable" },
+        _ => ?,
+    }
+}

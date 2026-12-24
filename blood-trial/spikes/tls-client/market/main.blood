@@ -1,0 +1,101 @@
+namespace market
+
+priv const USAGE: str = """
+usage: market COMMAND
+  get URL                 one page: status, size, time, first 300 characters
+  rates FROM TO           USD to EUR, GBP, CAD and JPY
+  closes TICKER FROM TO   daily closes in USD
+  ibm                     Alpha Vantage's keyless CSV sample
+  range                   20 date ranges, one at a time and then 5 at a time
+  record DIR | replay DIR tape the requests behind the tests, or answer them from tape
+"""
+
+/// Three tries in all: a quarter second, then double, with full jitter. `Retry-After` is obeyed.
+pub fn retry_policy() -> http.RetryConfig {
+    let waits = try { schedule.exponential(schedule.ms(250)).capped(schedule.secs(5))?.jittered(schedule.Jitter.Full)?.with_recurs(2)? } catch {
+        schedule.Error { .. } => schedule.never(),
+    }
+    http.RetryConfig { schedule: waits, seed: 7, deadline_ns: .Some(schedule.secs(60)) }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { http.Client.Host } {
+        provide {
+            http.Client.Retry(retry_policy()), http.Client.Redirects(http.RedirectConfig {}),
+            Web.Live, MarketData.Live, money.Currencies.File("market/currencies.json")
+        } {
+            try { run(std.os.args())?; 0 } catch {
+                Error.Unreachable { reason } => complain(reason),
+                std.sys.IoError { path, .. } => complain("cannot use $path"),
+                std.Malformed { .. } => complain("not a date"),
+                money.UnknownCurrency { code } => complain("no currency $code"),
+                other => complain(std.text.show(other)),
+            }
+        }
+    } catch {
+        std.sys.IoError { path, .. } => complain("cannot read $path"),
+        std.Malformed { .. } | money.InvalidTable { .. } => complain("bad currency table"),
+    }
+}
+
+priv fn run(args: Vec<str>)
+    needs { Web, MarketData, money.Currencies, std.sys.Stdio, std.sys.Clock, std.sys.Fs, std.tasks.Tasks }
+    fails { Error, std.sys.IoError, std.Malformed, money.UnknownCurrency }
+{
+    let command = args.get_cloned(0) ?? ""
+    let usd = money.Code.of("USD")?
+    let wanted = [money.Code.of(c)? for c in ["EUR", "GBP", "CAD", "JPY"]]
+    if command == "get" && args.len() == 2 {
+        let start = std.sys.Clock.now()
+        let page = Web.get(args[1])?
+        let took = millis_since(start)
+        say("${page.status}, encoding `${page.encoding}`, ${page.body.len()} bytes on the wire, $took ms")?
+        let text = page.text()?
+        say(text[..text.floor_char_boundary(std.num.min(text.len(), 300))])?
+    } else if command == "rates" && args.len() == 3 {
+        for q in MarketData.rates(usd, wanted, Span.parse(args[1], args[2])?)? {
+            say("${std.time.format_date(q.date)} USD ${q.to.to_str()} ${q.rate.value().to_str()}")?
+        }
+    } else if command == "closes" && args.len() == 4 {
+        for c in MarketData.closes(args[1], usd, Span.parse(args[2], args[3])?)? { say_close(c)? }
+    } else if command == "ibm" {
+        for c in parse_alpha_vantage(Web.get(alpha_vantage_url("IBM", "demo"))?.text()?, usd)? { say_close(c)? }
+    } else if command == "range" {
+        let spans = Span.run(std.time.parse_date("2025-01-01")?, 30, 20)
+        let start = std.sys.Clock.now()
+        let one_by_one: u64 = 0
+        for span in spans { one_by_one += MarketData.rates(usd, wanted, span)?.len() }
+        say("one at a time: $one_by_one rates in ${millis_since(start)} ms")?
+        let again = std.sys.Clock.now()
+        say("$IN_FLIGHT at a time: ${rates_over(usd, wanted, spans)?.len()} rates in ${millis_since(again)} ms")?
+    } else if command == "record" && args.len() == 2 {
+        provide { Web.Record(args[1].clone()) } { say(taped()?)? }
+    } else if command == "replay" && args.len() == 2 {
+        provide { Web.Replay(args[1].clone()) } { say(taped()?)? }
+    } else {
+        say(USAGE)?
+    }
+}
+
+/// The requests the replay tests rely on.
+priv fn taped() -> str needs { Web, money.Currencies } fails { Error, std.Malformed, money.UnknownCurrency } {
+    let usd = money.Code.of("USD")?
+    let wanted = [money.Code.of(c)? for c in ["EUR", "GBP", "CAD", "JPY"]]
+    let span = Span.parse("2026-12-01", "2026-12-10")?
+    provide { MarketData.Live } {
+        let rates = MarketData.rates(usd, wanted, span)?.len()
+        let closes = MarketData.closes("AAPL", usd, span)?.len()
+        let ibm = parse_alpha_vantage(Web.get(alpha_vantage_url("IBM", "demo"))?.text()?, usd)?.len()
+        "$rates rates, $closes AAPL closes, $ibm IBM closes"
+    }
+}
+
+priv fn millis_since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1_000_000 }
+
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("market: $why"); 1 }
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$line\n")? }
+
+priv fn say_close(c: Close) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    say("${std.time.format_date(c.date)} ${c.price.amount.to_str()} ${c.price.currency.to_str()}")?
+}

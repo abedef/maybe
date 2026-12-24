@@ -1,0 +1,70 @@
+/// The window: state, what it draws and what a click asks for. It never waits: a click leaves a
+/// `Job` in `outbox`, and whoever runs the loop decides where that job is done.
+namespace desktop
+
+pub enum Job { Accounts, Add { account: u64, entry: ledger.NewEntry } }
+
+pub enum Reply { Accounts(Vec<ledger.Account>), Failed(ledger.Error) }
+
+pub enum Msg { Refresh, Buy, Arrived(Reply), Poll, Quit }
+
+pub struct State {
+    pub accounts: Vec<ledger.Account> = []
+    pub note: str = ""
+    pub waiting: u64 = 0
+    pub outbox: Vec<Job> = []
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0 }) { mut v =>
+        for a in s.accounts { v.label("${a.name}  ${a.balance.to_str()} ${a.currency}") }
+        v.label(if s.waiting > 0 { "Working" } else { s.note })
+        v.button("buy", "Buy coffee", Msg.Buy)
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Refresh => ask(mut s, Job.Accounts),
+        .Buy => ask(mut s, Job.Add { account: 1, entry: coffee() }),
+        .Arrived(reply) => {
+            s.waiting -= 1
+            match move reply {
+                .Accounts(list) => { s.accounts = list; s.note = "" },
+                .Failed(e) => s.note = std.text.show(e),
+            }
+        },
+        .Poll => (),
+        .Quit => cmds.quit(),
+    }
+}
+
+priv fn ask(mut s: State, move job: Job) {
+    s.waiting += 1
+    s.outbox.push(move job)
+}
+
+priv fn coffee() -> ledger.NewEntry {
+    let date = ledger.Date.parse("2026-03-01") ?? ledger.Date.epoch()
+    ledger.NewEntry { date, name: "Corner Coffee", category: "Food", amount: decimal.Decimal.from_i64_scale(-475, 2) ?? decimal.Decimal.ZERO }
+}
+
+/// Does one job against whichever ledger is provided: this function is all the two builds share
+/// below the window, and it is the same line for line in both.
+pub fn perform(move job: Job) -> Reply needs { ledger.Ledger } {
+    try {
+        match move job {
+            .Accounts => (),
+            .Add { account, entry } => { let _ = ledger.Ledger.add_entry(account, entry)? },
+        }
+        Reply.Accounts(ledger.Ledger.accounts()?)
+    } catch { e => Reply.Failed(e) }
+}
+
+/// One window, and a tick while an answer is on its way.
+pub fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window(0, "Ledger", 480.0, 320.0)
+    if s.waiting > 0 { sh.every("answers", std.time.millis(16), Msg.Poll) }
+}
+
+pub fn window(_id: u8, s: State, mut v: ui.View<Msg>) { draw(s, mut v) }

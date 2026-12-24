@@ -1,0 +1,111 @@
+/// Facts about the engine that the design rests on. Each was checked by running it.
+namespace ledger
+
+priv fn err_of<T>(move r: Result<T, sql.Error>) -> str {
+    match r { .Ok(_) => "ok", .Err(e) => std.text.show(e) }
+}
+
+test "decimals kept as text sort wrongly and sum through floats; scaled integers do neither" {
+    provide { sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE t (id INTEGER PRIMARY KEY, txt TEXT NOT NULL, units INTEGER NOT NULL) STRICT")?
+        for p in [("9.0000", 90_000i64), ("10.0000", 100_000), ("-1.0000", -10_000), ("-2.0000", -20_000)] {
+            sql"INSERT INTO t (txt, units) VALUES (${p.0}, ${p.1})".exec()?
+        }
+        assert sql.column<str>(sql"SELECT txt FROM t ORDER BY units")? == ["-2.0000", "-1.0000", "9.0000", "10.0000"]
+        assert sql.column<str>(sql"SELECT txt FROM t ORDER BY txt")? == ["-1.0000", "-2.0000", "10.0000", "9.0000"]
+
+        sql.exec("DELETE FROM t", [])?
+        sql"INSERT INTO t (txt, units) VALUES ('900000000000000.0001', 9000000000000000001)".exec()?
+        assert sql.scalar<i64>("SELECT SUM(units) FROM t", [])? == 9_000_000_000_000_000_001
+        assert sql.scalar<str>("SELECT CAST(SUM(txt) AS TEXT) FROM t", [])? == "900000000000000.0"
+        assert sql.scalar<str>("SELECT typeof(SUM(txt)) FROM t", [])? == "real"
+    }
+}
+
+test "an integer sum past i64 is an error, not a wrong answer" {
+    provide { sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE t (units INTEGER NOT NULL) STRICT")?
+        sql"INSERT INTO t VALUES (${std.i64.MAX}), (1)".exec()?
+        let got = err_of(try sql.scalar<i64>("SELECT SUM(units) FROM t", []))
+        assert got == "Error.Decode"
+    }
+}
+
+test "STRICT refuses a decimal written as text or a fraction into an amount" {
+    provide { sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE t (units INTEGER NOT NULL) STRICT")?
+        assert err_of(try sql.exec("INSERT INTO t VALUES ('12.34')", [])) != "ok"
+        assert err_of(try sql.exec("INSERT INTO t VALUES (12.34)", [])) != "ok"
+    }
+}
+
+test "migrate: a failed step leaves nothing behind, an edited step is refused, a later step applies alone" {
+    provide { sql.sqlite.Memory } {
+        assert sql.migrate(migrations())? == 2
+        let broken = migrations()
+        broken.push(sql.Migration { version: 3, name: "broken", up: "CREATE TABLE extra (id INTEGER PRIMARY KEY); INSERT INTO nowhere VALUES (1)" })
+        assert err_of(try sql.migrate(broken)) != "ok"
+        assert sql.scalar<i64>("SELECT count(*) FROM sqlite_schema WHERE name = 'extra'", [])? == 0
+        assert sql.scalar<i64>("SELECT max(version) FROM schema_migrations", [])? == 2
+
+        let edited = migrations()
+        edited[1].up = "CREATE INDEX entries_by_day ON entries (day)"
+        assert err_of(try sql.migrate(edited)) == "Error.MigrationMismatch { version: 2 }"
+
+        let next = migrations()
+        next.push(sql.Migration { version: 3, name: "cleared flag", up: "ALTER TABLE entries ADD COLUMN cleared INTEGER NOT NULL DEFAULT 0" })
+        assert sql.migrate(next)? == 1
+        assert sql.scalar<i64>("SELECT count(*) FROM entries WHERE cleared = 0", [])? == 0
+    }
+}
+
+test "migrate refuses a trigger: it splits the body at its semicolon" {
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        let next = migrations()
+        next.push(sql.Migration { version: 3, name: "append only", up: "CREATE TRIGGER entries_no_update BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'entries are append-only'); END" })
+        assert err_of(try sql.migrate(next)) == "Error.Usage"
+    }
+}
+
+test "append-only can be enforced by the database itself" {
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        sql_seed()?
+        sql.exec_script("CREATE TRIGGER entries_no_update BEFORE UPDATE ON entries BEGIN SELECT RAISE(ABORT, 'entries are append-only'); END; CREATE TRIGGER entries_no_delete BEFORE DELETE ON entries BEGIN SELECT RAISE(ABORT, 'entries are append-only'); END")?
+        sql_append(generate(20))?
+        assert err_of(try sql.exec("UPDATE entries SET amount = 0", [])) != "ok"
+        assert err_of(try sql.exec("DELETE FROM entries", [])) != "ok"
+        assert sql.scalar<i64>("SELECT count(*) FROM entries", [])? == 20
+    }
+}
+
+test "a foreign key stops an entry for an unknown account" {
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        assert err_of(try sql_append(generate(1))) == "Error.ForeignKeyViolation"
+    }
+}
+
+test "FTS5 kept by a trigger finds the same entries as LIKE" {
+    let log = generate(3000)
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        sql_seed()?
+        sql_enable_fts()?
+        sql_append(log)?
+        assert sql_fts("coffee")? == mem_search(log, "coffee")
+        assert sql_fts("birth*")? == mem_search(log, "birth")
+    }
+}
+
+test "month arithmetic can also be done in SQL, on SQLite only" {
+    let log = generate(5000)
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        sql_seed()?
+        sql_append(log)?
+        assert sql_months_strftime(2025)? == mem_months(log, 2025)
+        assert sql_balances_window(2025)? == mem_balances(log, 2025)
+    }
+}

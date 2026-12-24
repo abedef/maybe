@@ -1,0 +1,18 @@
+namespace web
+
+test "a page queues its first load, draws the answer, and keeps a request that does not fit" {
+    let page = open_surface(1000.0, 700.0, 1)
+    let small: [u8; 4] = [0; 4]
+    let need = take_call(page, mut small)
+    assert need > 4
+    let big: [u8; 256] = [0; 256]
+    assert take_call(page, mut big) == need
+    assert take_call(page, mut big) == 0
+    deliver_reply(page, 200, std.bytes.of_str(r#"{"accounts":[{"id":1,"name":"Checking","opening":5,"transactions":[]}]}"#))
+    let header: [u32; 32] = [0; 32]
+    assert step_surface(page, 1_000_000, 0, 0, 0, 0, mut header) == 1
+    assert header[0] == ui.web.ABI_VERSION
+    // The account's row, the filter and the button.
+    assert header[11] == 3
+    close_surface(page)
+}

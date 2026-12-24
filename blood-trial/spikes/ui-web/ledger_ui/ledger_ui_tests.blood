@@ -1,0 +1,43 @@
+namespace ledger_ui
+
+priv const REPLY: str = r#"{"accounts":[{"id":7,"name":"Checking","opening":10000,"transactions":[{"id":1,"date":"2026-12-01","name":"Rent","cents":-2500},{"id":2,"date":"2026-12-02","name":"Coffee","cents":-475}]}]}"#
+
+priv fn loaded() -> State {
+    let s = State.start()
+    s.outbox.clear()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Reply { status: 200, body: REPLY.clone() }, mut cmds)
+    s
+}
+
+test "a reply loads the ledger, and the filter narrows the list newest first" {
+    let s = loaded()
+    assert s.accounts[0].balance() == 7025
+    assert s.visible() == [1u64, 0u64]
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Filter { text: "RENT" }, mut cmds)
+    assert s.visible() == [0u64]
+}
+
+test "Add queues one request and changes nothing until the server answers" {
+    let s = loaded()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Add, mut cmds)
+    assert s.outbox.len() == 1
+    assert s.outbox[0].path == "/api/transactions"
+    assert s.outbox[0].body == r#"{"account_id":7,"name":"Coffee","cents":-475}"#
+    assert s.accounts[0].transactions.len() == 2
+}
+
+test "a bad reply keeps the ledger and says so" {
+    let s = loaded()
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Reply { status: 500, body: "" }, mut cmds)
+    assert s.accounts.len() == 1
+    assert s.notice == "Server error 500"
+}
+
+test "money groups thousands and signs" {
+    assert money(-123405) == "-$$1,234.05"
+    assert money(7) == "$$0.07"
+}

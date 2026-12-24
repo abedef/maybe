@@ -1,0 +1,157 @@
+/// The window without a window: clicks, typing and shortcuts go in, state and shown text come out.
+namespace ledger.window_tests
+
+priv const W: f32 = 1000.0
+priv const H: f32 = 720.0
+
+/// A scene, the state it shows and the off-screen shell it paints to.
+priv struct Desk {
+    scene: ui.Scene<ledger.Msg>
+    shell: ui.Window
+    state: ledger.State
+}
+
+priv fn step(mut d: Desk) {
+    let _ = d.scene.step_with(d.state, mut d.shell, ui.OutlineText {}, ledger.draw)
+}
+
+priv fn desk() -> Desk {
+    let d = Desk { scene: ui.Scene.open<ledger.Msg>(512, W, H), shell: ui.Window.headless(.Dark), state: ledger.sample() }
+    d.scene.prefer(.Instant)
+    step(mut d)
+    d
+}
+
+/// `Scene.input_with` hands commands through by value; `ui.app.run` lends them.
+priv fn on(mut s: ledger.State, move msg: ledger.Msg, move cmds: ui.Cmds<ledger.Msg>) -> ui.Cmds<ledger.Msg> {
+    ledger.update(mut s, move msg, mut cmds)
+    cmds
+}
+
+priv fn send(mut d: Desk, input: ui.Input) {
+    d.scene.input_with(mut d.state, input, ledger.draw, on)
+    step(mut d)
+}
+
+priv fn click(mut d: Desk, id: ui.Id) {
+    let .Some(r) = d.scene.rect_of(id) else { assert false; return }
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    send(mut d, .Move { x, y })
+    send(mut d, .Down { x, y })
+    send(mut d, .Up { x, y })
+}
+
+/// The text a node shows.
+priv fn text(d: Desk, id: ui.Id) -> str {
+    let .Some(at) = d.scene.slab.v.decl.find(id) else { return "(absent)" }
+    let i = at.to_u64()
+    let from = d.scene.slab.v.decl.text_at[i].to_u64()
+    let end = from + d.scene.slab.v.decl.text_len[i].to_u64()
+    std.text.from_utf8_lossy(d.scene.slab.v.decl.bytes[from..end])
+}
+
+priv fn main_pane() -> ui.Id { ui.key("root").child("main") }
+priv fn total(d: Desk) -> str { text(d, main_pane().child("heading").child("total")) }
+priv fn account(d: Desk, i: u64) -> ui.Id { ui.key("root").child("side").child("account").index(i) }
+priv fn cell(i: u64, name: str) -> ui.Id { main_pane().child("list").child("row").index(i).child("cells").child(name) }
+
+test "the first frame shows five accounts, the chart and twenty transactions" {
+    let d = desk()
+    assert d.state.accounts.len() == 5
+    assert text(d, account(d, 4).child("who").child("name")) == "Mortgage"
+    assert text(d, account(d, 1).child("balance")) == ledger.money(d.state.accounts[1].balance())
+    assert total(d) == ledger.money(d.state.accounts[0].balance())
+    assert d.state.visible().len() == 20
+    assert text(d, cell(59, "date")) == "Dec 23"
+    assert text(d, cell(39, "date")) == "(absent)"
+    assert d.scene.slab.v.decl.strokes.len() == 92
+}
+
+test "balances are right-aligned to one edge" {
+    let d = desk()
+    let .Some(a) = d.scene.rect_of(account(d, 0).child("balance")) else { assert false; return }
+    let .Some(b) = d.scene.rect_of(account(d, 4).child("balance")) else { assert false; return }
+    assert a.w != b.w
+    assert a.x + a.w == b.x + b.w
+}
+
+test "clicking an account shows it" {
+    let d = desk()
+    click(mut d, account(d, 3))
+    assert d.state.selected == 3
+    assert text(d, main_pane().child("heading").child("account")) == "Brokerage"
+    assert total(d) == ledger.money(d.state.accounts[3].balance())
+}
+
+test "typing in the field filters the list" {
+    let d = desk()
+    click(mut d, ledger.filter_id())
+    for c in ["n", "E", "t"] { send(mut d, .Commit { text: c.clone() }) }
+    assert d.state.filter == "nEt"
+    let rows = d.state.visible()
+    assert rows.len() == 7 || rows.len() == 8
+    for i in rows { assert text(d, cell(i, "name")) == "Netflix" }
+    send(mut d, .Key { key: .Backspace })
+    assert d.state.filter == "nE"
+    send(mut d, .Commit { text: "zzz" })
+    assert text(d, main_pane().child("list").child("none")) == "No matching transactions"
+}
+
+test "the button adds a transaction to the top and changes the balance" {
+    let d = desk()
+    let before = d.state.account().balance()
+    click(mut d, main_pane().child("tools").child("add"))
+    assert d.state.account().transactions.len() == 61
+    assert text(d, cell(60, "name")) == "Corner Coffee"
+    assert text(d, cell(60, "amount")) == "-$$4.75"
+    assert total(d) == ledger.money(before - 475)
+    assert text(d, account(d, 0).child("balance")) == ledger.money(before - 475)
+}
+
+test "shortcuts: Cmd+N adds, Cmd+F focuses the filter" {
+    let d = desk()
+    send(mut d, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+    assert d.state.account().transactions.len() == 61
+    send(mut d, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+    assert d.scene.focused() == ledger.filter_id()
+    send(mut d, .Commit { text: "shell" })
+    assert d.state.filter == "shell"
+}
+
+test "the switch changes the theme" {
+    let d = desk()
+    click(mut d, ui.key("root").child("side").child("light"))
+    assert d.state.light
+}
+
+test "the list scrolls under the wheel" {
+    let d = desk()
+    let list = main_pane().child("list")
+    let .Some(r) = d.scene.rect_of(list) else { assert false; return }
+    assert d.scene.scroll_of(list) == 0.0
+    send(mut d, .Wheel { x: r.x + 10.0, y: r.y + 10.0, dy: 120.0 })
+    assert d.scene.scroll_of(list) > 0.0
+}
+
+test "a screen reader hears the account, its balance and the chart" {
+    let d = desk()
+    let said = d.scene.a11y.speak(account(d, 0))
+    assert said.contains("button") && said.contains("Checking") && said.contains(total(d)) && said.contains("selected")
+    assert d.scene.a11y.speak(main_pane().child("chart")).contains("Balance over 90 days")
+}
+
+test "money and matching" {
+    assert ledger.money(0) == "$$0.00"
+    assert ledger.money(-123_456_789) == "-$$1,234,567.89"
+    assert ledger.money(100_005) == "$$1,000.05"
+    assert ledger.contains_fold("Whole Foods", "FOOD") && !ledger.contains_fold("Shell", "shells")
+}
+
+test "the chart ends on today's balance" {
+    let s = ledger.sample()
+    for a in s.accounts {
+        let days = a.daily(s.today)
+        assert days.len() == 90 && days[89] == a.balance()
+    }
+}

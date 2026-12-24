@@ -1,0 +1,24 @@
+/// What a browser build can export: the URL and the codecs, with the page doing the `fetch`.
+namespace webprobe
+
+priv fn copy(text: str, mut out: [u8]) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() > out.len() { return 0 }
+    let _ = std.slice.copy_from<u8>(mut out, bytes)
+    bytes.len().to_u32()
+}
+
+/// The URL that lists accounts, from the generated builder.
+@export("accounts_request")
+pub fn accounts_request(mut out: [u8]) -> u32 { copy(api.LedgerApi.Url {}.accounts(), mut out) }
+
+/// The answer in words: a balance per line, or the typed error.
+@export("accounts_answer")
+pub fn accounts_answer(status: u32, body: [u8], mut out: [u8]) -> u32 {
+    let shown = try {
+        let lines = ""
+        for a in api.answer<Vec<ledger.Account>>(status.to_u16(), body)? { lines.push("${a.name} ${a.balance.to_str()}\n") }
+        lines
+    } catch { e => std.text.show(e) }
+    copy(shown, mut out)
+}

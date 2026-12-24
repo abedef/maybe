@@ -1,0 +1,206 @@
+/// The ledger in SQL. Everything here needs only `sql.Db`, so the caller picks the engine.
+namespace ledger
+
+impl sql.FromVal for Amount {
+    fn from_val(v: sql.Val) -> Amount fails { sql.Error } {
+        let .Int(n) = v else { fail sql.Error.Decode }
+        Amount { units: n }
+    }
+}
+
+impl sql.ToVal for Amount {
+    fn to_val(v: Amount) -> sql.Val fails { sql.Error } { sql.int(v.units) }
+}
+
+impl sql.Param for Amount {
+    fn write_sql(x: Amount, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+impl sql.FromVal for Kind {
+    fn from_val(v: sql.Val) -> Kind fails { sql.Error } {
+        let .Int(n) = v else { fail sql.Error.Decode }
+        if n < 0 || n > 3 { fail sql.Error.Decode }
+        Kind.of(n)
+    }
+}
+
+impl sql.ToVal for Kind {
+    fn to_val(v: Kind) -> sql.Val fails { sql.Error } { sql.int(v.code()) }
+}
+
+impl sql.Param for Kind {
+    fn write_sql(x: Kind, mut b: sql.QueryBuilder) { b.push_to_val(x) }
+}
+
+@derive(sql.Row)
+pub struct EntryRow {
+    pub id: i64
+    pub account_id: i64
+    pub day: i64
+    pub amount: Amount
+    pub currency: str
+    pub kind: Kind
+    pub category_id: Option<i64>
+    pub payee: str
+    pub notes: str
+}
+
+pub fn EntryRow.into_entry(move r: EntryRow) -> Entry {
+    Entry {
+        id: r.id, account: r.account_id, day: r.day, amount: r.amount, currency: r.currency.clone(),
+        kind: r.kind, category: r.category_id ?? 0, payee: r.payee.clone(), notes: r.notes.clone(),
+    }
+}
+
+pub fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration { version: 1, name: "ledger", up: """
+            CREATE TABLE accounts (
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, currency TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+            CREATE TABLE entries (
+                id INTEGER PRIMARY KEY,
+                account_id INTEGER NOT NULL REFERENCES accounts(id),
+                day INTEGER NOT NULL,
+                amount INTEGER NOT NULL,
+                currency TEXT NOT NULL,
+                kind INTEGER NOT NULL CHECK (kind BETWEEN 0 AND 3),
+                category_id INTEGER REFERENCES categories(id),
+                payee TEXT NOT NULL,
+                notes TEXT NOT NULL
+            ) STRICT;
+            CREATE TABLE rates (
+                base TEXT NOT NULL, quote TEXT NOT NULL, day INTEGER NOT NULL, rate TEXT NOT NULL,
+                PRIMARY KEY (base, quote, day)
+            ) STRICT;
+            CREATE TABLE prices (
+                symbol TEXT NOT NULL, day INTEGER NOT NULL, price TEXT NOT NULL, currency TEXT NOT NULL,
+                PRIMARY KEY (symbol, day)
+            ) STRICT
+            """ },
+        sql.Migration { version: 2, name: "report indexes", up: """
+            CREATE INDEX entries_by_account ON entries (account_id, day, id, amount);
+            CREATE INDEX entries_by_day ON entries (day, kind, category_id, amount)
+            """ },
+    ]
+}
+
+/// The same tables for PostgreSQL, where INTEGER is 32 bits and STRICT does not exist.
+pub fn pg_migrations() -> Vec<sql.Migration> {
+    let out: Vec<sql.Migration> = []
+    for m in migrations() {
+        out.push(sql.Migration { version: m.version, name: m.name.clone(), up: m.up.replace(" STRICT", "").replace("INTEGER", "BIGINT") })
+    }
+    out
+}
+
+pub fn sql_seed() needs { sql.Db } fails { sql.Error } {
+    for a in 1..=ACCOUNTS {
+        sql"INSERT INTO accounts (id, name, kind, currency) VALUES ($a, ${"Account $a"}, 'checking', 'USD')".exec()?
+    }
+    for c in 1..=CATEGORIES {
+        sql"INSERT INTO categories (id, name) VALUES ($c, ${"Category $c"})".exec()?
+    }
+}
+
+/// One statement per entry, all in one transaction: the natural way to write it.
+pub fn sql_append(log: [Entry]) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { tx =>
+        for e in log {
+            let category: Option<i64> = if e.category == 0 { .None } else { .Some(e.category) }
+            tx.exec(sql"INSERT INTO entries (id, account_id, day, amount, currency, kind, category_id, payee, notes) VALUES (${e.id}, ${e.account}, ${e.day}, ${e.amount}, ${e.currency}, ${e.kind}, $category, ${e.payee}, ${e.notes})")?
+        }
+        log.len().to_i64()
+    }?
+}
+
+const ENTRY_COLS: [str; 9] = ["id", "account_id", "day", "amount", "currency", "kind", "category_id", "payee", "notes"]
+
+/// Multi-row INSERT, 100 entries a statement; `insert_many_chunked` opens the transaction itself.
+pub fn sql_append_bulk(log: [Entry]) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql.insert_many_chunked("entries", ENTRY_COLS, log, 900) { e, mut vals =>
+        vals.push(sql.int(e.id))
+        vals.push(sql.int(e.account))
+        vals.push(sql.int(e.day))
+        vals.push(sql.int(e.amount.units))
+        vals.push(sql.text(e.currency))
+        vals.push(sql.int(e.kind.code()))
+        vals.push(if e.category == 0 { sql.null() } else { sql.int(e.category) })
+        vals.push(sql.text(e.payee))
+        vals.push(sql.text(e.notes))
+    }?
+}
+
+pub fn sql_history(account: i64, from: i64, to: i64) -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Entry> = []
+    let q = sql"SELECT id, account_id, day, amount, currency, kind, category_id, payee, notes FROM entries WHERE account_id = $account AND day BETWEEN $from AND $to ORDER BY day DESC, id DESC"
+    for r in move q.query_as<EntryRow>()? { out.push(r.into_entry()) }
+    out
+}
+
+/// The whole log in date order: what an in-memory report has to load first.
+pub fn sql_all() -> Vec<Entry> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Entry> = []
+    sql.each<EntryRow>(sql"SELECT id, account_id, day, amount, currency, kind, category_id, payee, notes FROM entries ORDER BY id") { move r =>
+        out.push(r.into_entry())
+        sql.Step.Continue
+    }?
+    out
+}
+
+@derive(sql.Row)
+pub struct CategorySum {
+    pub category_id: i64
+    pub income: i64
+    pub expense: i64
+}
+
+/// Twelve grouped range queries, one a month: standard SQL, no date functions.
+pub fn sql_months(year: i64) -> Vec<MonthTotal> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<MonthTotal> = []
+    for m in 1..=12i64 {
+        let first = std.time.civil_from_days(day_of(year.to_i32(), 1, 1))
+        let start = std.time.add_months(first, m - 1)
+        let from = std.time.days_from_civil(start)
+        let next = std.time.days_from_civil(std.time.add_months(first, m))
+        let q = sql"SELECT category_id, CAST(SUM(CASE WHEN kind = 1 THEN amount ELSE 0 END) AS BIGINT) AS income, CAST(SUM(CASE WHEN kind = 2 THEN -amount ELSE 0 END) AS BIGINT) AS expense FROM entries WHERE day >= $from AND day < $next AND kind IN (1, 2) GROUP BY category_id ORDER BY category_id"
+        for r in q.query_as<CategorySum>()? {
+            out.push(MonthTotal { month: year * 100 + m, category: r.category_id, income: r.income, expense: r.expense })
+        }
+    }
+    out
+}
+
+@derive(sql.Row)
+pub struct AccountSum {
+    pub account_id: i64
+    pub total: i64
+}
+
+@derive(sql.Row)
+pub struct DaySum {
+    pub account_id: i64
+    pub day: i64
+    pub total: i64
+}
+
+/// SQL sums each day; Blood carries the balance across the days that have no entries.
+pub fn sql_balances(year: i64) -> Vec<DayBalance> needs { sql.Db } fails { sql.Error } {
+    let from = day_of(year.to_i32(), 1, 1)
+    let to = day_of(year.to_i32(), 12, 31)
+    let grid = DayGrid.new(from, to)
+    for r in sql"SELECT account_id, CAST(SUM(amount) AS BIGINT) AS total FROM entries WHERE day < $from GROUP BY account_id".query_as<AccountSum>()? {
+        grid.add(r.account_id, from - 1, r.total)
+    }
+    for r in sql"SELECT account_id, day, CAST(SUM(amount) AS BIGINT) AS total FROM entries WHERE day BETWEEN $from AND $to GROUP BY account_id, day".query_as<DaySum>()? {
+        grid.add(r.account_id, r.day, r.total)
+    }
+    grid.rows()
+}
+
+/// Substring search with LIKE. Ids, newest first.
+pub fn sql_search(needle: str) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let pat = "%$needle%"
+    sql.column<i64>(sql"SELECT id FROM entries WHERE lower(payee) LIKE $pat OR lower(notes) LIKE $pat ORDER BY id DESC")?
+}

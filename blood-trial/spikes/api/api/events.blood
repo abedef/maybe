@@ -1,0 +1,36 @@
+/// Changes pushed to whoever is watching. `@derive(http.Api)` stops at the route: the event type,
+/// its encoding and the subscription are written here.
+namespace api
+
+@derive(Eq, Show, std.Json)
+@std.Json(tag: "change", rename_all: "snake_case")
+pub enum Change {
+    EntryAdded { entry: ledger.Entry }
+}
+
+const TOPIC: str = "ledger"
+
+pub fn Change.to_frame(c: Change) -> http.SseFrame { http.SseFrame.data(std.json.encode(c)) }
+
+/// `.None` for a change this build has never heard of, so an old client keeps running.
+pub fn Change.from_event(e: http.SseEvent) -> Option<Change> { (try std.json.decode<Change>(e.data)).ok() }
+
+pub layer LedgerApi.Announce: LedgerApi needs { LedgerApi, http.SseHub } {
+    fn add_entry(account: u64, entry: ledger.NewEntry) -> ledger.Entry fails { http.Answered } {
+        let added = LedgerApi.add_entry(account, entry)?
+        http.SseHub.publish(TOPIC, Change.EntryAdded { entry: added.clone() }.to_frame())
+        added
+    }
+    ..
+}
+
+/// Answers the stream route itself and leaves every other route to the generated router.
+pub layer Events: http.Exchange needs { http.Exchange, http.SseHub } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        let path = LedgerApi.Url {}.events()
+        if !req.path().eq(path) { return http.Exchange.handle(meta, mut req, body) }
+        http.SseHub.subscribe(meta.conn_id, TOPIC)
+        http.Outcome.Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 15000 } }
+    }
+    ..
+}

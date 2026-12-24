@@ -1,0 +1,62 @@
+/// The same window over HTTP: `remote URL [DELAY_MS]`. One worker owns the connection; the UI
+/// thread only ever looks at a channel.
+namespace desktop.remote
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let url = if args.len() > 0 { args[0].clone() } else { "http://127.0.0.1:8090" }
+    let delay = if args.len() > 1 { std.num.parse_i64(args[1]) ?? 0 } else { 0 }
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, http.DnsLookup, http.ClientFetch(config) } {
+        let jobs: std.sync.Channel<desktop.Job> = std.sync.Channel.new(8)
+        let replies: std.sync.Channel<desktop.Reply> = std.sync.Channel.new(8)
+        scope {
+            let worker = fork { work(url, delay, jobs, replies) }
+            watch(jobs, replies)
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.release(move replies)
+        0
+    }
+}
+
+priv fn work(url: str, delay: i64, jobs: std.sync.Channel<desktop.Job>, replies: std.sync.Channel<desktop.Reply>)
+    needs { http.Client, std.sys.Clock } {
+    provide { http.Call.FromClient, api.LedgerRemote(api.LedgerApi.Client { base: url.clone() }) } {
+        while (try jobs.recv()).ok() is .Some(job) {
+            std.sys.Clock.sleep(std.time.millis(delay))
+            let _ = replies.try_send(desktop.perform(job))
+        }
+    }
+}
+
+priv fn watch(jobs: std.sync.Channel<desktop.Job>, replies: std.sync.Channel<desktop.Reply>)
+    needs { ui.WindowHost, std.sys.Stdio } {
+    let s = desktop.State {}
+    desktop.update(mut s, .Buy, mut ui.Cmds.new<desktop.Msg>())
+    let r = ui.app.Runner.open_headless<u8, desktop.Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(1)
+    let began = ui.WindowHost.now_ns()
+    let last = began
+    let worst: u64 = 0
+    let turns: u64 = 0
+    while s.waiting > 0 && turns < 5000 {
+        for job in move std.mem.take(mut s.outbox) { let _ = jobs.try_send(move job) }
+        while replies.try_recv() is .Ok(reply) {
+            desktop.update(mut s, .Arrived(reply), mut ui.Cmds.new<desktop.Msg>())
+            r.invalidate_all()
+        }
+        if !r.next(mut s, desktop.shell, desktop.window, desktop.update) { break }
+        let now = ui.WindowHost.now_ns()
+        // The first turn opens the window; it says nothing about waiting.
+        if turns > 0 { worst = std.num.max(worst, now - last) }
+        last = now
+        turns += 1
+    }
+    std.sys.Stdio.eprintln("answered after ${(last - began) / 1000} us, $turns turns, longest turn after the first ${worst / 1000} us, windows ${r.open_count()}")
+    if s.accounts.len() > 0 { std.sys.Stdio.eprintln("${s.accounts[0].name} ${s.accounts[0].balance.to_str()}") }
+    std.sys.Stdio.eprintln("note '${s.note}'")
+}

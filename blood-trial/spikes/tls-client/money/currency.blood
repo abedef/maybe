@@ -1,0 +1,102 @@
+namespace money
+
+/// Text that names no currency: not a well-formed code, or a code the table does not hold.
+/// `code` is what the caller asked for.
+@derive(std.Eq, std.Show)
+pub struct UnknownCurrency { pub code: str }
+
+/// How many decimal places a currency displays, and the most a `decimal.Decimal` can hold.
+pub type Precision = u8 where self <= 28
+
+/// A currency's ISO code: one to eight ASCII letters or digits, upper-case, packed into one
+/// word so that it copies and compares like a number. Codes order as their text does.
+/// The only public sources are `Code.of`, which checks the code against the provided
+/// `Currencies`, and the `code` of a `Currency` read from a table.
+@derive(Copy, std.Eq, std.Ord, std.Hash)
+pub struct Code { priv packed: u64 }
+
+/// The longest code, in bytes.
+pub const Code.MAX_LEN: u64 = 8
+
+/// The currency a Money gets when the caller names none: USD.
+pub const DEFAULT_CURRENCY: Code = Code { packed: 0x5553_4400_0000_0000 }
+
+// The one currency whose format depends on the locale (see `Currency.format_options`).
+priv const EURO: Code = Code { packed: 0x4555_5200_0000_0000 }
+
+/// The code `text` spells, in any letter case; `.None` when `text` is not a well-formed code.
+/// Says nothing about whether a table holds it, so it stays inside the package.
+priv fn parse_code(text: str) -> Option<Code> {
+    let bytes: [u8] = text
+    if bytes.is_empty() || bytes.len() > Code.MAX_LEN { return .None }
+    let packed: u64 = 0
+    for i in 0..bytes.len() {
+        if !std.text.is_ascii_alnum(bytes[i]) { return .None }
+        packed |= std.text.ascii_upper(bytes[i]).to_u64() << ((7 - i) * 8)
+    }
+    .Some(Code { packed })
+}
+
+/// The code's text, such as `USD`.
+pub fn Code.to_str(c: Code) -> str
+    ensures { r => r.len() >= 1 && r.len() <= Code.MAX_LEN }
+{
+    let text = ""
+    c.show(mut text)
+    text
+}
+
+impl std.Show for Code {
+    fn show(x: Self, mut s: str) {
+        for i in 0..Code.MAX_LEN {
+            let byte = (x.packed >> ((7 - i) * 8)).to_u8()
+            if byte == 0 || byte >= 128 { return }
+            std.text.push_ascii(mut s, byte)
+        }
+    }
+}
+
+/// One currency and its display metadata, as read from the currency table.
+/// Two currencies are equal when their codes are equal, and order by code.
+pub struct Currency {
+    pub code: Code,
+    pub name: str,
+    pub symbol: str,
+    pub priority: u64,
+    pub iso_numeric: Option<str> = Option.None,
+    pub html_code: Option<str> = Option.None,
+    pub minor_unit: Option<str> = Option.None,
+    pub minor_unit_conversion: u64,
+    pub smallest_denomination: Option<u64> = Option.None,
+    pub separator: str,
+    pub delimiter: str,
+    pub default_format: str,
+    pub default_precision: Precision,
+}
+
+impl std.Eq for Currency {
+    fn eq(a: Self, b: Self) -> bool { a.code == b.code }
+}
+
+impl std.Ord for Currency {
+    fn cmp(a: Self, b: Self) -> Ordering { std.Ord.cmp(a.code, b.code) }
+    fn unordered(_v: Self) -> bool { false }
+}
+
+/// The smallest amount the currency displays: 10^-default_precision (0.01 for USD, 1 for JPY).
+pub fn Currency.step(c: Currency) -> decimal.Decimal
+    ensures { r => r.is_positive() }
+{
+    // A `Precision` is a valid scale, so the fallback is never taken.
+    decimal.Decimal.from_u64_scale(1, c.default_precision) ?? decimal.Decimal.ONE
+}
+
+/// The unit shown when formatting: the symbol, except that a `$` symbol on a currency other
+/// than USD is prefixed with the first two letters of the code (`CA$`).
+pub fn Currency.unit(c: Currency) -> str {
+    if c.symbol != "$" || c.code == DEFAULT_CURRENCY { return c.symbol.clone() }
+    let code = c.code.to_str()
+    if code.len() < 2 { return c.symbol.clone() }
+    let head: view str = code[0..2]
+    "${head}${c.symbol}"
+}

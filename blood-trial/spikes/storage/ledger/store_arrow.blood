@@ -1,0 +1,173 @@
+/// The ledger as one Arrow record batch: a column per field, kept in memory, saved as one IPC file.
+namespace ledger
+
+/// Column order in the batch.
+const C_ID: u64 = 0
+const C_ACCOUNT: u64 = 1
+const C_DAY: u64 = 2
+const C_AMOUNT: u64 = 3
+const C_KIND: u64 = 4
+const C_CATEGORY: u64 = 5
+const C_CURRENCY: u64 = 6
+const C_PAYEE: u64 = 7
+const C_NOTES: u64 = 8
+
+pub fn arrow_build(log: [Entry]) -> arrow.RecordBatch fails { arrow.Error } {
+    let n = log.len()
+    let id = arrow.Int64Builder.with_capacity(n)
+    let account = arrow.Int64Builder.with_capacity(n)
+    let day = arrow.Int64Builder.with_capacity(n)
+    let amount = arrow.Int64Builder.with_capacity(n)
+    let kind = arrow.Int64Builder.with_capacity(n)
+    let category = arrow.Int64Builder.with_capacity(n)
+    let currency = arrow.StringBuilder.with_capacity(n, n * 3)
+    let payee = arrow.StringBuilder.with_capacity(n, n * 20)
+    let notes = arrow.StringBuilder.with_capacity(n, n * 24)
+    for e in log {
+        id.append(e.id)
+        account.append(e.account)
+        day.append(e.day)
+        amount.append(e.amount.units)
+        kind.append(e.kind.code())
+        category.append(e.category)
+        currency.append(e.currency)?
+        payee.append(e.payee)?
+        notes.append(e.notes)?
+    }
+    let fields: Vec<arrow.Field> = []
+    for name in ["id", "account", "day", "amount", "kind", "category"] {
+        fields.push(arrow.Field.new(name, .Int64, false))
+    }
+    for name in ["currency", "payee", "notes"] { fields.push(arrow.Field.new(name, .Utf8, false)) }
+    let columns: Vec<arrow.Array> = []
+    columns.push(arrow.Int64Builder.finish(move id))
+    columns.push(arrow.Int64Builder.finish(move account))
+    columns.push(arrow.Int64Builder.finish(move day))
+    columns.push(arrow.Int64Builder.finish(move amount))
+    columns.push(arrow.Int64Builder.finish(move kind))
+    columns.push(arrow.Int64Builder.finish(move category))
+    columns.push(arrow.StringBuilder.finish(move currency))
+    columns.push(arrow.StringBuilder.finish(move payee))
+    columns.push(arrow.StringBuilder.finish(move notes))
+    arrow.RecordBatch.new(arrow.Schema.new(move fields), move columns)?
+}
+
+priv fn ints(b: arrow.RecordBatch, col: u64) -> arrow.PrimitiveArray fails { arrow.Error } {
+    match b.column(col) {
+        .Primitive(p) => p.clone(),
+        _ => fail arrow.Error.TypeMismatch,
+    }
+}
+
+priv fn texts(b: arrow.RecordBatch, col: u64) -> arrow.BinaryArray fails { arrow.Error } {
+    match b.column(col) {
+        .Binary(p) => p.clone(),
+        _ => fail arrow.Error.TypeMismatch,
+    }
+}
+
+/// The columns with their types known. A view cannot leave a `match` on `arrow.Array`, so each
+/// column is taken out of the batch once, at load, and the queries borrow from here.
+pub struct Columns {
+    id: arrow.PrimitiveArray
+    account: arrow.PrimitiveArray
+    day: arrow.PrimitiveArray
+    amount: arrow.PrimitiveArray
+    kind: arrow.PrimitiveArray
+    category: arrow.PrimitiveArray
+    currency: arrow.BinaryArray
+    payee: arrow.BinaryArray
+    notes: arrow.BinaryArray
+}
+
+pub fn Columns.of(b: arrow.RecordBatch) -> Columns fails { arrow.Error } {
+    Columns {
+        id: ints(b, C_ID)?, account: ints(b, C_ACCOUNT)?, day: ints(b, C_DAY)?, amount: ints(b, C_AMOUNT)?,
+        kind: ints(b, C_KIND)?, category: ints(b, C_CATEGORY)?, currency: texts(b, C_CURRENCY)?,
+        payee: texts(b, C_PAYEE)?, notes: texts(b, C_NOTES)?,
+    }
+}
+
+/// First row whose day is >= `day`. The batch is in date order, so this replaces a filter kernel.
+priv fn lower_bound(days: arrow.PrimitiveView, day: i64) -> u64 {
+    let lo: u64 = 0
+    let hi = days.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if days.i64_at(mid) < day { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+pub fn arrow_history(c: Columns, account: i64, from: i64, to: i64) -> Vec<Entry> fails { arrow.Error } {
+    let ids = c.id.view()
+    let accounts = c.account.view()
+    let days = c.day.view()
+    let amounts = c.amount.view()
+    let kinds = c.kind.view()
+    let categories = c.category.view()
+    let currencies = c.currency.view()
+    let payees = c.payee.view()
+    let notes = c.notes.view()
+    let out: Vec<Entry> = []
+    let first = lower_bound(days, from)
+    let i = lower_bound(days, to + 1)
+    while i > first {
+        i -= 1
+        if accounts.i64_at(i) != account { continue }
+        out.push(Entry {
+            id: ids.i64_at(i), account, day: days.i64_at(i), amount: Amount { units: amounts.i64_at(i) },
+            currency: std.text.from_utf8_lossy(currencies.bytes_at(i)), kind: Kind.of(kinds.i64_at(i)),
+            category: categories.i64_at(i), payee: std.text.from_utf8_lossy(payees.bytes_at(i)),
+            notes: std.text.from_utf8_lossy(notes.bytes_at(i)),
+        })
+    }
+    out
+}
+
+pub fn arrow_months(c: Columns, year: i64) -> Vec<MonthTotal> fails { arrow.Error } {
+    let days = c.day.view()
+    let amounts = c.amount.view()
+    let kinds = c.kind.view()
+    let categories = c.category.view()
+    let grid = MonthGrid.new(year)
+    let day: i64 = -1
+    let month: i64 = 0
+    for i in lower_bound(days, day_of(year.to_i32(), 1, 1))..lower_bound(days, day_of(year.to_i32() + 1, 1, 1)) {
+        let d = days.i64_at(i)
+        if d != day {
+            day = d
+            month = month_of(d)
+        }
+        grid.add(month, categories.i64_at(i), kinds.i64_at(i), amounts.i64_at(i))
+    }
+    grid.rows()
+}
+
+pub fn arrow_balances(c: Columns, year: i64) -> Vec<DayBalance> fails { arrow.Error } {
+    let accounts = c.account.view()
+    let days = c.day.view()
+    let amounts = c.amount.view()
+    let grid = DayGrid.new(day_of(year.to_i32(), 1, 1), day_of(year.to_i32(), 12, 31))
+    for i in 0..c.id.len() { grid.add(accounts.i64_at(i), days.i64_at(i), amounts.i64_at(i)) }
+    grid.rows()
+}
+
+pub fn arrow_search(c: Columns, needle: str) -> Vec<i64> fails { arrow.Error } {
+    let ids = c.id.view()
+    let payees = c.payee.view()
+    let notes = c.notes.view()
+    let out: Vec<i64> = []
+    let i = c.id.len()
+    while i > 0 {
+        i -= 1
+        if contains_fold(payees.bytes_at(i), needle) || contains_fold(notes.bytes_at(i), needle) { out.push(ids.i64_at(i)) }
+    }
+    out
+}
+
+/// What the kernels alone can do: one account's total, as mask, filter, sum.
+pub fn arrow_account_total(c: Columns, account: i64) -> i64 fails { arrow.Error } {
+    let mask = arrow.eq_i64_view(c.account.view(), account)?
+    arrow.sum_i64_view(arrow.filter_primitive(c.amount, mask.view())?.view())? ?? 0
+}

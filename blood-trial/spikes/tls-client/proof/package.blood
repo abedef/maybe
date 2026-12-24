@@ -1,0 +1,11 @@
+Package {
+    name: "proof"
+    version: "0.1.0"
+    entry: "proof.main"
+    deps: [
+        Dep { name: "market", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env] },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "money" },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+    ]
+}

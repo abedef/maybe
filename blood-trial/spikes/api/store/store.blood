@@ -1,0 +1,67 @@
+/// The same ledger in one SQLite file. Amounts are kept as text, so nothing is rounded.
+namespace store
+
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 1, name: "ledger", up: """
+        CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, currency TEXT NOT NULL) STRICT;
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY,
+            account INTEGER NOT NULL REFERENCES accounts(id),
+            date TEXT NOT NULL,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL,
+            amount TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX entries_by_account ON entries (account, date, id);
+        INSERT INTO accounts VALUES (1, 'Everyday', '"Checking"', 'USD'), (2, 'Rainy day', '"Savings"', 'USD')
+        """ }]
+}
+
+@derive(sql.Row)
+pub struct AccountRow { pub id: i64, pub name: str, pub kind: str, pub currency: str }
+
+@derive(sql.Row)
+pub struct EntryRow { pub id: i64, pub account: i64, pub date: str, pub name: str, pub category: str, pub amount: str }
+
+/// Loads what was asked for into a `ledger.Book` and lets the domain do the deciding.
+priv fn load() -> ledger.Book needs { sql.Db } fails { ledger.Error } {
+    try {
+        let book = ledger.Book {}
+        for r in move sql"SELECT id, account, date, name, category, amount FROM entries ORDER BY id".query_as<EntryRow>()? {
+            book.entries.push(ledger.Entry {
+                id: r.id.to_u64()
+                account: r.account.to_u64()
+                date: ledger.Date.parse(r.date)?
+                name: r.name.clone()
+                category: r.category.clone()
+                amount: decimal.Decimal.parse_exact(r.amount)?
+            })
+        }
+        for r in move sql"SELECT id, name, kind, currency FROM accounts ORDER BY id".query_as<AccountRow>()? {
+            let id = r.id.to_u64()
+            let mine = [e.amount for e in book.entries if e.account == id]
+            book.accounts.push(ledger.Account {
+                id
+                name: r.name.clone()
+                kind: std.json.decode<ledger.Kind>(r.kind)?
+                currency: r.currency.clone()
+                balance: decimal.Decimal.sum(mine)?
+            })
+        }
+        book
+    } catch { _ => fail ledger.Error.Unavailable { detail: "the ledger file could not be read" } }
+}
+
+pub layer Sqlite: ledger.Ledger needs { sql.Db } {
+    fn accounts() -> Vec<ledger.Account> fails { ledger.Error } { load()?.accounts }
+    fn entries(account: u64, query: ledger.EntryQuery) -> ledger.EntryPage fails { ledger.Error } { load()?.page(account, query)? }
+    fn month_report(month: ledger.Month) -> ledger.MonthReport fails { ledger.Error } { load()?.report(month)? }
+    fn add_entry(account: u64, entry: ledger.NewEntry) -> ledger.Entry fails { ledger.Error } {
+        let book = load()?
+        let added = book.add(account, entry)?
+        try {
+            sql"INSERT INTO entries VALUES (${added.id.to_i64()}, ${account.to_i64()}, ${added.date.to_text()}, ${added.name}, ${added.category}, ${added.amount.to_str()})".exec()?
+        } catch { _ => fail ledger.Error.Unavailable { detail: "the ledger file could not be written" } }
+        added
+    }
+}

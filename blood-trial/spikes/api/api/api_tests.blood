@@ -1,0 +1,96 @@
+/// The generated client against the generated router, in one process and with no sockets.
+namespace api
+
+priv fn new_entry(date: str, amount: str) -> ledger.NewEntry fails { std.Malformed, std.Overflow } {
+    ledger.NewEntry { date: ledger.Date.parse(date)?, name: "Shop", category: "Food", amount: decimal.Decimal.parse(amount)? }
+}
+
+test "every call round-trips through the generated client and router" {
+    provide { ledger.Ledger.Memory(ledger.Book.sample()), LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
+        let c = LedgerApi.Client { base: "http://local" }
+        let added = c.add_entry(1, new_entry("2026-03-01", "-12.5000")?)?
+        assert added.id == 1 && added.amount.to_str() == "-12.5000"
+        c.add_entry(1, new_entry("2026-03-09", "0.1")?)?
+        c.add_entry(1, new_entry("2026-04-02", "0.2")?)?
+
+        let page = c.entries(1, .None, .Some(Day { date: ledger.Date.parse("2026-03-31")? }), .None, .Some(1))?
+        assert page.entries.len() == 1 && page.next == .Some(2)
+        let rest = c.entries(1, .None, .None, page.next, .None)?
+        assert rest.entries.len() == 1 && rest.next == .None
+
+        assert c.accounts()?[0].balance.to_str() == "-12.2000"
+        assert c.month_report(MonthKey { month: ledger.Month.parse("2026-03")? })?.net.to_str() == "-12.4000"
+    }
+}
+
+test "a refusal on the server is the same typed error on the client" {
+    provide { ledger.Ledger.Memory(ledger.Book.sample()), LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
+        provide { LedgerRemote(LedgerApi.Client { base: "http://local" }) } {
+            let missing = try ledger.Ledger.add_entry(9, new_entry("2026-03-01", "1")?)
+            assert missing == .Err(ledger.Error.UnknownAccount { account: 9 })
+            let zero = try ledger.Ledger.add_entry(1, new_entry("2026-03-01", "0")?)
+            assert zero == .Err(ledger.Error.BadEntry { field: "amount", reason: "must not be zero" })
+        }
+    }
+}
+
+test "the wire: unknown fields are skipped, missing and malformed ones are named" {
+    provide { ledger.Ledger.Memory(ledger.Book.sample()), LedgerApi.Serve, LedgerApi.App, http.Exchange.FromApp } {
+        let srv = http.TestServer.new()?
+        let extra = srv.call(http.TestReq.post("/v1/accounts/1/entries").body_json(r#"{"date":"2026-03-01","name":"A","amount":"1.10","colour":"red"}"#))
+        dbg(extra.body_text()?)
+        assert extra.status == 201
+        let short = srv.call(http.TestReq.post("/v1/accounts/1/entries").body_json(r#"{"date":"2026-03-01","name":"A"}"#))
+        dbg(short.body_text()?)
+        assert short.status == 422
+        let day = srv.get("/v1/accounts/1/entries?from=2026-02-30")
+        dbg(day.body_text()?)
+        assert day.status == 400
+        let old = srv.get("/v2/accounts")
+        dbg(old.body_text()?)
+        assert old.status == 404
+        let doc = LedgerApi.contract().openapi()
+        dbg(doc.clone())
+        assert doc.contains("/v1/reports/{month}")
+    }
+}
+
+test "a client older than the server ignores fields it does not know, and fails on ones it needs" {
+    let newer = r#"{"entries":[],"next":null,"total":7}"#
+    assert std.json.decode<ledger.EntryPage>(newer)?.next == .None
+    let kind = r#"{"id":1,"name":"x","kind":"Brokerage","currency":"USD","balance":"1"}"#
+    let r = try std.json.decode<ledger.Account>(kind)
+    dbg(r.clone())
+    assert r.is_err()
+}
+
+test "the generated client in two halves, for hosts that cannot wait" {
+    let c = LedgerApi.Client { base: "" }
+    let kept = outbox()
+    defer Shared.release_mutex(move kept)
+    provide { Outgoing(kept) } { let _ = try c.add_entry(1, new_entry("2026-03-01", "4")?) }
+    let sent = kept.with_mutex { slot => slot.clone() }
+    let .Some(req) = sent else { assert false; return }
+    assert req.method is .Post && req.url == "/v1/accounts/1/entries"
+    assert req.body is .Json(text) && text.contains(r#""amount":"4""#)
+
+    provide { http.Client.Stub(incoming(200, r#"[]"#)), http.Call.FromClient } { assert c.accounts()?.len() == 0 }
+    provide { http.Client.Stub(incoming(404, r#"{"code":"unknown_account","account":1}"#)), http.Call.FromClient, LedgerRemote(LedgerApi.Client { base: "" }) } {
+        assert (try ledger.Ledger.accounts()) == .Err(ledger.Error.UnknownAccount { account: 1 })
+    }
+}
+
+test "a change survives the event stream typed" {
+    let change = Change.EntryAdded { entry: ledger.Entry { id: 1, account: 1, date: ledger.Date.epoch(), name: "A", category: "B", amount: decimal.Decimal.ONE } }
+    let frame = change.to_frame()
+    assert Change.from_event(http.SseEvent { data: frame.data.clone() }) == .Some(change)
+    assert Change.from_event(http.SseEvent { data: r#"{"change":"budget_moved","by":"3"}"# }) == .None
+}
+
+test "a host that fetched for itself decodes with the same types" {
+    assert LedgerApi.Url {}.accounts() == "/v1/accounts"
+    assert answer<Vec<ledger.Account>>(200, b"[]")?.len() == 0
+    let refused = try answer<Vec<ledger.Account>>(404, b"{\"code\":\"unknown_account\",\"account\":4}")
+    assert refused is .Err(.UnknownAccount { account: 4 })
+    assert (try answer<Vec<ledger.Account>>(502, b"<html>")) is .Err(.Unavailable { .. })
+}

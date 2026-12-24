@@ -1,0 +1,31 @@
+/// The background job: recompute balances on a schedule and tell connected clients.
+namespace ledgerd
+
+@derive(Copy)
+pub enum Every {
+    Seconds(u64)
+    Cron(schedule.CronSchedule)
+}
+
+/// How long to wait from `now` until the next run.
+pub fn Every.delay(e: Every, now: std.time.Timestamp) -> std.time.Duration {
+    match e {
+        .Seconds(n) => std.time.seconds(n.to_i64())
+        .Cron(c) => match c.next_after_utc(now.ns) {
+            .Some(at) => std.time.Duration { ns: at - now.ns }
+            .None => std.time.seconds(86_400)
+        }
+    }
+}
+
+/// Runs until its scope is cancelled: `sleep` is the only place it waits, and cancelling wakes it.
+pub fn run_jobs(every: Every, server: http.ServerHandle) needs { Ledger, http.SseHub, std.Log, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if (try std.tasks.sleep(every.delay(std.sys.Clock.wall()))).is_err() { break }
+        let done: Recomputed = Ledger.recompute()
+        let sent: u64 = http.SseHub.publish(EVENTS_TOPIC, http.SseFrame { event: "recomputed", id: "${done.run}", data: std.json.encode(done) })
+        server.wake()
+        std.Log.info("recomputed", [.Uint("run", done.run), .Uint("clients", sent)])
+    }
+    std.Log.info("job stopped")
+}

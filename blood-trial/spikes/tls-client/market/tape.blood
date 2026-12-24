@@ -1,0 +1,76 @@
+namespace market
+
+// Record and replay, the job Ruby's VCR does. A tape is one file per address: a line of JSON,
+// then the body bytes untouched, so an uncompressed answer can be read in an editor.
+
+/// The first line of a tape.
+@derive(std.Json)
+priv struct Label { url: str, status: u16, encoding: str }
+
+/// Query parameters that hold a key; their values never reach a tape.
+priv const SECRETS: [str; 3] = ["apikey=", "api_token=", "token="]
+
+/// `url` with the value of every secret parameter replaced by `***`.
+pub fn redact(url: str) -> str {
+    let out = url.clone()
+    for name in SECRETS {
+        for lead in ["?", "&"] {
+            let at = (out.find("$lead$name") ?? continue) + 1 + name.len()
+            let end = out.find_from("&", at) ?? out.len()
+            out = "${out[..at]}***${out[end..]}"
+        }
+    }
+    out
+}
+
+/// The file `url` is taped in, under `dir`.
+pub fn tape_path(dir: str, url: str) -> str {
+    let name = std.bytes.Bytes.new()
+    let shown = redact(url)
+    for b in std.bytes.of_str(shown) {
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-'
+        name.push_byte(if plain { b } else { '_' })
+    }
+    std.path.join(dir, "${name.to_str() ?? "tape"}.tape")
+}
+
+/// Passes every request on and writes what came back under `dir`.
+pub layer Web.Record(move dir: str): Web needs { Web, std.sys.Fs } {
+    fn get(url: str) -> Page fails { Error } {
+        let page = Web.get(url)?
+        write_tape(dir, page)?
+        page
+    }
+}
+
+/// Answers from the tapes under `dir` and never touches the network.
+pub layer Web.Replay(move dir: str): Web needs { std.sys.Fs } {
+    fn get(url: str) -> Page fails { Error } { read_tape(dir, url)? }
+}
+
+priv fn write_tape(dir: str, page: Page) needs { std.sys.Fs } fails { Error } {
+    let path = tape_path(dir, page.url)
+    let out = std.bytes.Bytes.new()
+    out.push_str(std.json.encode(Label { url: redact(page.url), status: page.status, encoding: page.encoding.clone() }))
+    out.push_byte('\n')
+    out.push_bytes(page.body)
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move out))?
+    } catch { std.sys.IoError { .. } => fail .BadTape { path } }
+}
+
+priv fn read_tape(dir: str, url: str) -> Page needs { std.sys.Fs } fails { Error } {
+    let path = tape_path(dir, url)
+    if !(std.sys.Fs.exists(path) ?? false) { fail .NoTape { url: redact(url) } }
+    try {
+        let raw = std.sys.Fs.read(path)?
+        let cut = std.bytes.find_byte_opt(raw, '\n') ?? fail Error.BadTape { path: path.clone() }
+        let label = std.json.decode<Label>(std.text.from_utf8_slice(raw[0..cut])?)?
+        if label.url != redact(url) { fail Error.BadTape { path: path.clone() } }
+        Page { url: url.clone(), status: label.status, encoding: label.encoding, body: raw.slice(cut + 1, raw.len()) }
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail .BadTape { path },
+        _ => ?,
+    }
+}

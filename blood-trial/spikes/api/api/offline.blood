@@ -1,0 +1,22 @@
+/// The generated client without its own I/O, for hosts that must not wait: a browser, or a UI loop
+/// with its own event source. `Outgoing` runs a client call only as far as its request; when the
+/// host has the response, `Incoming` runs the same call again to decode it.
+namespace api
+
+pub fn outbox() -> Shared<Mutex<Option<http.ClientRequest>>> { Shared.new_mutex<Option<http.ClientRequest>>(.None) }
+
+/// Keeps the request and gives up: every call made under this layer fails `Cancelled`.
+pub layer Outgoing(kept: Shared<Mutex<Option<http.ClientRequest>>>): http.Call {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        kept.with_mutex { mut slot => slot = .Some(req.clone()) }
+        fail http.ClientError.Request { method: req.method, url: req.url.clone(), kind: .Cancelled }
+    }
+    fn read_body(mut _handle: http.BodyHandle, _max_bytes: u64) -> http.ClientBodyChunk { http.ClientBodyChunk { data: [], done: true } }
+    fn close_body(move handle: http.BodyHandle) { let _ = http.BodyHandle.unpack(http.next_client_issuer(), move handle) }
+}
+
+/// What the host was told, as a client answer: provide it under `http.Call.FromClient`.
+pub fn incoming(status: u16, body: str) -> http.ClientStubConfig {
+    let headers = http.ClientHeaders.new()
+    http.ClientStubConfig { default_reply: .Some(.Ok { status, headers, body: std.bytes.of_str(body) }) }
+}

@@ -1,0 +1,152 @@
+namespace ledger
+
+const YEAR: i64 = 2025
+const NEEDLE: str = "coffee"
+
+priv fn q_from() -> i64 { day_of(2025, 1, 1) }
+priv fn q_to() -> i64 { day_of(2025, 12, 31) }
+
+priv fn run_mem(n: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let log = once("generate") { => generate(n) }?
+    say_memory("Vec<Entry> held")?
+    repeat("history") { => fingerprint_entries(mem_history(log, 3, q_from(), q_to())) }?
+    repeat("months") { => fingerprint_months(mem_months(log, YEAR)) }?
+    repeat("balances") { => fingerprint_days(mem_balances(log, YEAR)) }?
+    repeat("search") { => mem_search(log, NEEDLE).len() }?
+}
+
+priv fn sqlite_load(path: str, n: u64, bulk: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    let log = generate(n)
+    say_memory("before load")?
+    let start = std.perf.now_ns()
+    provide { sql.sqlite.Open(path, .{}) } {
+        once("migrate") { => sql.migrate(migrations())? }?
+        sql_seed()?
+        if bulk {
+            once("insert (100 rows a statement)") { => sql_append_bulk(log)? }?
+        } else {
+            once("insert (one row a statement)") { => sql_append(log)? }?
+        }
+    }
+    say("everything, closed: ${ms(std.perf.now_ns() - start)} ms")?
+    say_memory("after load")?
+}
+
+priv fn sqlite_query(path: str, trusted: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    let start = std.perf.now_ns()
+    provide { sql.sqlite.Open(path, trusted: trusted) } {
+        let count = sql.scalar<i64>("SELECT count(*) FROM entries", [])?
+        say("open and count: ${ms(std.perf.now_ns() - start)} ms, $count entries")?
+        repeat("history") { => fingerprint_entries(sql_history(3, q_from(), q_to())?) }?
+        repeat("months") { => fingerprint_months(sql_months(YEAR)?) }?
+        repeat("balances") { => fingerprint_days(sql_balances(YEAR)?) }?
+        repeat("search (LIKE)") { => sql_search(NEEDLE)?.len() }?
+        say_memory("after queries")?
+        let facts = once("load facts") { => load_facts()? }?
+        say_memory("with Vec<Fact> (${facts.len()} x ${std.mem.size_of<Fact>()} bytes)")?
+        repeat("months (facts)") { => fingerprint_months(fact_months(facts, YEAR)) }?
+        repeat("balances (facts)") { => fingerprint_days(fact_balances(facts, YEAR)) }?
+        let log = once("load all into Vec<Entry>") { => sql_all()? }?
+        say("loaded ${log.len()}")?
+        say_memory("with Vec<Entry>")?
+    }
+}
+
+priv fn kv_load(dir: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let log = generate(n)
+    say_memory("before load")?
+    let start = std.perf.now_ns()
+    let db = kv.KvDb.open(dir)?
+    if (try kv_append(mut db, log)) is .Err(e) {
+        db.close_quiet()
+        fail e
+    }
+    let inserted = std.perf.now_ns()
+    db.close()?
+    say("open and insert: ${ms(inserted - start)} ms")?
+    say("with close: ${ms(std.perf.now_ns() - start)} ms")?
+    say_memory("after load")?
+}
+
+priv fn kv_query(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let start = std.perf.now_ns()
+    let db = kv.KvDb.open(dir)?
+    defer kv.KvDb.close_quiet(move db)
+    say("open: ${ms(std.perf.now_ns() - start)} ms, ${db.count()?} keys")?
+    repeat("history") { => fingerprint_entries(kv_history(db, 3, q_from(), q_to())?) }?
+    repeat("months") { => fingerprint_months(kv_months(db, YEAR)?) }?
+    repeat("balances") { => fingerprint_days(kv_balances(db, YEAR)?) }?
+    repeat("search") { => kv_search(db, NEEDLE)?.len() }?
+    say_memory("after queries")?
+}
+
+priv fn arrow_save(path: str, n: u64, zstd: bool) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, arrow.Error } {
+    let log = generate(n)
+    let batch = once("build batch") { => arrow_build(log)? }?
+    let bytes = once("encode IPC file") { =>
+        let compression: arrow.IpcCompression = if zstd { .Zstd } else { .None }
+        arrow.write_file_with(batch.schema(), [batch.clone()], arrow.IpcWriteOptions { compression })?
+    }?
+    once("write file durably") { => std.sys.Fs.write_durable(path, bytes, .Stable)? }?
+}
+
+priv fn arrow_query(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, arrow.Error } {
+    let start = std.perf.now_ns()
+    let bytes = std.sys.Fs.read(path)?
+    let (_schema, batches) = arrow.read_file(bytes)?
+    let c = Columns.of(batches[0])?
+    say("read and decode: ${ms(std.perf.now_ns() - start)} ms")?
+    say_memory("columns held (with file bytes)")?
+    arrow_reports(c)?
+}
+
+priv fn arrow_reports(c: Columns) needs { std.sys.Stdio } fails { std.sys.IoError, arrow.Error } {
+    repeat("history") { => fingerprint_entries(arrow_history(c, 3, q_from(), q_to())?) }?
+    repeat("months") { => fingerprint_months(arrow_months(c, YEAR)?) }?
+    repeat("balances") { => fingerprint_days(arrow_balances(c, YEAR)?) }?
+    repeat("search") { => arrow_search(c, NEEDLE)?.len() }?
+    repeat("account total (kernels)") { => arrow_account_total(c, 3)?.to_u64() }?
+}
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: ledger mem N | sqlite-load PATH N [bulk] | sqlite-query PATH [trusted] | kv-load DIR N | kv-query DIR | arrow-save PATH N [zstd] | arrow-query PATH")
+    2
+}
+
+/// The same store functions over whatever `sql.Db` the caller wired: here, PostgreSQL.
+priv fn run_pg(n: u64) needs { sql.Db, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    sql.exec_script("DROP TABLE IF EXISTS entries, rates, prices, categories, accounts, schema_migrations")?
+    sql.migrate(pg_migrations())?
+    sql_seed()?
+    let log = generate(n)
+    once("insert (100 rows a statement)") { => sql_append_bulk(log)? }?
+    repeat("history") { => fingerprint_entries(sql_history(3, q_from(), q_to())?) }?
+    repeat("months") { => fingerprint_months(sql_months(YEAR)?) }?
+    repeat("balances") { => fingerprint_days(sql_balances(YEAR)?) }?
+    repeat("search (LIKE)") { => sql_search(NEEDLE)?.len() }?
+}
+
+/// An uncaught failure prints its type, variant and a trace, which is what a spike wants.
+pub fn main() -> u8 fails { std.sys.IoError, sql.Error, kv.Error, arrow.Error, bsqlite.Error, pg.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        if a.len() < 2 { return usage() }
+        let n = if a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 }
+        let flag = if a.len() > 3 { a[3].clone() } else { "" }
+        match a[0] {
+            "mem" => run_mem(std.num.parse_u64(a[1]) ?? 0)?,
+            "sqlite-load" => sqlite_load(a[1], n, flag == "bulk")?,
+            "sqlite-query" => sqlite_query(a[1], a.len() > 2 && a[2] == "trusted")?,
+            "kv-load" => kv_load(a[1], n)?,
+            "kv-query" => kv_query(a[1])?,
+            "arrow-save" => arrow_save(a[1], n, flag == "zstd")?,
+            "arrow-query" => arrow_query(a[1])?,
+            "pg" => {
+                let config = sql.pg.PoolConfig.from_pg(pg.Config.from_url(a[1])?)
+                provide { sql.pg.Open(config) } { run_pg(n)? }
+            },
+            _ => { return lab(a)? },
+        }
+        0
+    }
+}

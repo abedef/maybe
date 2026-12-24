@@ -1,0 +1,11 @@
+/// The browser build: `ui.web.Surface` over the shared app, behind the C exports `ui.web`'s JavaScript calls.
+Package {
+    name: "web"
+    entry: "web"
+    deps: [
+        Dep { name: "ledger_ui", source: .Path { path: "../ledger_ui" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.web", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["open_surface", "step_surface", "edit_surface", "close_surface", "read_surface_*", "take_call", "deliver_reply"] }
+}

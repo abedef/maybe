@@ -1,0 +1,55 @@
+/// The wire. One service, from which `@derive(http.Api)` writes the router (`LedgerApi.App`), the
+/// client (`LedgerApi.Client`), the URL builder (`LedgerApi.Url`) and the OpenAPI contract.
+namespace api
+
+@derive(http.Api)
+@http.api(prefix: "/v1", summary: "Ledger")
+pub service LedgerApi {
+    @http.get(path: "/accounts", summary: "List accounts")
+    fn accounts() -> Vec<ledger.Account> fails { http.Answered }
+
+    @http.get(path: "/accounts/{account}/entries", summary: "List an account's entries, newest first")
+    fn entries(
+        account: u64,
+        from: Option<Day>,
+        to: Option<Day>,
+        after: Option<u64>,
+        limit: Option<u64>,
+    ) -> ledger.EntryPage fails { http.Answered }
+
+    @http.post(path: "/accounts/{account}/entries", status: 201, summary: "Add an entry")
+    fn add_entry(account: u64, entry: ledger.NewEntry) -> ledger.Entry fails { http.Answered }
+
+    @http.get(path: "/reports/{month}", summary: "Income, spending and categories for a month")
+    fn month_report(month: MonthKey) -> ledger.MonthReport fails { http.Answered }
+
+    /// The contract knows the route is a stream; its events are typed by `Change`.
+    @http.get(path: "/events", kind: .Sse, summary: "Changes as they happen")
+    fn events() -> http.Response
+}
+
+/// `ledger` does not depend on `http`, and only the package of a type or a trait may join them, so
+/// dates in URLs wear these wrappers. In JSON bodies the domain types are used as they are.
+@derive(Copy)
+pub struct Day { pub date: ledger.Date }
+
+@derive(Copy)
+pub struct MonthKey { pub month: ledger.Month }
+
+impl http.ParamValue for Day {
+    fn from_param(value: str) -> Self fails { http.ParamError } {
+        try { Day { date: ledger.Date.parse(value)? } } catch {
+            std.Malformed { .. } => fail http.ParamError.InvalidValue { text: value.clone(), expected: "YYYY-MM-DD" },
+        }
+    }
+    fn write_param(value: Self, mut out: str) { out.push(value.date.to_text()) }
+}
+
+impl http.ParamValue for MonthKey {
+    fn from_param(value: str) -> Self fails { http.ParamError } {
+        try { MonthKey { month: ledger.Month.parse(value)? } } catch {
+            std.Malformed { .. } => fail http.ParamError.InvalidValue { text: value.clone(), expected: "YYYY-MM" },
+        }
+    }
+    fn write_param(value: Self, mut out: str) { out.push(value.month.to_text()) }
+}

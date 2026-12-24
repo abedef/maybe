@@ -1,0 +1,245 @@
+/// The measurements beyond the plain reports: durability, concurrency, crashes, full-text search.
+namespace ledger
+
+const TX_SIZE: u64 = 50
+
+/// `TX_SIZE` fresh entries whose ids start at `first`.
+pub fn next_entries(first: i64) -> Vec<Entry> {
+    let out = generate(TX_SIZE)
+    let id = first
+    for e in mut out {
+        e.id = id
+        id += 1
+    }
+    out
+}
+
+/// Entries inserted through `bsqlite` itself with one prepared statement: what the typed layer costs.
+pub fn direct_load(path: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error, bsqlite.Error } {
+    let log = generate(n)
+    provide { sql.sqlite.Open(path, .{}) } {
+        sql.migrate(migrations())?
+        sql_seed()?
+    }
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let start = std.perf.now_ns()
+    direct_insert(mut db, log)?
+    say("insert (bsqlite prepared statement): ${ms(std.perf.now_ns() - start)} ms")?
+}
+
+/// A statement handed back by the wrong database cannot happen here, but the type says it can,
+/// and a linear value must end somewhere.
+priv fn drop_statement(move st: bsqlite.Statement) {
+    loop {
+        match move bsqlite.Statement.release_closed(move st) {
+            .None => break,
+            .Some(back) => { st = move back },
+        }
+    }
+}
+
+pub fn direct_insert(mut db: bsqlite.Database, log: [Entry]) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    let st = db.prepare("INSERT INTO entries (id, account_id, day, amount, currency, kind, category_id, payee, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")?
+    let done = try {
+        for e in log {
+            st.bind(1, .Int(e.id))?
+            st.bind(2, .Int(e.account))?
+            st.bind(3, .Int(e.day))?
+            st.bind(4, .Int(e.amount.units))?
+            st.bind(5, .Text(std.bytes.of_str(e.currency)))?
+            st.bind(6, .Int(e.kind.code()))?
+            st.bind(7, if e.category == 0 { .Null } else { .Int(e.category) })?
+            st.bind(8, .Text(std.bytes.of_str(e.payee)))?
+            st.bind(9, .Text(std.bytes.of_str(e.notes)))?
+            let _ = st.step(mut db)?
+            st.reset(mut db)?
+        }
+    }
+    match move bsqlite.Statement.finish(move st, mut db) {
+        .Closed => {}
+        .Failed(e) => fail e,
+        .WrongOwner(lost) => drop_statement(move lost),
+    }
+    done?
+    let _ = db.exec("COMMIT")?
+}
+
+pub fn fts_load(path: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    let log = generate(n)
+    provide { sql.sqlite.Open(path, .{}) } {
+        sql.migrate(migrations())?
+        sql_seed()?
+        sql_enable_fts()?
+        once("insert with FTS5 trigger") { => sql_append(log)? }?
+        repeat("search (FTS5)") { => sql_fts(NEEDLE)?.len() }?
+        repeat("search (FTS5, prefix)") { => sql_fts("coff*")?.len() }?
+        repeat("search (FTS5, two words)") { => sql_fts("coffee birthday")?.len() }?
+    }
+}
+
+pub fn variants(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        repeat("months, 12 range queries") { => fingerprint_months(sql_months(YEAR)?) }?
+        repeat("months, one query with strftime") { => fingerprint_months(sql_months_strftime(YEAR)?) }?
+        repeat("balances, sums per day") { => fingerprint_days(sql_balances(YEAR)?) }?
+        repeat("balances, window function") { => fingerprint_days(sql_balances_window(YEAR)?) }?
+    }
+}
+
+pub fn percentiles(label: str, mut times: Vec<u64>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    times.sort()
+    let n = times.len()
+    say("$label: median ${ms(times[n / 2])} ms, p99 ${ms(times[n * 99 / 100])} ms, worst ${ms(times[n - 1])} ms")?
+}
+
+/// One entry, one transaction: what saving a single edit costs.
+pub fn sqlite_commits(path: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        for mode in ["NORMAL", "FULL"] {
+            sql.sqlite.Sqlite.pragma_exec("synchronous = $mode")?
+            let next = sql.scalar<i64>("SELECT COALESCE(MAX(id), 0) + 1 FROM entries", [])?
+            let times: Vec<u64> = []
+            let pool = next_entries(next)
+            for i in 0..n {
+                let one = pool[i % TX_SIZE].clone()
+                one.id = next + i.to_i64()
+                let start = std.perf.now_ns()
+                sql_append([move one])?
+                times.push(std.perf.now_ns() - start)
+            }
+            percentiles("sqlite, one entry a commit, synchronous=$mode", mut times)?
+        }
+    }
+}
+
+pub fn kv_commits(dir: str, n: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let db = kv.KvDb.open(dir)?
+    defer kv.KvDb.close_quiet(move db)
+    let times: Vec<u64> = []
+    let pool = next_entries(1_000_000)
+    for i in 0..n {
+        let one = pool[i % TX_SIZE].clone()
+        one.id = 1_000_000 + i.to_i64()
+        let start = std.perf.now_ns()
+        kv_append(mut db, [move one])?
+        times.push(std.perf.now_ns() - start)
+    }
+    percentiles("kv, one entry a commit, Stable", mut times)?
+}
+
+/// Flushes and compacts, so that queries read sorted tables and not the write-ahead log.
+pub fn kv_compact(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let db = kv.KvDb.open(dir)?
+    defer kv.KvDb.close_quiet(move db)
+    let start = std.perf.now_ns()
+    db.flush()?
+    db.compact()?
+    say("flush and compact: ${ms(std.perf.now_ns() - start)} ms")?
+}
+
+/// Commits `TX_SIZE` entries at a time until killed, and prints the last id after each commit.
+pub fn crash_sqlite(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        let next = sql.scalar<i64>("SELECT COALESCE(MAX(id), 0) + 1 FROM entries", [])?
+        for _i in 0..1_000_000u64 {
+            sql_append(next_entries(next))?
+            next += TX_SIZE.to_i64()
+            say("${next - 1}")?
+        }
+    }
+}
+
+pub fn crash_sqlite_check(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        let count = sql.scalar<i64>("SELECT COUNT(*) FROM entries", [])?
+        let last = sql.scalar<i64>("SELECT COALESCE(MAX(id), 0) FROM entries", [])?
+        let health = sql.scalar<str>("PRAGMA integrity_check", [])?
+        say("$last $count $health")?
+    }
+}
+
+pub fn crash_kv(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let db = kv.KvDb.open(dir)?
+    defer kv.KvDb.close_quiet(move db)
+    let next = (db.count()? / 2).to_i64() + 1
+    for _i in 0..1_000_000u64 {
+        kv_append(mut db, next_entries(next))?
+        next += TX_SIZE.to_i64()
+        say("${next - 1}")?
+    }
+}
+
+pub fn crash_kv_check(dir: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, kv.Error } {
+    let db = kv.KvDb.open(dir)?
+    defer kv.KvDb.close_quiet(move db)
+    db.fsck()?
+    let all = kv_all(db)?
+    let last = if all.len() == 0 { 0 } else { all[all.len() - 1].id }
+    say("$last ${all.len()} ${if db.count()? == all.len() * 2 { "ok" } else { "index mismatch" }}")?
+}
+
+/// Reads until the writer is done. Every snapshot must hold only whole transactions.
+pub fn read_until(done: std.sync.Atomic<bool>) -> (u64, u64) needs { sql.Db } fails { sql.Error } {
+    let reads: u64 = 0
+    let torn: u64 = 0
+    while !done.load(.Acquire) {
+        let count = sql.scalar<i64>("SELECT COUNT(*) FROM entries WHERE id > 200000", [])?
+        if count % TX_SIZE.to_i64() != 0 { torn += 1 }
+        let _ = sql_months(YEAR)?
+        reads += 1
+    }
+    (reads, torn)
+}
+
+pub fn write_all(done: std.sync.Atomic<bool>, commits: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let start = std.perf.now_ns()
+    defer std.sync.Atomic.store(done, true, .Release)
+    let next: i64 = 200_001
+    for _i in 0..commits {
+        sql_append(next_entries(next))?
+        next += TX_SIZE.to_i64()
+    }
+    std.perf.now_ns() - start
+}
+
+pub fn readers_beside_writer(path: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, sql.Error } {
+    let start = std.perf.now_ns()
+    provide { sql.sqlite.Open(path, readers: 4) } {
+        let done: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+        let (wrote, a, b, c, d) = all { write_all(done, 200)?, read_until(done)?, read_until(done)?, read_until(done)?, read_until(done)? }
+        say("200 commits of $TX_SIZE entries beside 4 readers: ${ms(wrote)} ms")?
+        say("reports finished by the readers: ${a.0} ${b.0} ${c.0} ${d.0}, torn snapshots: ${a.1 + b.1 + c.1 + d.1}")?
+        say("entries: ${sql.scalar<i64>("SELECT COUNT(*) FROM entries", [])?}, whole run ${ms(std.perf.now_ns() - start)} ms")?
+    }
+}
+
+/// Writes the log back into the database file and empties it.
+pub fn checkpoint(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, sql.Error } {
+    provide { sql.sqlite.Open(path, .{}) } {
+        let status = once("checkpoint") { => sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)? }?
+        say(std.text.show(status))?
+    }
+}
+
+pub fn lab(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, sql.Error, kv.Error, bsqlite.Error } {
+    if a.len() < 2 { return 2 }
+    let n = if a.len() > 2 { std.num.parse_u64(a[2]) ?? 0 } else { 0 }
+    match a[0] {
+        "direct" => direct_load(a[1], n)?,
+        "fts" => fts_load(a[1], n)?,
+        "variants" => variants(a[1])?,
+        "sqlite-commits" => sqlite_commits(a[1], n)?,
+        "kv-commits" => kv_commits(a[1], n)?,
+        "kv-compact" => kv_compact(a[1])?,
+        "crash-sqlite" => crash_sqlite(a[1])?,
+        "crash-sqlite-check" => crash_sqlite_check(a[1])?,
+        "crash-kv" => crash_kv(a[1])?,
+        "crash-kv-check" => crash_kv_check(a[1])?,
+        "checkpoint" => checkpoint(a[1])?,
+        "readers" => readers_beside_writer(a[1])?,
+        _ => { return 2 },
+    }
+    0
+}

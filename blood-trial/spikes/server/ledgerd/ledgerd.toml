@@ -1,0 +1,7 @@
+# Test settings for the spike; the password is in ../test-password
+bind = "127.0.0.1"
+port = 18443
+user = "owner"
+password_hash = "$argon2id$v=19$m=65536,t=3,p=4$YTpAgEOzWdgly3GM1seenQ$ztOUlX/yrBuhM18ExWF90u6703urDc2PXt8uNwOzDmc"
+secret = "465d37976574a5016ac4b7ef31b5e8bc9327af0b702baebd90589a29fcde4e41"
+job_secs = 3

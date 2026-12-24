@@ -1,0 +1,25 @@
+namespace ledger
+
+@derive(Copy, Eq, Show) priv enum Win { Main }
+
+/// Runner: the title bar follows the theme, updates may touch files, and a timer sends messages.
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        let s = sample()
+        while r.next(mut s, { s, mut sh =>
+            let spec = ui.app.WindowSpec {
+                kind: .Standard { initial_size: .new(1000.0, 720.0), min: .Some(.new(720.0, 480.0)) }
+                theme: if s.light { .Light } else { .Dark }
+                capacity: 512
+            }
+            sh.window_with(.Main, "Ledger", spec)
+            sh.every("flip", std.time.millis(1000), .ToggleTheme)
+        }, { _w, s, mut v => draw(s, mut v) }, { mut s, move msg, mut cmds =>
+            update(mut s, move msg, mut cmds)
+            std.sys.write_text("state.txt", "light=${s.light}\n") catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("save failed") }
+        }) {}
+        0
+    }
+}

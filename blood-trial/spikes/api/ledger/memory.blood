@@ -1,0 +1,108 @@
+/// An in-process ledger: what a desktop app links directly and what the server serves.
+namespace ledger
+
+pub struct Book {
+    pub accounts: Vec<Account> = []
+    pub entries: Vec<Entry> = []
+}
+
+pub fn Book.sample() -> Book {
+    let book = Book {}
+    book.accounts.push(Account { id: 1, name: "Everyday", kind: .Checking, currency: "USD", balance: decimal.Decimal.ZERO })
+    book.accounts.push(Account { id: 2, name: "Rainy day", kind: .Savings, currency: "USD", balance: decimal.Decimal.ZERO })
+    book
+}
+
+pub fn Book.page(b: Book, account: u64, q: EntryQuery) -> EntryPage fails { Error } {
+    b.require(account)?
+    if q.from is .Some(from) {
+        if q.to is .Some(to) {
+            if to < from { fail Error.BadRange { from, to } }
+        }
+    }
+    let hits: Vec<Entry> = []
+    for e in b.entries {
+        let early = if q.from is .Some(d) { e.date < d } else { false }
+        let late = if q.to is .Some(d) { e.date > d } else { false }
+        if e.account == account && !early && !late { hits.push(e.clone()) }
+    }
+    hits.sort_by { a, b => b.date.cmp(a.date).then(b.id.cmp(a.id)) }
+    let page = EntryPage { entries: [] }
+    let open = q.after is .None
+    for e in hits {
+        if !open {
+            open = q.after == .Some(e.id)
+        } else if page.entries.len() < q.limit {
+            page.entries.push(e.clone())
+        } else {
+            page.next = .Some(page.entries[page.entries.len() - 1].id)
+            break
+        }
+    }
+    page
+}
+
+pub fn Book.add(mut b: Book, account: u64, n: NewEntry) -> Entry fails { Error } {
+    b.require(account)?
+    if n.name.trim().is_empty() { fail Error.BadEntry { field: "name", reason: "must not be blank" } }
+    if n.amount.is_zero() { fail Error.BadEntry { field: "amount", reason: "must not be zero" } }
+    let entry = Entry {
+        id: b.entries.len() + 1
+        account
+        date: n.date
+        name: n.name.clone()
+        category: n.category.clone()
+        amount: n.amount
+    }
+    for a in mut b.accounts {
+        if a.id == account { a.balance = plus(a.balance, n.amount)? }
+    }
+    b.entries.push(entry.clone())
+    entry
+}
+
+pub fn Book.report(b: Book, month: Month) -> MonthReport fails { Error } {
+    let r = MonthReport { month: month.to_text(), income: decimal.Decimal.ZERO, spending: decimal.Decimal.ZERO, net: decimal.Decimal.ZERO, by_category: [] }
+    for e in b.entries {
+        if Month.of(e.date) != month { continue }
+        r.net = plus(r.net, e.amount)?
+        if e.amount > decimal.Decimal.ZERO { r.income = plus(r.income, e.amount)? } else { r.spending = plus(r.spending, e.amount)? }
+        let found = r.by_category.find_index { c => c.category == e.category }
+        match found {
+            .Some(i) => r.by_category[i].total = plus(r.by_category[i].total, e.amount)?,
+            .None => r.by_category.push(CategoryTotal { category: e.category.clone(), total: e.amount }),
+        }
+    }
+    r
+}
+
+pub fn Book.require(b: Book, account: u64) fails { Error } {
+    for a in b.accounts {
+        if a.id == account { return }
+    }
+    fail Error.UnknownAccount { account }
+}
+
+priv fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Error } {
+    try { a.checked_add(b)? } catch {
+        std.Overflow {} => fail Error.BadEntry { field: "amount", reason: "is too large to add up" },
+    }
+}
+
+priv fn shelve(move b: Book) -> Shared<Mutex<Book>> { Shared.new_mutex<Book>(move b) }
+
+/// One book behind a lock. Swap this layer for one over an embedded database and nothing above moves.
+pub layer Ledger.Memory(move start: Book): Ledger {
+    let book: Shared<Mutex<Book>> = shelve(move start)
+
+    fn accounts() -> Vec<Account> { book.with_mutex { b => b.accounts.clone() } }
+    fn entries(account: u64, query: EntryQuery) -> EntryPage fails { Error } {
+        book.with_mutex { b => b.page(account, query)? }
+    }
+    fn add_entry(account: u64, entry: NewEntry) -> Entry fails { Error } {
+        book.with_mutex { b => b.add(account, entry)? }
+    }
+    fn month_report(month: Month) -> MonthReport fails { Error } {
+        book.with_mutex { b => b.report(month)? }
+    }
+}

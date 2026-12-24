@@ -1,0 +1,45 @@
+/// The reporting side: only the numbers of each entry, loaded once from SQL, held in memory.
+namespace ledger
+
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Fact {
+    pub day: i64
+    pub amount: i64
+    pub account_id: i32
+    pub category_id: i16
+    pub kind: i8
+}
+
+/// In date order, whatever order the entries were written in.
+pub fn load_facts() -> Vec<Fact> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<Fact> = []
+    sql.each<Fact>(sql"SELECT day, amount, account_id, COALESCE(category_id, 0) AS category_id, kind FROM entries ORDER BY id") { move f =>
+        out.push(f)
+        sql.Step.Continue
+    }?
+    out.sort_by { a, b => a.day.cmp(b.day) }
+    out
+}
+
+pub fn fact_months(facts: [Fact], year: i64) -> Vec<MonthTotal> {
+    let from = day_of(year.to_i32(), 1, 1)
+    let to = day_of(year.to_i32(), 12, 31)
+    let grid = MonthGrid.new(year)
+    let day: i64 = -1
+    let month: i64 = 0
+    for f in facts {
+        if f.day < from || f.day > to { continue }
+        if f.day != day {
+            day = f.day
+            month = month_of(day)
+        }
+        grid.add(month, f.category_id.to_i64(), f.kind.to_i64(), f.amount)
+    }
+    grid.rows()
+}
+
+pub fn fact_balances(facts: [Fact], year: i64) -> Vec<DayBalance> {
+    let grid = DayGrid.new(day_of(year.to_i32(), 1, 1), day_of(year.to_i32(), 12, 31))
+    for f in facts { grid.add(f.account_id.to_i64(), f.day, f.amount) }
+    grid.rows()
+}

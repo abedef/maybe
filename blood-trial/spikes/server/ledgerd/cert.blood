@@ -1,0 +1,55 @@
+/// The server's TLS identity: from PEM files, or a self-signed one made in memory.
+namespace ledgerd
+
+pub enum CertError {
+    Io(std.sys.IoError)
+    Random
+    Write(tls.CertWriteError)
+    Config(tls.ServerConfigError)
+}
+
+priv fn random_key() -> [u8; 32] needs { std.sys.Random } fails { CertError } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32) ?? fail .Random
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = bytes[i] }
+    key
+}
+
+priv fn random_serial() -> [u8; 16] needs { std.sys.Random } fails { CertError } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(16) ?? fail .Random
+    let serial: [u8; 16] = [0; 16]
+    for i in 0..16 { serial[i] = bytes[i] }
+    serial[0] = (serial[0] & 0x7f) | 0x40
+    serial
+}
+
+/// A throwaway CA and a leaf for `localhost`, both P-256, good for a year.
+pub fn self_signed(now: std.time.Timestamp) -> (Vec<u8>, Vec<u8>) needs { std.sys.Random } fails { CertError } {
+    let day: i64 = 86_400_000_000_000
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: now.ns - day },
+        not_after: std.time.Timestamp { ns: now.ns + 365 * day },
+    }
+    let ca_key: [u8; 32] = random_key()?
+    let leaf_key: [u8; 32] = random_key()?
+    let ca_serial: [u8; 16] = random_serial()?
+    let leaf_serial: [u8; 16] = random_serial()?
+    try {
+        let ca: Vec<u8> = tls.cert_ca_p256(tls.CertAuthority { common_name: "ledgerd local CA", key: ca_key, serial: ca_serial, validity })?
+        let leaf: Vec<u8> = tls.cert_leaf_p256("localhost", validity, ca, ca_key, leaf_key, leaf_serial)?
+        let chain: Vec<u8> = tls.cert_pem(leaf)
+        chain.append_move(tls.cert_pem(ca))
+        (chain, tls.p256_pkcs8_pem(leaf_key)?)
+    } catch {
+        e => fail .Write(move e)
+    }
+}
+
+pub fn tls_server(chain: [u8], key: [u8]) -> tls.TlsServer fails { CertError } {
+    try {
+        let identity = tls.ServerIdentity.from_pem(chain, key, ["localhost"])?
+        tls.TlsServer.from_config(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
+    } catch {
+        e => fail .Config(move e)
+    }
+}

@@ -1,5 +1,10 @@
 # Blood porting trial
 
+> **Experimental. Do not deploy this for anyone else or expose it to the internet.** It is a
+> personal experiment built on Blood, a pre-alpha language. It deliberately uses Blood's TLS,
+> cryptography and other packages that the Blood project itself calls unaudited and not for
+> production, and it has had no security review. See [DECISIONS.md](DECISIONS.md).
+
 A time-boxed test of whether the financial core of this app can be ported to
 [Blood](https://blood-lang.org) (repository: `anomalyco/blood`, pre-alpha).
 

@@ -1,0 +1,10 @@
+/// Serves the browser build and a small JSON API from one binary.
+Package {
+    name: "server"
+    entry: "server.main"
+    deps: [
+        Dep { name: "ledger_ui", source: .Path { path: "../ledger_ui" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

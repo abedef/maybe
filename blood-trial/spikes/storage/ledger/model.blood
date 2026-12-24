@@ -1,0 +1,187 @@
+/// The native ledger model: no Rails columns, one append-only log of entries.
+namespace ledger
+
+/// Money as a whole number of ten-thousandths (scale 4) in an i64.
+/// Range: +/- 922,337,203,685,477.5807. See `Amount.from_decimal` for what is refused.
+@derive(Copy, Eq, Ord, Show)
+pub struct Amount {
+    pub units: i64
+}
+
+pub struct AmountOutOfRange {
+    pub text: str
+}
+
+pub const AMOUNT_SCALE: u8 = 4
+
+/// Exact or refused: never rounds, never wraps.
+pub fn Amount.from_decimal(d: decimal.Decimal) -> Amount fails { AmountOutOfRange } {
+    let exact = d.rescale_exact(AMOUNT_SCALE) catch { _ => fail AmountOutOfRange { text: d.to_str() } }
+    let lo = exact.mantissa_lo()
+    if exact.mantissa_hi() != 0 || lo > std.i64.MAX.to_u64() { fail AmountOutOfRange { text: d.to_str() } }
+    let n = lo.to_i64()
+    Amount { units: if exact.is_negative() { -n } else { n } }
+}
+
+pub fn Amount.parse(s: str) -> Amount fails { AmountOutOfRange } {
+    let d = decimal.Decimal.parse_exact(s) catch { _ => fail AmountOutOfRange { text: s.clone() } }
+    Amount.from_decimal(d)?
+}
+
+pub fn Amount.to_decimal(a: Amount) -> decimal.Decimal {
+    decimal.Decimal.from_i64_scale(a.units, AMOUNT_SCALE) ?? decimal.Decimal.ZERO
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Opening
+    Income
+    Expense
+    Transfer
+}
+
+pub fn Kind.code(k: Kind) -> i64 {
+    match k { .Opening => 0, .Income => 1, .Expense => 2, .Transfer => 3 }
+}
+
+pub fn Kind.of(n: i64) -> Kind {
+    if n == 0 { .Opening } else if n == 1 { .Income } else if n == 2 { .Expense } else { .Transfer }
+}
+
+/// One line of the append-only log. `day` counts days since 1970-01-01. `category` 0 means none.
+@derive(Eq)
+pub struct Entry {
+    pub id: i64
+    pub account: i64
+    pub day: i64
+    pub amount: Amount
+    pub currency: str
+    pub kind: Kind
+    pub category: i64
+    pub payee: str
+    pub notes: str
+}
+
+/// One row of the monthly report. `month` is yyyymm; both totals are positive numbers.
+@derive(Copy, Eq, Show)
+pub struct MonthTotal {
+    pub month: i64
+    pub category: i64
+    pub income: i64
+    pub expense: i64
+}
+
+/// One row of the running balance report.
+@derive(Copy, Eq, Show)
+pub struct DayBalance {
+    pub account: i64
+    pub day: i64
+    pub balance: i64
+}
+
+pub const ACCOUNTS: i64 = 10
+pub const CATEGORIES: i64 = 30
+
+pub fn day_of(y: i32, m: std.time.Month, d: std.time.Day) -> i64 {
+    std.time.days_from_civil(std.time.Date { year: y, month: m, day: d })
+}
+
+pub fn month_of(day: i64) -> i64 {
+    let d = std.time.civil_from_days(day)
+    let m: u8 = d.month
+    d.year.to_i64() * 100 + m.to_i64()
+}
+
+const VERBS: [str; 8] = ["Corner", "Union", "Harbor", "Maple", "Silver", "North", "Blue", "Old"]
+const SHOPS: [str; 16] = [
+    "Coffee", "Market", "Hardware", "Pharmacy", "Books", "Bakery", "Garage", "Cinema",
+    "Airlines", "Hotel", "Energy", "Telecom", "Clinic", "Payroll", "Garden", "Insurance",
+]
+const WORDS: [str; 16] = [
+    "weekly", "refund", "gift", "birthday", "lunch", "client", "monthly", "invoice",
+    "shared", "holiday", "repair", "deposit", "online", "return", "school", "urgent",
+]
+
+/// The dataset every store loads: `n` entries in date order over 2016-01-01 to 2025-12-31.
+pub fn generate(n: u64) -> Vec<Entry> {
+    let rng = std.rand.seeded(20260101)
+    let first = day_of(2016, 1, 1)
+    let days = (day_of(2025, 12, 31) - first + 1).to_u64()
+    let out: Vec<Entry> = Vec.with_capacity(n)
+    for i in 0..n {
+        let roll = rng.below(100)
+        let cents = (rng.below(20_000) + 1).to_i64()
+        let account = rng.below(10).to_i64() + 1
+        let opening = i < 10
+        let kind: Kind = if opening { .Opening } else if roll < 10 { .Income } else if roll < 95 { .Expense } else { .Transfer }
+        let units: i64 = match kind {
+            .Opening => 50_000_000,
+            .Income => cents * 1000 + 25,
+            .Expense => - (cents * 100),
+            .Transfer => if roll % 2 == 0 { cents * 100 } else { - (cents * 100) },
+        }
+        let notes = ""
+        if rng.below(10) < 7 {
+            for w in 0..4u64 {
+                if w > 0 { notes.push(" ") }
+                notes.push(WORDS[rng.below(16)])
+            }
+        }
+        let verb = VERBS[rng.below(8)]
+        let shop = SHOPS[rng.below(16)]
+        let branch = rng.below(40)
+        let category = if (kind is .Income | .Expense) { rng.below(30).to_i64() + 1 } else { 0 }
+        out.push(Entry {
+            id: i.to_i64() + 1,
+            account: if opening { i.to_i64() + 1 } else { account },
+            day: first + (i * days / n).to_i64(),
+            amount: Amount { units },
+            currency: "USD",
+            kind,
+            category,
+            payee: "$verb $shop $branch",
+            notes: move notes,
+        })
+    }
+    out
+}
+
+/// Order-sensitive fingerprints, so that every store can be shown to answer the same thing.
+@overflow(wrap)
+priv fn mix(h: u64, x: i64) -> u64 { (h ^ x.to_u64()) * 1099511628211 }
+
+pub fn fingerprint_entries(xs: [Entry]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for e in xs {
+        h = mix(h, e.id)
+        h = mix(h, e.account)
+        h = mix(h, e.day)
+        h = mix(h, e.amount.units)
+        h = mix(h, e.kind.code())
+        h = mix(h, e.category)
+        h = mix(h, e.payee.len().to_i64())
+        h = mix(h, e.notes.len().to_i64())
+    }
+    h
+}
+
+pub fn fingerprint_months(xs: [MonthTotal]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for r in xs {
+        h = mix(h, r.month)
+        h = mix(h, r.category)
+        h = mix(h, r.income)
+        h = mix(h, r.expense)
+    }
+    h
+}
+
+pub fn fingerprint_days(xs: [DayBalance]) -> u64 {
+    let h: u64 = 14695981039346656037
+    for r in xs {
+        h = mix(h, r.account)
+        h = mix(h, r.day)
+        h = mix(h, r.balance)
+    }
+    h
+}

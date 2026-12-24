@@ -1,0 +1,11 @@
+/// The same app in a native window.
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    deps: [
+        Dep { name: "ledger_ui", source: .Path { path: "../ledger_ui" } }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

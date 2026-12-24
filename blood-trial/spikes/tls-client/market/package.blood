@@ -1,0 +1,14 @@
+Package {
+    name: "market"
+    version: "0.1.0"
+    entry: "market.main"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Env]
+    deps: [
+        Dep { name: "money" },
+        Dep { name: "decimal", source: .Blood },
+        Dep { name: "csv", source: .Blood },
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", source: .Blood, caps: [.Fs] },
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] },
+    ]
+}

@@ -1,0 +1,21 @@
+namespace ledger
+
+test "amount is exact at scale 4 and refuses what i64 cannot hold" {
+    assert Amount.parse("19.99")?.units == 199_900
+    assert Amount.parse("-0.0001")?.units == -1
+    assert Amount.parse("922337203685477.5807")?.units == std.i64.MAX
+    assert (try Amount.parse("922337203685477.5808")).is_err()
+    assert (try Amount.parse("999999999999999.9999")).is_err()
+    assert (try Amount.parse("0.00001")).is_err()
+    assert Amount.parse("1234.5000")?.to_decimal().to_str() == "1234.5000"
+}
+
+test "memory reports agree with a hand-made log" {
+    let log = generate(2000)
+    assert log.len() == 2000
+    let days = mem_balances(log, 2025)
+    assert days.len() == 3650
+    let total: i64 = 0
+    for e in log { if e.account == 3 { total += e.amount.units } }
+    assert days[365 * 3 - 1].balance == total
+}

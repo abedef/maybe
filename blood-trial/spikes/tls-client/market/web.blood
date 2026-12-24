@@ -1,0 +1,63 @@
+namespace market
+
+/// What a web server answered, exactly as it arrived: `body` is still compressed when
+/// `encoding` says so. Tapes store this form, so a replayed test decompresses too.
+@derive(std.Eq)
+pub struct Page { pub url: str, pub status: u16, pub encoding: str, pub body: Vec<u8> }
+
+/// Everything that can go wrong between asking the market and having numbers.
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// Nothing usable came back: DNS, TLS, timeout, a refused redirect.
+    Unreachable { reason: str },
+    /// The server answered with something other than success, after retries.
+    Refused { url: str, status: u16 },
+    /// The body does not decompress, or is not text.
+    Garbled { url: str, reason: str },
+    /// Replaying, and no tape was recorded for this address.
+    NoTape { url: str },
+    /// A tape that cannot be read or written.
+    BadTape { path: str },
+    /// A page that is not what its feed promises.
+    BadFeed { feed: str, reason: str },
+}
+
+/// One GET. The seam between this program and the internet.
+pub shareable service Web {
+    fn get(url: str) -> Page fails { Error };
+}
+
+/// Largest decompressed body accepted.
+pub const MAX_PAGE: u64 = 33_554_432
+
+/// `Web` over whatever HTTP client is provided; retries and redirects are that client's layers.
+pub layer Web.Live: Web needs { http.Client } {
+    fn get(url: str) -> Page fails { Error } { fetch(url)? }
+}
+
+priv fn fetch(url: str) -> Page needs { http.Client } fails { Error } {
+    let options = http.RequestOptions { headers: [("Accept-Encoding", "gzip"), ("User-Agent", "blood-market-spike/0.1")] }
+    let reply = http.Client.get(url, options) catch { e => fail .Unreachable { reason: std.text.show(e) } }
+    Page { url: url.clone(), status: reply.status, encoding: reply.headers.get("Content-Encoding") ?? "", body: reply.body }
+}
+
+/// `Web` served from pages already in memory.
+pub layer Web.Memory(move pages: Vec<Page>): Web {
+    fn get(url: str) -> Page fails { Error } {
+        for page in pages { if page.url == url { return page.clone() } }
+        fail .NoTape { url: url.clone() }
+    }
+}
+
+/// The page's text, decompressed, once the server said 2xx.
+pub fn Page.text(p: Page) -> str fails { Error } {
+    if p.status < 200 || p.status > 299 { fail .Refused { url: p.url.clone(), status: p.status } }
+    let plain = if p.encoding == "gzip" {
+        std.compress.gzip.decompress(p.body, MAX_PAGE) catch { e => fail .Garbled { url: p.url.clone(), reason: std.text.show(e) } }
+    } else if p.encoding == "" || p.encoding == "identity" {
+        p.body.clone()
+    } else {
+        fail .Garbled { url: p.url.clone(), reason: "unknown encoding ${p.encoding}" }
+    }
+    std.text.from_utf8(plain) catch { std.Malformed { .. } => fail .Garbled { url: p.url.clone(), reason: "not UTF-8" } }
+}

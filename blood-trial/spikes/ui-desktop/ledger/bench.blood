@@ -1,0 +1,13 @@
+/// `blood bench`: the CPU cost of one frame, without the GPU.
+namespace ledger.bench
+
+pub fn bench_full_frame(mut b: std.perf.Bencher) -> u64 {
+    let scene = ui.Scene.open<ledger.Msg>(512, 1000.0, 720.0)
+    let shell = ui.Window.headless(.Dark)
+    let state = ledger.sample()
+    while b.step() {
+        scene.invalidate()
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, ledger.draw)
+    }
+    scene.node_count()
+}

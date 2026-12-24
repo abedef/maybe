@@ -1,0 +1,67 @@
+ok: built proof.main -> proof/proof
+-- real hosts
+ok   frankfurter, untouched (376 ms): 200 [{"date":"2026-12-10","base":"USD","quote":"EUR","rate":0.92
+ok   GitHub, untouched (295 ms): 200 # If you would like to crawl GitHub contact us via https://s
+ok   GitHub under another name (79 ms): GET https://liar.example/: tls hostname mismatch: Error.Cert { fault: CertError.NameMismatch, depth: 0 }
+ok   badssl, valid certificate (364 ms): GET https://badssl.com/: tls handshake: Error.Alert { code: 40, at: Phase.ServerHello }
+ok   badssl, expired (266 ms): GET https://expired.badssl.com/: tls handshake: Error.Alert { code: 40, at: Phase.ServerHello }
+ok   badssl, wrong host (2572 ms): GET https://wrong.host.badssl.com/: tls handshake: Error.Alert { code: 40, at: Phase.ServerHello }
+ok   frankfurter in 2040 (368 ms): GET https://api.frankfurter.dev/v2/rates?base=USD&quotes=EUR&from=2026-12-10&to=2026-12-10: tls expired certificate: Error.Cert { fault: CertError.Expired, depth: 0 }
+ok   frankfurter, no roots (59 ms): GET https://api.frankfurter.dev/v2/rates?base=USD&quotes=EUR&from=2026-12-10&to=2026-12-10: tls unknown CA: Error.Cert { fault: CertError.UnknownIssuer, depth: 2 }
+-- local TLS 1.3 server, trusting only its test root
+ok   good certificate (3 ms): 200 TLSv1.3 TLS_AES_256_GCM_SHA384
+ok   expired (2 ms): GET https://expired.test:28743/: tls expired certificate: Error.Cert { fault: CertError.Expired, depth: 0 }
+ok   not valid yet (2 ms): GET https://future.test:28743/: tls expired certificate: Error.Cert { fault: CertError.NotYetValid, depth: 0 }
+ok   wrong name (1 ms): GET https://wrong.test:28743/: tls hostname mismatch: Error.Cert { fault: CertError.NameMismatch, depth: 0 }
+ok   untrusted issuer (4 ms): GET https://untrusted.test:28743/: tls unknown CA: Error.Cert { fault: CertError.UnknownIssuer, depth: 0 }
+ok   TLS 1.2 only (0 ms): GET https://good.test:28744/: tls handshake: Error.Alert { code: 70, at: Phase.ServerHello }
+ok   AES-128-GCM (2 ms): 200 TLSv1.3 TLS_AES_128_GCM_SHA256
+ok   AES-256-GCM (3 ms): 200 TLSv1.3 TLS_AES_256_GCM_SHA384
+ok   ChaCha20-Poly1305 (3 ms): 200 TLSv1.3 TLS_CHACHA20_POLY1305_SHA256
+-- behaviour, through the retry and redirect layers
+ok   503, 503, then 200 (115 ms): 200 third time lucky
+ok   503 for ever (109 ms): 503 
+ok   429, Retry-After: 1 (1005 ms): 200 after a wait
+ok   redirect loop (4 ms): GET https://good.test:28743/loop: more than 10 redirects
+ok   redirect to http (0 ms): GET https://good.test:28743/downgrade: https redirect to http: http://good.test/
+ok   no headers in 1 s (1001 ms): GET https://good.test:28743/slow: timed out during headers
+ok   body stalls for 1 s (1002 ms): GET https://good.test:28743/stall: timed out during idle
+ok   body cut short (1 ms): GET https://good.test:28743/cut: tls closed: Error.Truncated { at: Phase.Connected }
+gzip: 64 bytes became 9000
+cut gzip: Error.Garbled { url: https://good.test:28743/badgzip, reason: Error.Truncated }
+0 unexpected
+-- server log
+1798068948.828 / #1
+handshake refused by client: SSLError(1, '[SSL: TLS_ALERT_CERTIFICATE_EXPIRED] tls alert certificate expired (_ssl.c:3042)')
+handshake refused by client: SSLError(1, '[SSL: TLS_ALERT_CERTIFICATE_EXPIRED] tls alert certificate expired (_ssl.c:3042)')
+handshake refused by client: SSLError(1, '[SSL: TLS_ALERT_BAD_CERTIFICATE] tls alert bad certificate (_ssl.c:3042)')
+handshake refused by client: SSLError(1, '[SSL: TLSV1_ALERT_UNKNOWN_CA] tlsv1 alert unknown ca (_ssl.c:3042)')
+handshake refused by client: SSLError(1, '[SSL: UNSUPPORTED_PROTOCOL] unsupported protocol (_ssl.c:3042)')
+1798068948.843 / #2
+1798068948.845 / #3
+1798068948.850 / #4
+1798068948.852 /flaky #1
+1798068948.954 /flaky #2
+1798068948.966 /flaky #3
+1798068948.966 /down #1
+1798068949.065 /down #2
+1798068949.075 /down #3
+1798068949.076 /busy #1
+1798068950.081 /busy #2
+1798068950.081 /loop #1
+1798068950.081 /loop #2
+1798068950.082 /loop #3
+1798068950.082 /loop #4
+1798068950.083 /loop #5
+1798068950.083 /loop #6
+1798068950.084 /loop #7
+1798068950.084 /loop #8
+1798068950.085 /loop #9
+1798068950.085 /loop #10
+1798068950.085 /loop #11
+1798068950.085 /downgrade #1
+1798068950.086 /slow #1
+1798068951.088 /stall #1
+1798068952.090 /cut #1
+1798068952.091 /gzip #1
+1798068952.092 /badgzip #1

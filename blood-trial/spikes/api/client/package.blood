@@ -1,0 +1,9 @@
+Package {
+    name: "client"
+    deps: [
+        Dep { name: "ledger", source: .Path { path: "../ledger" } }
+        Dep { name: "api", source: .Path { path: "../api" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

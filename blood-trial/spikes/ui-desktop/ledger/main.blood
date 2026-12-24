@@ -1,0 +1,33 @@
+/// A native desktop window over a small ledger. `ledger-app` opens it; `ledger-app --shoot DIR`
+/// renders it off-screen through the same Metal renderer into PNG files.
+namespace ledger
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "--shoot" { return shoot_all(args[1]) }
+        ui.app.run("Ledger", 1000.0, 720.0, sample(), draw, update)
+    }
+}
+
+priv fn shoot_all(dir: str) -> u8 needs { ui.WindowHost } {
+    let s = sample()
+    let dark = shoot(s, .Dark, "$dir/dark.png")
+    s.light = true
+    s.selected = 3
+    s.filter = "net"
+    if dark && shoot(s, .Light, "$dir/light.png") { 0 } else { 2 }
+}
+
+priv fn shoot(s: State, theme: ui.tokens.Theme, path: str) -> bool needs { ui.WindowHost } {
+    let window = ui.Window.open(1000.0, 720.0, "Ledger", theme, .Headless { scale: .Retina2x })
+    defer window.close()
+    if !window.is_open() { return false }
+    let scene = ui.Scene.open<Msg>(512, 1000.0, 720.0)
+    for _ in 0u64..3 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, draw)
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    window.screenshot(path)
+}

@@ -1,0 +1,82 @@
+namespace market
+
+/// Exchange rates and closing prices from outside the program.
+pub shareable service MarketData {
+    /// Every published rate from `base` to each of `quotes` within `span`.
+    fn rates(base: money.Code, quotes: Vec<money.Code>, span: Span) -> Vec<money.Quote> fails { Error };
+    /// Every daily close of `ticker` within `span`, oldest first; it must trade in `currency`.
+    fn closes(ticker: str, currency: money.Code, span: Span) -> Vec<Close> fails { Error };
+}
+
+/// Frankfurter for rates, Yahoo for prices.
+pub layer MarketData.Live: MarketData needs { Web } {
+    fn rates(base: money.Code, quotes: Vec<money.Code>, span: Span) -> Vec<money.Quote> fails { Error } {
+        parse_frankfurter(Web.get(frankfurter_url(base, quotes, span))?.text()?, base, quotes)?
+    }
+    fn closes(ticker: str, currency: money.Code, span: Span) -> Vec<Close> fails { Error } {
+        parse_yahoo(Web.get(yahoo_url(ticker, span))?.text()?, currency)?
+    }
+}
+
+/// Exactly these quotes and closes; every ticker has the same closes.
+pub layer MarketData.Memory(move known: Vec<money.Quote>, move prices: Vec<Close>): MarketData {
+    fn rates(base: money.Code, quotes: Vec<money.Code>, span: Span) -> Vec<money.Quote> {
+        [q for q in known if q.from == base && quotes.contains(q.to) && span.holds(q.date)]
+    }
+    fn closes(_ticker: str, currency: money.Code, span: Span) -> Vec<Close> {
+        [c for c in prices if c.price.currency == currency && span.holds(c.date)]
+    }
+}
+
+pub fn Span.holds(s: Span, day: std.time.Date) -> bool {
+    let at = std.time.days_from_civil(day)
+    at >= std.time.days_from_civil(s.from) && at <= std.time.days_from_civil(s.to)
+}
+
+/// `money.Rates` filled from the market when it is provided, so everything already written
+/// against `money.Rates` works on real rates. A day without a rate uses the last one before it.
+pub layer money.Rates.Market(base: money.Code, move quotes: Vec<money.Code>, span: Span): money.Rates
+    needs { MarketData }
+    fails { Error }
+{
+    let known: Vec<money.Quote> = load_rates(base, quotes, span)?
+    fn find(from: money.Code, to: money.Code, date: std.time.Date) -> Option<money.Rate> { latest(known, from, to, date) }
+}
+
+priv fn load_rates(base: money.Code, quotes: Vec<money.Code>, span: Span) -> Vec<money.Quote> needs { MarketData } fails { Error } {
+    MarketData.rates(base, quotes, span)?
+}
+
+priv fn latest(known: [money.Quote], from: money.Code, to: money.Code, date: std.time.Date) -> Option<money.Rate> {
+    let day = std.time.days_from_civil(date)
+    let best: Option<money.Rate> = .None
+    let best_day = std.i64.MIN
+    for q in known {
+        let at = std.time.days_from_civil(q.date)
+        if q.from == from && q.to == to && at <= day && at > best_day { best = .Some(q.rate); best_day = at }
+    }
+    best
+}
+
+/// How many requests `rates_over` keeps in flight.
+pub const IN_FLIGHT: u64 = 5
+
+/// The rates of every span, fetched with at most `IN_FLIGHT` requests at once and returned in
+/// span order. Every request finishes before a failure is raised.
+pub fn rates_over(base: money.Code, quotes: Vec<money.Code>, spans: Vec<Span>) -> Vec<money.Quote>
+    needs { MarketData, std.tasks.Tasks }
+    fails { Error }
+{
+    let answers: Vec<Result<Vec<money.Quote>, Error>> = []
+    scope(max_concurrency = 5) {
+        let running = Vec.new_linear<std.tasks.Task<Vec<money.Quote>, Error>>()
+        // A task borrows a struct it captures but copies a number, so it takes the index.
+        for i in 0..spans.len() { running.push_linear(fork { MarketData.rates(base, quotes, spans[i])? }) }
+        running.drain_with { move task => answers.push(std.tasks.Task.join(move task)) }
+    }
+    let out: Vec<money.Quote> = []
+    for answer in move answers {
+        match move answer { .Ok(found) => out.append_move(move found), .Err(e) => fail e }
+    }
+    out
+}

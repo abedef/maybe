@@ -1,0 +1,109 @@
+namespace proof
+
+// Is the TLS stack really checking? Each case changes one thing and names the answer it must
+// give. `proof/run.sh` starts the local server these addresses reach.
+
+/// Every `.test` name is this machine; `liar.example` is GitHub's address under a false name.
+priv layer ProofLookup: http.HostLookup needs { std.sys.Dns } {
+    fn resolve(host: str) -> Vec<str> fails { http.FetchError } {
+        if host.ends_with(".test") { return ["127.0.0.1"] }
+        let real = if host == "liar.example" { "github.com" } else { host }
+        std.sys.Dns.resolve(real) catch { _ => fail http.FetchError.NoAddress { host: host.clone() } }
+    }
+}
+
+/// Trusts the root certificate in one PEM file and nothing else.
+priv layer OnlyRoot(move pem: std.bytes.Bytes): std.sys.TlsRoots {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } { std.sys.RootSource.Pem { bytes: pem.clone() } }
+}
+
+/// The real clock with its calendar moved `days` ahead.
+priv layer CalendarAhead(days: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + days * 86_400_000_000_000 } }
+    ..
+}
+
+priv const REAL: str = "https://api.frankfurter.dev/v2/rates?base=USD&quotes=EUR&from=2026-12-10&to=2026-12-10"
+
+/// Run as `proof PORT ROOT.pem`, or `proof compare` for timings.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ProofLookup } {
+        try {
+            let args = std.os.args()
+            if args[0] == "compare" {
+                provide { http.Client.Reactor(http.ClientReactorConfig.default()) } { compare(3)? }
+                return 0
+            }
+            let port = std.num.parse_u64(args[0])?
+            let root = std.bytes.Bytes.new()
+            root.push_bytes(std.sys.Fs.read(args[1])?)
+            let failed: u64 = 0
+            let local = http.ClientReactorConfig.default().with_allow_private_ips(true)
+
+            std.sys.Stdio.write_out("-- real hosts\n")?
+            provide { http.Client.Reactor(local) } {
+                failed += expect("frankfurter, untouched", REAL, "200")?
+                failed += expect("GitHub, untouched", "https://github.com/robots.txt", "200")?
+                failed += expect("GitHub under another name", "https://liar.example/", "hostname mismatch")?
+                failed += expect("badssl, valid certificate", "https://badssl.com/", "Alert { code: 40")?
+                failed += expect("badssl, expired", "https://expired.badssl.com/", "Alert { code: 40")?
+                failed += expect("badssl, wrong host", "https://wrong.host.badssl.com/", "Alert { code: 40")?
+            }
+            provide { CalendarAhead(5000) } {
+                provide { http.Client.Reactor(local) } { failed += expect("frankfurter in 2040", REAL, "expired certificate")? }
+            }
+            provide { std.sys.TlsRoots.Empty } {
+                provide { http.Client.Reactor(local) } { failed += expect("frankfurter, no roots", REAL, "unknown CA")? }
+            }
+
+            std.sys.Stdio.write_out("-- local TLS 1.3 server, trusting only its test root\n")?
+            provide { OnlyRoot(move root) } {
+                provide { http.Client.Reactor(local) } {
+                    failed += expect("good certificate", "https://good.test:$port/", "TLSv1.3")?
+                    failed += expect("expired", "https://expired.test:$port/", "expired certificate")?
+                    failed += expect("not valid yet", "https://future.test:$port/", "expired certificate")?
+                    failed += expect("wrong name", "https://wrong.test:$port/", "hostname mismatch")?
+                    failed += expect("untrusted issuer", "https://untrusted.test:$port/", "unknown CA")?
+                    failed += expect("TLS 1.2 only", "https://good.test:${port + 1}/", "tls")?
+                    failed += expect("AES-128-GCM", "https://good.test:${port + 2}/", "TLS_AES_128_GCM_SHA256")?
+                    failed += expect("AES-256-GCM", "https://good.test:${port + 3}/", "TLS_AES_256_GCM_SHA384")?
+                    failed += expect("ChaCha20-Poly1305", "https://good.test:${port + 4}/", "TLS_CHACHA20_POLY1305_SHA256")?
+                    std.sys.Stdio.write_out("-- behaviour, through the retry and redirect layers\n")?
+                    provide { http.Client.Retry(market.retry_policy()), http.Client.Redirects(http.RedirectConfig {}) } {
+                        failed += expect("503, 503, then 200", "https://good.test:$port/flaky", "third time lucky")?
+                        failed += expect("503 for ever", "https://good.test:$port/down", "503")?
+                        failed += expect("429, Retry-After: 1", "https://good.test:$port/busy", "after a wait")?
+                        failed += expect("redirect loop", "https://good.test:$port/loop", "more than 10 redirects")?
+                        failed += expect("redirect to http", "https://good.test:$port/downgrade", "https redirect to http")?
+                    }
+                    failed += expect("no headers in 1 s", "https://good.test:$port/slow", "timed out")?
+                    failed += expect("body stalls for 1 s", "https://good.test:$port/stall", "timed out")?
+                    failed += expect("body cut short", "https://good.test:$port/cut", "GET")?
+                    provide { market.Web.Live } {
+                        let page = market.Web.get("https://good.test:$port/gzip")?
+                        std.sys.Stdio.write_out("gzip: ${page.body.len()} bytes became ${page.text()?.len()}\n")?
+                        let cut = try { market.Web.get("https://good.test:$port/badgzip")?.text()?; "accepted" } catch { e => std.text.show(e) }
+                        std.sys.Stdio.write_out("cut gzip: $cut\n")?
+                    }
+                }
+            }
+            std.sys.Stdio.write_out("$failed unexpected\n")?
+            if failed == 0 { 0 } else { 1 }
+        } catch { _ => { std.sys.Stdio.eprintln("proof: could not run"); 2 } }
+    }
+}
+
+/// Asks for `url` and prints what came back; 1 when `want` is not in the answer.
+priv fn expect(what: str, url: str, want: str) -> u64 needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let patience = http.RequestOptions { timeout: .Some(http.ClientTimeout { connect_ms: 5_000, headers_ms: 1_000, total_ms: 0, idle_ms: 1_000 }) }
+    let start = std.sys.Clock.now()
+    let got = try {
+        let reply = http.Client.get(url, patience)?
+        let text = std.text.from_utf8_slice(reply.body) ?? ""
+        let head = text[..text.floor_char_boundary(std.num.min(text.len(), 60))].clone().replace("\n", " ")
+        "${reply.status} $head"
+    } catch { e => std.text.show(e) }
+    let ok = got.contains(want)
+    std.sys.Stdio.write_out("${if ok { "ok  " } else { "FAIL" }} $what (${(std.sys.Clock.now() - start) / 1_000_000} ms): $got\n")?
+    if ok { 0 } else { 1 }
+}

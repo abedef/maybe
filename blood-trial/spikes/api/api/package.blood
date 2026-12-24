@@ -1,0 +1,9 @@
+Package {
+    name: "api"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "decimal", source: .Blood }
+        Dep { name: "ledger", source: .Path { path: "../ledger" } }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

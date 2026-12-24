@@ -1,0 +1,108 @@
+/// The window as a function of `State`.
+namespace ledger_ui
+
+priv const SIDEBAR: f32 = 240.0
+priv const PAD: f32 = 20.0
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style.plain().with_bg(t.bg)) }) { mut v =>
+        accounts(s, t, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(PAD) }) { mut v =>
+            if s.selected < s.accounts.len() {
+                heading(s.accounts[s.selected], t, mut v)
+                chart(s.accounts[s.selected], t, mut v)
+            }
+            v.row("tools", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                let box = v.style(ui.Style.plain().with_bg(t.surface).with_border(1.0, t.border).with_radius(6.0).with_color(t.text))
+                v.field("filter", "Filter transactions", s.filter, ui.FieldSpec { style: box }) { move text => .Filter { text: move text } }
+                ui.kit.button(mut v, "add", "Add coffee", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Add)
+            }
+            if !s.notice.is_empty() { v.text("notice", s.notice, v.style(ui.Style.plain().with_color(t.muted))) }
+            transactions(s, t, mut v)
+        }
+    }
+}
+
+priv fn figures(size: f32) -> ui.Font { ui.Font.aligned(size, ui.FACE_TABULAR_MONO, .Right) }
+
+priv fn accounts(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style.plain().with_bg(t.surface).with_pad_all(12.0))
+    let name = v.style(ui.Style.plain().with_color(t.text))
+    let amount = v.style(ui.Style.plain().with_color(t.text).with_font(figures(12.0)))
+    let row = ui.Style.plain().with_pad_xy(10.0, 8.0).with_radius(6.0).with_hover_bg(t.text.with_alpha(0.06))
+    let plain = v.style(row)
+    let chosen = v.style(row.with_bg(t.accent.with_alpha(0.22)))
+    v.col("side", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, gap: 4.0, style: side }) { mut v =>
+        ui.kit.section_heading(mut v, "title", "Accounts", .Dark)
+        for i in 0..s.accounts.len() {
+            let a: view Account = s.accounts[i]
+            let balance = money(a.balance())
+            v.row_at("account", i, ui.Box { align: .Center, style: if i == s.selected { chosen } else { plain } }) { mut v =>
+                v.on_click(.Select { index: i })
+                v.describe(if i == s.selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${a.name} $balance")
+                v.text("name", a.name, name)
+                v.spacer("gap", .Fill, .Hug)
+                v.text_box("balance", balance, .Hug, .Hug, amount)
+            }
+        }
+    }
+}
+
+priv fn heading(a: Account, t: ui.Theme, mut v: ui.View<Msg>) {
+    v.col("heading", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("account", a.name, v.style(ui.Style.plain().with_color(t.muted)))
+        v.text("total", money(a.balance()), v.style(ui.Style.plain().with_color(t.text).with_font(ui.Font.sized(30.0, ui.FACE_SEMIBOLD))))
+    }
+}
+
+/// The running balance as a line on a canvas.
+priv fn chart(a: Account, t: ui.Theme, mut v: ui.View<Msg>) {
+    let points = a.series()
+    let low = points[0]
+    let high = points[0]
+    for p in points {
+        low = std.num.min(low, p)
+        high = std.num.max(high, p)
+    }
+    let w = std.f32.max(v.width() - SIDEBAR - 2.0 * PAD, 80.0)
+    let h: f32 = 160.0
+    let rule = ui.canvas.StrokeStyle { ink: t.muted.with_alpha(0.25) }
+    let line = ui.canvas.StrokeStyle { width: 2.0, ink: t.accent, caps: ui.CAP_ROUND }
+    v.canvas_static("chart", ui.Size { w, h }) { mut c =>
+        for g in 0u64..3 {
+            let y = 8.0 + (h - 16.0) * g.to_f32() / 2.0
+            c.line(.new(0.0, y), .new(w, y), rule)
+        }
+        for i in 1..points.len() { c.line(place(points, i - 1, low, high, w, h), place(points, i, low, high, w, h), line) }
+    }
+    v.describe(0, "Balance from ${money(points[0])} to ${money(points[points.len() - 1])}")
+}
+
+priv fn place(points: [i64], i: u64, low: i64, high: i64, w: f32, h: f32) -> ui.canvas.Pt {
+    let span = std.num.max(high - low, 1).to_f32()
+    let last = std.num.max(points.len() - 1, 1).to_f32()
+    ui.canvas.Pt.new(w * i.to_f32() / last, 8.0 + (h - 16.0) * (1.0 - (points[i] - low).to_f32() / span))
+}
+
+priv fn transactions(s: State, t: ui.Theme, mut v: ui.View<Msg>) {
+    let rows = s.visible()
+    let text = v.style(ui.Style.plain().with_color(t.text))
+    let quiet = v.style(ui.Style.plain().with_color(t.muted))
+    let amount = v.style(ui.Style.plain().with_color(t.text).with_font(figures(12.0)))
+    let row = v.style(ui.Style.plain().with_pad_xy(8.0, 7.0).with_radius(4.0).with_hover_bg(t.text.with_alpha(0.05)))
+    let cols = [ui.GridTrack.Fixed(90.0), .Fr(1.0), .Fixed(110.0)]
+    v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+        if rows.is_empty() { v.text("none", "No matching transactions", quiet) }
+        for i in rows {
+            let x: view Transaction = s.accounts[s.selected].transactions[i]
+            v.col_at("row", i, ui.Box { style: row }) { mut v =>
+                v.grid("cells", ui.Box { gap: 8.0 }, cols) { mut v =>
+                    v.text("date", x.date, quiet)
+                    v.text("name", x.name, text)
+                    v.text_box("amount", money(x.cents), .Fill, .Hug, amount)
+                }
+            }
+        }
+    }
+}

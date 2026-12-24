@@ -1,0 +1,62 @@
+/// The whole middleware stack without a socket: `http.TestServer` drives the provided `Exchange`.
+namespace ledgerd
+
+priv fn test_auth(session_secs: i64 = 600) -> AuthConfig {
+    // Cheap Argon2id costs: these tests check the wiring, not the hash.
+    let salt: str = "0123456789abcdef"
+    let tag: Vec<u8> = std.crypto.argon2id("pw", salt, 32, 1, 1, 32) ?? []
+    let hash: str = "$$argon2id$$v=19$$m=32,t=1,p=1$$${std.enc.base64_str(salt, .StandardNoPad)}$$${std.enc.base64_str(tag, .StandardNoPad)}"
+    AuthConfig { user: "owner", password_hash: hash, secret: std.bytes.of_str("0123456789abcdef0123456789abcdef"), session_secs }
+}
+
+test "argon2id hash round trips and refuses malformed text" {
+    let phc: str = hash_password("correct horse", "0123456789abcdef")?
+    assert phc.starts_with("$$argon2id$$v=19$$m=65536,t=3,p=4$$")
+    assert verify_password("correct horse", phc)?
+    assert !verify_password("wrong", phc)?
+    assert (try verify_password("x", "$$2a$$10$$bcrypt")).is_err()
+}
+
+test "a session is needed, works with the cookie, and ends at logout" {
+    provide { std.sys.Clock.Test, std.Log.Null, Ledger.Memory, Auth.Single(test_auth()), http.SseHub.None, LoginWorker, LedgerApi.Live, LedgerApi.App, http.Exchange.FromApp, Web, Gzip, RequireSession, AccessLog } {
+        let srv = http.TestServer.new()?
+        assert srv.get("/healthz").status == 200
+        assert srv.get("/api/accounts").status == 401
+        assert srv.call(http.TestReq.post("/login").body_text("{\"user\":\"owner\",\"password\":\"no\"}")).status == 401
+        let login = srv.call(http.TestReq.post("/login").body_text("{\"user\":\"owner\",\"password\":\"pw\"}"))
+        assert login.status == 204
+        let set: str = login.header("Set-Cookie").map({ move v => v.to_owned() }) ?? ""
+        let cookie: str = set.split(";")[0].clone()
+        let list = srv.call(http.TestReq.get("/api/accounts").header("Cookie", cookie))
+        assert list.status == 200
+        assert list.json<Vec<Account>>()?.len() == 2
+        let cross = srv.call(http.TestReq.post("/api/transactions").header("Cookie", cookie).header("Origin", "https://evil.example").body_text("{}"))
+        assert cross.status == 403
+        assert srv.call(http.TestReq.post("/logout").header("Cookie", cookie)).status == 204
+        assert srv.call(http.TestReq.get("/api/accounts").header("Cookie", cookie)).status == 401
+    }
+}
+
+test "a session expires" {
+    provide { std.sys.Clock.Test, Auth.Single(test_auth(60)) } {
+        let .Some(token) = Auth.login("owner", "pw") else { assert false; return }
+        assert Auth.verify(token) == .Some("owner")
+        std.sys.Clock.Test.advance(std.time.seconds(61))
+        assert Auth.verify(token) is .None
+    }
+}
+
+test "the month report sums one month by category" {
+    provide { Ledger.Memory } {
+        let _ = Ledger.add(NewTransaction { account_id: 1, date: "2026-11-30", amount_cents: -999, category: "Groceries", name: "Old" })?
+        let r = Ledger.report("2026-12")
+        assert r.income_cents == 500_000
+        assert r.net_cents == 495_750
+        assert r.by_category.len() == 2
+    }
+}
+
+test "the job waits for its next cron minute" {
+    let every: Every = .Cron(schedule.CronSchedule.parse("*/5 * * * *")?)
+    assert every.delay(std.time.Timestamp { ns: 61_000_000_000 }).ns == 239_000_000_000
+}

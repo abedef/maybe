@@ -1,0 +1,62 @@
+/// The command line's own code: text in, text out, over any `Ledger`.
+namespace client
+
+pub enum Command {
+    Accounts
+    Entries { account: u64, query: ledger.EntryQuery }
+    Add { account: u64, entry: ledger.NewEntry }
+    Report { month: ledger.Month }
+}
+
+pub struct Usage { pub text: str }
+
+const USAGE: str = "usage: client URL accounts | entries ACCOUNT [FROM TO] | add ACCOUNT DATE AMOUNT NAME CATEGORY | report MONTH"
+
+pub fn parse(args: [str]) -> Command fails { Usage, std.Malformed, std.Overflow } {
+    if args.len() == 1 && args[0] == "accounts" { return Command.Accounts }
+    if args.len() == 2 && args[0] == "entries" {
+        return Command.Entries { account: std.num.parse_u64(args[1])?, query: ledger.EntryQuery {} }
+    }
+    if args.len() == 4 && args[0] == "entries" {
+        let query = ledger.EntryQuery { from: .Some(ledger.Date.parse(args[2])?), to: .Some(ledger.Date.parse(args[3])?) }
+        return Command.Entries { account: std.num.parse_u64(args[1])?, query }
+    }
+    if args.len() == 6 && args[0] == "add" {
+        let entry = ledger.NewEntry {
+            date: ledger.Date.parse(args[2])?
+            amount: decimal.Decimal.parse_exact(args[3]) ?? decimal.Decimal.ZERO
+            name: args[4].clone()
+            category: args[5].clone()
+        }
+        return Command.Add { account: std.num.parse_u64(args[1])?, entry }
+    }
+    if args.len() == 2 && args[0] == "report" { return Command.Report { month: ledger.Month.parse(args[1])? } }
+    fail Usage { text: USAGE }
+}
+
+pub fn run(cmd: Command) -> str needs { ledger.Ledger } fails { ledger.Error } {
+    let out = ""
+    match cmd {
+        .Accounts => for a in ledger.Ledger.accounts()? { out.push("${a.id}  ${a.name}  ${a.balance.to_str()} ${a.currency}\n") },
+        .Entries { account, query } => for e in ledger.Ledger.entries(account, query)?.entries { out.push(line(e)) },
+        .Add { account, entry } => out.push(line(ledger.Ledger.add_entry(account, entry)?)),
+        .Report { month } => {
+            let r = ledger.Ledger.month_report(month)?
+            out.push("${r.month}: in ${r.income.to_str()}, out ${r.spending.to_str()}, net ${r.net.to_str()}\n")
+            for c in r.by_category { out.push("  ${c.category}  ${c.total.to_str()}\n") }
+        },
+    }
+    out
+}
+
+/// What to tell a person. A new `ledger.Error` does not compile until it is given words here.
+pub fn explain(e: ledger.Error) -> str {
+    match e {
+        .UnknownAccount { account } => "there is no account $account",
+        .BadEntry { field, reason } => "$field $reason",
+        .BadRange { from, to } => "${from.to_text()} is after ${to.to_text()}",
+        .Unavailable { detail } => "the ledger did not answer: $detail",
+    }
+}
+
+priv fn line(e: ledger.Entry) -> str { "${e.id}  ${e.date.to_text()}  ${e.amount.to_str()}  ${e.name}  [${e.category}]\n" }

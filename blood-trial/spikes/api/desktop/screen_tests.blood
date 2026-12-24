@@ -1,0 +1,12 @@
+namespace desktop
+
+test "a click becomes a job and its answer reaches the state" {
+    provide { ledger.Ledger.Memory(ledger.Book.sample()) } {
+        let s = State {}
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, Msg.Buy, mut cmds)
+        assert s.waiting == 1 && s.outbox.len() == 1
+        update(mut s, Msg.Arrived(perform(s.outbox.pop()?)), mut cmds)
+        assert s.waiting == 0 && s.accounts[0].balance.to_str() == "-4.75"
+    }
+}

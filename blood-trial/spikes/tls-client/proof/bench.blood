@@ -1,0 +1,11 @@
+namespace proof
+
+/// Parsing a 40-row rate response into exact quotes.
+pub fn bench_parse_rates(mut b: std.perf.Bencher) -> u64 {
+    let text = "["
+    for i in 0..40 { text.push(if i == 0 { "" } else { "," }); text.push("{\"date\":\"2026-12-01\",\"base\":\"USD\",\"quote\":\"USD\",\"rate\":0.91718}") }
+    text.push("]")
+    let seen: u64 = 0
+    while b.step() { seen += (market.parse_frankfurter(text, money.DEFAULT_CURRENCY, [money.DEFAULT_CURRENCY]) ?? []).len() }
+    seen
+}

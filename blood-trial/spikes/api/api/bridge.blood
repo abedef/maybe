@@ -1,0 +1,67 @@
+/// Both ends of the wire as layers: `LedgerApi.Serve` puts a `Ledger` behind the router and
+/// `LedgerRemote` turns the generated client back into a `Ledger`.
+namespace api
+
+priv fn status_of(e: ledger.Error) -> u16 {
+    match e {
+        ledger.Error.UnknownAccount { .. } => 404,
+        ledger.Error.BadEntry { .. } => 422,
+        ledger.Error.BadRange { .. } => 400,
+        ledger.Error.Unavailable { .. } => 503,
+    }
+}
+
+/// `@derive(http.Api)` keeps only an error's status, so the error itself is sent as the answer.
+priv fn refuse(e: ledger.Error) -> http.Answered {
+    http.Answered { answer: http.Response.problem_json(status_of(e), e) }
+}
+
+/// The typed error the server sent, or `Unavailable` for anything that is not one of ours.
+pub fn from_client(e: http.ClientError) -> ledger.Error {
+    match e {
+        http.ClientError.Response { status, body, .. } => refusal(status, body),
+        http.ClientError.Request { kind, .. } => ledger.Error.Unavailable { detail: std.text.show(kind) },
+    }
+}
+
+priv fn dated(d: Option<ledger.Date>) -> Option<Day> { if d is .Some(date) { .Some(Day { date }) } else { .None } }
+
+priv fn undated(d: Option<Day>) -> Option<ledger.Date> { if d is .Some(day) { .Some(day.date) } else { .None } }
+
+pub layer LedgerApi.Serve: LedgerApi needs { ledger.Ledger } {
+    fn accounts() -> Vec<ledger.Account> fails { http.Answered } {
+        try { ledger.Ledger.accounts()? } catch { e => fail refuse(e) }
+    }
+    fn entries(
+        account: u64,
+        from: Option<Day>,
+        to: Option<Day>,
+        after: Option<u64>,
+        limit: Option<u64>,
+    ) -> ledger.EntryPage fails { http.Answered } {
+        let query = ledger.EntryQuery { from: undated(from), to: undated(to), after, limit: std.num.min(limit ?? 50, 500) }
+        try { ledger.Ledger.entries(account, query)? } catch { e => fail refuse(e) }
+    }
+    fn add_entry(account: u64, entry: ledger.NewEntry) -> ledger.Entry fails { http.Answered } {
+        try { ledger.Ledger.add_entry(account, entry)? } catch { e => fail refuse(e) }
+    }
+    fn month_report(month: MonthKey) -> ledger.MonthReport fails { http.Answered } {
+        try { ledger.Ledger.month_report(month.month)? } catch { e => fail refuse(e) }
+    }
+    fn events() -> http.Response { http.Response.status(501) }
+}
+
+pub layer LedgerRemote(move client: LedgerApi.Client): ledger.Ledger needs { http.Call } {
+    fn accounts() -> Vec<ledger.Account> fails { ledger.Error } {
+        try { client.accounts()? } catch { e => fail from_client(e) }
+    }
+    fn entries(account: u64, query: ledger.EntryQuery) -> ledger.EntryPage fails { ledger.Error } {
+        try { client.entries(account, dated(query.from), dated(query.to), query.after, .Some(query.limit))? } catch { e => fail from_client(e) }
+    }
+    fn add_entry(account: u64, entry: ledger.NewEntry) -> ledger.Entry fails { ledger.Error } {
+        try { client.add_entry(account, entry)? } catch { e => fail from_client(e) }
+    }
+    fn month_report(month: ledger.Month) -> ledger.MonthReport fails { ledger.Error } {
+        try { client.month_report(MonthKey { month })? } catch { e => fail from_client(e) }
+    }
+}

@@ -1,0 +1,35 @@
+namespace ledger
+
+priv fn check_sql_against_memory(log: [Entry]) needs { sql.Db } fails { sql.Error } {
+    assert sql_all()? == log.to_vec()
+    let from = day_of(2025, 3, 1)
+    let to = day_of(2025, 9, 30)
+    assert fingerprint_entries(sql_history(3, from, to)?) == fingerprint_entries(mem_history(log, 3, from, to))
+    assert sql_months(2025)? == mem_months(log, 2025)
+    assert sql_balances(2025)? == mem_balances(log, 2025)
+    let facts = load_facts()?
+    assert fact_months(facts, 2025) == mem_months(log, 2025)
+    assert fact_balances(facts, 2025) == mem_balances(log, 2025)
+    assert sql_search("coffee")? == mem_search(log, "coffee")
+}
+
+test "sqlite answers every report exactly as memory does" {
+    let log = generate(5000)
+    provide { sql.sqlite.Memory } {
+        assert sql.migrate(migrations())? == 2
+        assert sql.migrate(migrations())? == 0
+        sql_seed()?
+        assert sql_append(log)? == 5000
+        check_sql_against_memory(log)?
+    }
+}
+
+test "bulk insert stores the same rows" {
+    let log = generate(5000)
+    provide { sql.sqlite.Memory } {
+        sql.migrate(migrations())?
+        sql_seed()?
+        assert sql_append_bulk(log)? == 5000
+        check_sql_against_memory(log)?
+    }
+}

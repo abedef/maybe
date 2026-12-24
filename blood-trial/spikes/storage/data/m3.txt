@@ -1,0 +1,117 @@
+18:46  up  7:33, 1 user, load averages: 125.88 83.40 67.62
+== memory
+generate: 23.440 ms
+Vec<Entry> held: rss 33 MiB, peak 33 MiB
+history: first 0.210 ms, median 0.111 ms, answer 348667897
+months: first 1.186 ms, median 0.461 ms, answer 834196664
+balances: first 0.468 ms, median 0.433 ms, answer 584061041
+search: first 6.483 ms, median 6.483 ms, answer 12758
+== sqlite load
+before load: rss 33 MiB, peak 33 MiB
+migrate: 16.282 ms
+insert (one row a statement): 4751.897 ms
+everything, closed: 4835.702 ms
+after load: rss 61 MiB, peak 63 MiB
+== sqlite bulk load
+before load: rss 33 MiB, peak 33 MiB
+migrate: 23.174 ms
+insert (100 rows a statement): 2349.978 ms
+everything, closed: 2424.551 ms
+after load: rss 61 MiB, peak 64 MiB
+== bsqlite direct load
+insert (bsqlite prepared statement): 2911.523 ms
+== sqlite queries
+open and count: 73.328 ms, 200000 entries
+history: first 2.246 ms, median 1.879 ms, answer 348667897
+months: first 19.187 ms, median 10.188 ms, answer 834196664
+balances: first 55.332 ms, median 43.887 ms, answer 584061041
+search (LIKE): first 37.454 ms, median 40.396 ms, answer 12758
+after queries: rss 35 MiB, peak 35 MiB
+load facts: 63.819 ms
+with Vec<Fact> (200000 x 24 bytes): rss 107 MiB, peak 107 MiB
+months (facts): first 0.167 ms, median 0.147 ms, answer 834196664
+balances (facts): first 0.364 ms, median 0.359 ms, answer 584061041
+load all into Vec<Entry>: 129.220 ms
+loaded 200000
+with Vec<Entry>: rss 256 MiB, peak 262 MiB
+== sqlite trusted open
+open and count: 10.131 ms, 200000 entries
+== sqlite variants
+months, 12 range queries: first 10.369 ms, median 9.771 ms, answer 834196664
+months, one query with strftime: first 29.456 ms, median 25.490 ms, answer 834196664
+balances, sums per day: first 40.397 ms, median 40.397 ms, answer 584061041
+balances, window function: first 36.249 ms, median 40.974 ms, answer 584061041
+== sqlite fts
+insert with FTS5 trigger: 7583.164 ms
+search (FTS5): first 4.031 ms, median 3.654 ms, answer 12758
+search (FTS5, prefix): first 3.665 ms, median 3.668 ms, answer 12758
+search (FTS5, two words): first 5.954 ms, median 5.768 ms, answer 2080
+== sqlite readers
+200 commits of 50 entries beside 4 readers: 3093.532 ms
+reports finished by the readers: 249 256 251 256, torn snapshots: 0
+entries: 210000, whole run 3158.584 ms
+== kv load
+before load: rss 33 MiB, peak 33 MiB
+open and insert: 178.049 ms
+with close: 178.119 ms
+after load: rss 130 MiB, peak 140 MiB
+21684	data/measure/kv
+== kv queries from log
+open: 163.914 ms, 400000 keys
+history: first 0.402 ms, median 0.226 ms, answer 348667897
+months: first 0.945 ms, median 0.939 ms, answer 834196664
+balances: first 9.452 ms, median 9.150 ms, answer 584061041
+search: first 36.523 ms, median 36.968 ms, answer 12758
+after queries: rss 125 MiB, peak 125 MiB
+== kv compact
+flush and compact: 230.449 ms
+20960	data/measure/kv
+== kv queries from tables
+open: 7.652 ms, 400000 keys
+history: first 0.275 ms, median 0.189 ms, answer 348667897
+months: first 0.584 ms, median 0.571 ms, answer 834196664
+balances: first 5.280 ms, median 5.182 ms, answer 584061041
+search: first 17.138 ms, median 16.958 ms, answer 12758
+after queries: rss 4 MiB, peak 4 MiB
+== arrow
+build batch: 8.858 ms
+encode IPC file: 3.714 ms
+write file durably: 22.878 ms
+read and decode: 8.178 ms
+columns held (with file bytes): rss 66 MiB, peak 66 MiB
+history: first 0.201 ms, median 0.138 ms, answer 348667897
+months: first 0.090 ms, median 0.078 ms, answer 834196664
+balances: first 0.483 ms, median 0.408 ms, answer 584061041
+search: first 6.340 ms, median 6.361 ms, answer 12758
+account total (kernels): first 0.102 ms, median 0.061 ms, answer 884856911
+== arrow zstd
+build batch: 8.260 ms
+encode IPC file: 41.611 ms
+write file durably: 15.672 ms
+read and decode: 17.187 ms
+columns held (with file bytes): rss 46 MiB, peak 46 MiB
+== single commits
+sqlite, one entry a commit, synchronous=NORMAL: median 0.053 ms, p99 0.234 ms, worst 21.536 ms
+sqlite, one entry a commit, synchronous=FULL: median 0.439 ms, p99 4.145 ms, worst 111.903 ms
+kv, one entry a commit, Stable: median 6.621 ms, p99 17.221 ms, worst 28.275 ms
+== postgres
+insert (100 rows a statement): 3565.543 ms
+history: first 2.996 ms, median 2.195 ms, answer 348667897
+months: first 7.442 ms, median 7.442 ms, answer 834196664
+balances: first 25.739 ms, median 24.054 ms, answer 584061041
+search (LIKE): first 51.389 ms, median 28.570 ms, answer 12758
+total 586800
+-rw-r--r--@ 1 abed  wheel  40480768 Dec 23 18:46 a.db
+-rw-r--r--@ 1 abed  wheel     32768 Dec 23 18:46 a.db-shm
+-rw-r--r--@ 1 abed  wheel    333752 Dec 23 18:46 a.db-wal
+-rw-r--r--@ 1 abed  wheel  42201088 Dec 23 18:46 b.db
+-rw-r--r--@ 1 abed  wheel  87113312 Dec 23 18:46 b.db-wal
+-rw-r--r--@ 1 abed  wheel  40361984 Dec 23 18:46 d.db
+-rw-r--r--@ 1 abed  wheel         0 Dec 23 18:46 d.db-wal
+-rw-r--r--@ 1 abed  wheel  49950720 Dec 23 18:46 f.db
+-rw-r--r--@ 1 abed  wheel         0 Dec 23 18:46 f.db-wal
+drwxr-xr-x@ 8 abed  wheel       256 Dec 23 18:46 kv
+drwxr-xr-x@ 6 abed  wheel       192 Dec 23 18:46 kvc
+-rw-r--r--@ 1 abed  wheel  19553818 Dec 23 18:46 l.arrow
+-rw-r--r--@ 1 abed  wheel   4396098 Dec 23 18:46 z.arrow
+18:46  up  7:34, 1 user, load averages: 84.10 78.03 66.32

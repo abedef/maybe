@@ -1,0 +1,149 @@
+/// The ledger, what the user can do to it (`Msg`), and the one function that changes it (`update`).
+namespace ledger
+
+/// Days the balance chart covers, ending today.
+pub const CHART_DAYS: u64 = 90
+/// Rows the transaction list shows.
+pub const PAGE: u64 = 20
+
+/// One entry; `cents` is negative for money out, `day` counts from 1970-01-01.
+pub struct Transaction {
+    pub day: i64
+    pub name: str
+    pub category: str
+    pub cents: i64
+}
+
+/// An account with its balance before the first of `transactions`, which are oldest first.
+pub struct Account {
+    pub name: str
+    pub kind: str
+    pub opening: i64
+    pub transactions: Vec<Transaction> = []
+}
+
+/// Everything the window shows.
+pub struct State {
+    pub today: i64
+    pub accounts: Vec<Account>
+    pub selected: u64 = 0
+    pub filter: str = ""
+    pub light: bool = false
+}
+
+/// Everything the user can do.
+pub enum Msg {
+    Select { index: u64 }
+    Filter { text: str }
+    Add
+    Find
+    ToggleTheme
+}
+
+pub fn Account.balance(a: Account) -> i64 {
+    let total = a.opening
+    for t in a.transactions { total += t.cents }
+    total
+}
+
+/// The closing balance of each of the last `CHART_DAYS` days.
+pub fn Account.daily(a: Account, today: i64) -> Vec<i64> {
+    let first = today - CHART_DAYS.to_i64() + 1
+    let changes: [i64; 90] = [0i64; 90]
+    let running = a.opening
+    for t in a.transactions {
+        if t.day < first { running += t.cents } else if t.day <= today { changes[(t.day - first).to_u64()] += t.cents }
+    }
+    let out: Vec<i64> = Vec.with_capacity(CHART_DAYS)
+    for change in changes {
+        running += change
+        out.push(running)
+    }
+    out
+}
+
+pub fn State.account(s: State) -> view Account { s.accounts[s.selected] }
+
+/// The newest `PAGE` transactions of the selected account that match the filter, as indexes.
+pub fn State.visible(s: State) -> Vec<u64> {
+    let all = s.account().transactions.view_of()
+    let out: Vec<u64> = []
+    let i = all.len()
+    while i > 0 && out.len() < PAGE {
+        i -= 1
+        if contains_fold(all[i].name, s.filter) || contains_fold(all[i].category, s.filter) { out.push(i) }
+    }
+    out
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Select { index } => s.selected = index
+        .Filter { text } => s.filter = text.clone()
+        .Add => {
+            let today = s.today
+            s.accounts[s.selected].transactions.push(Transaction { day: today, name: "Corner Coffee", category: "Dining", cents: -475 })
+        }
+        .Find => cmds.focus(filter_id())
+        .ToggleTheme => s.light = !s.light
+    }
+}
+
+/// Whether `text` holds `needle`, ignoring ASCII case.
+pub fn contains_fold(text: str, needle: str) -> bool {
+    let n = needle.len()
+    if n > text.len() { return false }
+    for start in 0..=text.len() - n {
+        let i: u64 = 0
+        while i < n && lower(text.byte(start + i)) == lower(needle.byte(i)) { i += 1 }
+        if i == n { return true }
+    }
+    false
+}
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+/// `-123456` is `-$1,234.56`.
+pub fn money(cents: i64) -> str {
+    let size = cents.unsigned_abs()
+    let whole = "${size / 100}"
+    let out = if cents < 0 { "-$$" } else { "$$" }
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        out.push(whole[i..i + 1])
+    }
+    let rest = size % 100
+    out.push(if rest < 10 { ".0" } else { "." })
+    out.push_u64(rest)
+    out
+}
+
+/// `Dec 23`.
+pub fn short_date(day: i64) -> str {
+    let midnight = std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 }
+    std.time.format_civil(std.time.DateTime { date: std.time.civil_from_days(day), time: midnight }, "%b %e")
+}
+
+/// Five accounts with made-up activity, the same on every run.
+pub fn sample() -> State {
+    let today: i64 = 20810
+    let names = ["Checking", "Savings", "Credit Card", "Brokerage", "Mortgage"]
+    let kinds = ["Cash", "Cash", "Debt", "Investment", "Debt"]
+    let openings = [421_050i64, 1_850_000, -84_210, 6_412_377, -24_810_000]
+    let shops = ["Whole Foods", "Shell", "Netflix", "Payroll", "Blue Bottle", "Amazon", "City Power", "Rent share"]
+    let categories = ["Groceries", "Transport", "Fun", "Income", "Dining", "Shopping", "Utilities", "Housing"]
+    let cents = [-8_412i64, -4_120, -1_599, 182_500, -650, -3_899, -9_640, -61_000]
+    let accounts: Vec<Account> = []
+    for a in 0u64..5 {
+        let made: Vec<Transaction> = []
+        for n in 0u64..60 {
+            let k = (n * 5 + a * 3) % 8
+            let day = today - 118 + (n * 2).to_i64()
+            made.push(Transaction { day, name: names_at(shops, k), category: names_at(categories, k), cents: cents[k] - (n * 7).to_i64() })
+        }
+        accounts.push(Account { name: names_at(names, a), kind: names_at(kinds, a), opening: openings[a], transactions: move made })
+    }
+    State { today, accounts: move accounts }
+}
+
+priv fn names_at(xs: [str], i: u64) -> str { xs[i].clone() }

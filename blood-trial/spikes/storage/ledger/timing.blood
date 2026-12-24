@@ -1,0 +1,40 @@
+namespace ledger
+
+priv fn ms(ns: u64) -> str {
+    let us = ns / 1000
+    let frac = us % 1000
+    let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+    "${us / 1000}.$pad$frac"
+}
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$line\n")?
+}
+
+/// Runs `f` once and prints the wall-clock time.
+pub fn once<T>(label: str, f: () -> T from { f } fails E) -> T needs { std.sys.Stdio } fails { std.sys.IoError, E } {
+    let start = std.perf.now_ns()
+    let out = f()?
+    say("$label: ${ms(std.perf.now_ns() - start)} ms")?
+    out
+}
+
+/// Runs `f` 11 times. Prints the first run, the median, and the fingerprint of the answer.
+pub fn repeat(label: str, f: () -> u64 from { f } fails E) needs { std.sys.Stdio } fails { std.sys.IoError, E } {
+    let times: Vec<u64> = []
+    let answer: u64 = 0
+    for _i in 0..11u64 {
+        let start = std.perf.now_ns()
+        answer = f()?
+        times.push(std.perf.now_ns() - start)
+    }
+    let first = times[0]
+    times.sort()
+    say("$label: first ${ms(first)} ms, median ${ms(times[5])} ms, answer ${answer % 1_000_000_007}")?
+}
+
+pub fn say_memory(label: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let now = std.perf.rss_bytes() ?? 0
+    let peak = std.perf.peak_rss_bytes() ?? 0
+    say("$label: rss ${now / 1_048_576} MiB, peak ${peak / 1_048_576} MiB")?
+}

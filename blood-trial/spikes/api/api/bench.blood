@@ -1,0 +1,36 @@
+namespace api
+
+// `blood bench api`: one page of 50 entries asked for directly and through the generated client,
+// the HTTP/1.1 framing, the router and JSON, all in one process.
+
+priv fn stocked() -> ledger.Book {
+    let book = ledger.Book.sample()
+    for i in 0..200 {
+        let date = ledger.Date.epoch().add_days(i.to_i64())
+        let _ = try book.add(1, ledger.NewEntry { date, name: "Corner shop", category: "Food", amount: decimal.Decimal.ONE })
+    }
+    book
+}
+
+priv fn page_size() -> u64 needs { ledger.Ledger } {
+    let page = try ledger.Ledger.entries(1, ledger.EntryQuery {})
+    if page is .Ok(p) { p.entries.len() } else { 0 }
+}
+
+pub fn bench_page_direct(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    provide { ledger.Ledger.Memory(stocked()) } { while b.step() { n += page_size() } }
+    n
+}
+
+pub fn bench_page_over_http(mut b: std.perf.Bencher) -> u64 {
+    let n: u64 = 0
+    provide { ledger.Ledger.Memory(stocked()), LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
+        while b.step() { n += remote_page_size() }
+    }
+    n
+}
+
+priv fn remote_page_size() -> u64 needs { http.Call } {
+    provide { LedgerRemote(LedgerApi.Client { base: "http://local" }) } { page_size() }
+}

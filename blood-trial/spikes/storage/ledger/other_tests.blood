@@ -1,0 +1,36 @@
+namespace ledger
+
+test "kv answers every report exactly as memory does" {
+    let log = generate(5000)
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("ledger-kv")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db = kv.KvDb.open(std.path.join(std.r#test.TempDir.path(dir), "kv"))?
+        defer kv.KvDb.close_quiet(move db)
+        kv_append(mut db, log)?
+        let from = day_of(2025, 3, 1)
+        let to = day_of(2025, 9, 30)
+        assert kv_all(db)? == log
+        assert kv_history(db, 3, from, to)? == mem_history(log, 3, from, to)
+        assert kv_months(db, 2025)? == mem_months(log, 2025)
+        assert kv_balances(db, 2025)? == mem_balances(log, 2025)
+        assert kv_search(db, "coffee")? == mem_search(log, "coffee")
+    }
+}
+
+test "arrow answers every report exactly as memory does, also after a trip through its file format" {
+    let log = generate(5000)
+    let built = arrow_build(log)?
+    let bytes = arrow.write_file(built.schema(), [built.clone()])?
+    let (_schema, batches) = arrow.read_file(bytes)?
+    let from = day_of(2025, 3, 1)
+    let to = day_of(2025, 9, 30)
+    for batch in batches {
+        let b = Columns.of(batch)?
+        assert arrow_history(b, 3, from, to)? == mem_history(log, 3, from, to)
+        assert arrow_months(b, 2025)? == mem_months(log, 2025)
+        assert arrow_balances(b, 2025)? == mem_balances(log, 2025)
+        assert arrow_search(b, "coffee")? == mem_search(log, "coffee")
+        assert arrow_account_total(b, 3)? == mem_balances(log, 2025)[365 * 3 - 1].balance
+    }
+}
