@@ -72,6 +72,8 @@ test "the account kind is chosen by clicking, and a card's balance is money owed
             d.type_text("Account $i")
             assert d.click(kind_id(kind))
             assert d.state.account_form.kind == kind
+            let asked = d.text(main_id().child("form").child("opening").child("caption"))
+            assert asked == .Some(if kind is .CreditCard | .Loan { "Amount owed when it opened, USD" } else { "Opening balance, USD" })
             fill(mut d, account_field("opening"), "100")
             d.press(.Enter, ui.Mods {})
             answer_all(mut d)
@@ -95,6 +97,11 @@ test "the first frame shows the accounts, net worth and the first account in ful
         assert d.rows() == ["Dec 23, 2026 | Corner Coffee | -$$4.75", "Dec 1, 2026 | Rent | -$$610.00", "Nov 2, 2026 | Payroll | $$500.00"]
         assert d.spoken(account_id(0)).contains("Checking $$885.25") && d.spoken(account_id(0)).contains("selected")
         assert d.spoken(main_id().child("chart").child("plot")).contains("from $$1,000.00 on Sep 25, 2026 to $$885.25 on Dec 23, 2026")
+        let chart = main_id().child("chart")
+        assert d.text(chart.child("days").child("from")) == .Some("Sep 25, 2026") && d.text(chart.child("days").child("to")) == .Some("Dec 23, 2026")
+        let axis = chart.child("plot").child("axis")
+        assert d.text(axis.child("high")) == .Some("$$1,500.00") && d.text(axis.child("low")) == .Some("$$885.25")
+        assert d.text(side_id().child("worth").child("split")) == .Some("$$885.25 owned, $$200.00 owed")
     }
 }
 
@@ -117,6 +124,19 @@ test "the chart draws a stroke a day, the highest day at the top and the lowest 
         assert card.len() == GRID_LINES + 3
         assert card[GRID_LINES].1 == card[1].1 && card[GRID_LINES + 2].3 == card[1].1
         assert card[GRID_LINES].0 > strokes[GRID_LINES + 80].0
+
+        // Opened today: one short mark at the right-hand edge. Not open yet: no chart, and it says so.
+        for (name, opened, marks) in [("Today", "2026-12-23", 1u64), ("Later", "2027-01-02", 0)] {
+            click(mut d, side_id().child("actions").child("new"))
+            d.type_text(name)
+            d.state.account_form.opened = opened.clone()
+            click(mut d, create_id())
+            let drawn = d.strokes_at()
+            assert drawn.len() == if marks == 0 { 0 } else { GRID_LINES + marks }
+            assert (d.text(main_id().child("no_chart")) is .Some(_)) == (marks == 0)
+            if marks == 1 { assert drawn[GRID_LINES].2 == strokes[0].2 && drawn[GRID_LINES].0 < drawn[GRID_LINES].2 }
+        }
+        assert detail(d) == "Opens Jan 2, 2027 with $$0.00."
     }
 }
 
@@ -195,7 +215,12 @@ test "what cannot be added says why and keeps what was typed" {
             ("2026-12-01", "x", "0", "The amount has to be more than zero."),
             ("2026-12-01", "x", "1,000", "Type the amount as digits, like 1234.56."),
             ("2026-12-01", "x", "1.005", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", "1.23456", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", ".00001", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", "1.2.3", "Type the amount as digits, like 1234.56."),
+            ("2026-12-01", "x", "-5", "The amount has to be more than zero."),
             ("2026-12-01", "x", "922337203685477", "That amount is too large for the ledger."),
+            ("2026-12-01", "x", "99999999999999999999", "That amount is too large for the ledger."),
         ] {
             d.state.entry_form.day = day.clone()
             d.state.entry_form.name = name.clone()
@@ -210,6 +235,45 @@ test "what cannot be added says why and keeps what was typed" {
         assert d.text(main_id().child("form").child("error")) == .Some("Type a name.") && d.state.account_form.open
         click(mut d, main_id().child("form").child("buttons").child("cancel"))
         assert d.text(balance_id()) == .Some("$$885.25")
+    }
+}
+
+test "a transaction goes to the account on screen, not to one clicked a moment ago" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        fill(mut d, entry_field("name"), "Bookshop")
+        fill(mut d, entry_field("amount"), "1")
+        assert d.click(account_id(1)) && d.click(add_id())
+        assert d.state.outbox[1] is .AddTransaction(new) && new.account == ledger.AccountId { n: 1 }
+        answer_all(mut d)
+        assert d.text(balance_id()) == .Some("$$200.00") && d.accounts()[0] == "Checking | Checking | $$884.25"
+        // Asking again, as the app does every minute, stays with the account selected.
+        update(mut d.state, .Refresh, mut ui.Cmds.new<Msg>())
+        assert d.state.outbox == [ledger.Request.Show { account: .Some(ledger.AccountId { n: 2 }) }]
+    }
+}
+
+test "moving to another account leaves the form, the message and the long list behind" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, add_id())
+        assert d.state.entry_form.error != ""
+        d.state.limit = 3 * PAGE
+        click(mut d, side_id().child("actions").child("new"))
+        assert d.state.account_form.open && d.spoken(account_id(0)).contains("selected")
+        click(mut d, account_id(1))
+        assert !d.state.account_form.open && d.state.entry_form.error == "" && d.state.limit == PAGE
+        assert d.spoken(account_id(1)).contains("selected") && !d.spoken(account_id(0)).contains("selected")
+
+        d.state.limit = 3 * PAGE
+        assert d.click(filter_id())
+        d.type_text("coffee")
+        assert d.state.limit == PAGE && d.state.filter == "coffee"
+        // A new account starts with everything in it on show.
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Third")
+        click(mut d, create_id())
+        assert d.state.filter == "" && d.text(main_id().child("heading").child("account")) == .Some("Third")
     }
 }
 
@@ -245,6 +309,21 @@ test "typing filters the list by name, date or amount" {
     }
 }
 
+test "a filter finds dates and amounts as the list shows them and as the form takes them" {
+    let b = stocked()?
+    let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: day("2026-12-09"), name: "Tax", flow: .Outflow, amount: amount("1410") })?
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        for typed in ["1410", "1410.00", "-1410", "-$$1,410.00", "1,410", "2026-12-09", "Dec 9", "dec 9, 2026", " tax "] {
+            d.state.filter = typed.clone()
+            d.step()
+            assert (typed.clone(), d.rows()) == (typed.clone(), ["Dec 9, 2026 | Tax | -$$1,410.00"])
+        }
+        d.state.filter = "14100"
+        assert d.state.matching().is_empty()
+    }
+}
+
 test "a long list is shown a page at a time" {
     let b = stocked()?
     for i in 0u64..250 { let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: day("2026-12-22"), name: "Item $i", flow: .Outflow, amount: amount("1") })? }
@@ -252,8 +331,9 @@ test "a long list is shown a page at a time" {
         let d = opened_desk()
         assert d.rows().len() == PAGE && d.rows()[0].contains("Corner Coffee") && d.rows()[1].contains("Item 249")
         for more in [2 * PAGE, 253] {
-            update(mut d.state, .ShowMore, mut ui.Cmds.new<Msg>())
-            d.step()
+            // The button is under the last row.
+            for _ in 0u64..40 { d.send(.Wheel { x: 700.0, y: 700.0, dy: 400.0 }) }
+            click(mut d, main_id().child("list").child("more"))
             assert d.rows().len() == more
         }
         assert d.text(main_id().child("list").child("more")) is .None

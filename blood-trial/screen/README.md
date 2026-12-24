@@ -23,6 +23,8 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - `draw` cannot have `needs`, and `money.Money.format` needs a currency table, so `money_text` calls the
   pure `format_with` with dollars written out.
 - The chart uses 92 strokes. A canvas drops strokes past 256 without saying so; a longer period needs thinning.
+- The filter matches a name, or a date or amount written as the list shows it or as the form takes it
+  (`Dec 9` or `2026-12-09`, `1,410` or `1410`).
 - The list shows 100 transactions and a "Show more" button, not a virtual list.
 - Cmd+N opens the account form, Cmd+F the filter; Enter in a field submits its form.
 - An empty field draws its hint in the field's own colour, so `field_style` picks a faint one.

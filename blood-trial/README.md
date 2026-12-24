@@ -8,7 +8,7 @@
 A time-boxed test of whether the financial core of this app can be ported to
 [Blood](https://blood-lang.org) (repository: `anomalyco/blood`, pre-alpha).
 
-Status: twelve Blood 0.0.19 packages pass 339 tests. The app (`ledger/`, `db/`, `screen/`, `app/`: 30) is described below. The ported packages: `money/` with `money/laws/` (78), `balance/` forward and reverse calculators (71), `store/` PostgreSQL layer (33), `holding/` holdings engine (31), `transfer/` transfer matching (28), `series/` periods, trends and series (37) and `csvimport/` CSV import up to database writes (31). Fixtures in `fixtures/` come from the Ruby tests and from running the real Rails code through the scripts in `tools/oracle/` (`bin/dx rails`). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby; each `spec/` file lists what was found in the Ruby original. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
+Status: twelve Blood 0.0.19 packages pass 344 tests. The app (`ledger/`, `db/`, `screen/`, `app/`: 35) is described below. The ported packages: `money/` with `money/laws/` (78), `balance/` forward and reverse calculators (71), `store/` PostgreSQL layer (33), `holding/` holdings engine (31), `transfer/` transfer matching (28), `series/` periods, trends and series (37) and `csvimport/` CSV import up to database writes (31). Fixtures in `fixtures/` come from the Ruby tests and from running the real Rails code through the scripts in `tools/oracle/` (`bin/dx rails`). Each package has its own README listing its API, the Blood features it uses and the differences from Ruby; each `spec/` file lists what was found in the Ruby original. Run `./ci.sh` here, or `bin/dx test` from the repository root, which also starts PostgreSQL; the `store` tests need `DATABASE_URL`.
 
 ## Run the app
 
@@ -32,14 +32,20 @@ transactions, and see balances, net worth and a 90-day chart. Nothing can be edi
 **On Linux.** All four packages are ordinary workspace members, and `bin/dx linux` and CI check, lint
 and test them like the rest. Nothing had to be kept out: tests use `ui`'s headless window, which needs
 no system libraries. Only one step depends on the system: at the end of `ci.sh`, a Mac also builds
-the program, because tests never link it. Do not add that build to the Linux run without thought: `ui`
-compiles against whichever window libraries it finds installed.
+the program, because tests never link it.
+
+This holds only where the headers of Wayland, XCB and xkbcommon are not all installed, as in our
+container. `ui` compiles its Linux window when it finds the three together, and in Blood 0.0.19 that
+fails (`shell_linux.c: error: GNU-style inline assembly is disabled`), which refuses every test of
+`screen` and `app`. With only the packages we expect on GitHub's runner (XCB, FreeType and Fontconfig
+headers) the tests pass; the runner itself has not been tried. If CI ever fails this way, remove
+`libwayland-dev` or `libxkbcommon-dev` there.
 
 **Size against Rails**, counted with `wc -l`, comments and blank lines included, tests left out:
 
 | | Lines |
 |---|---|
-| New Blood: `ledger` 457, `db` 167, `screen` 623, `app` 188 | 1,435 |
+| New Blood: `ledger` 457, `db` 167, `screen` 641, `app` 198 | 1,463 |
 | Ported Blood it uses: the forward half of `balance` 658, `format`, `money` and `currency` of `money` 350 | 1,008 |
 | Rails: 28 model files 1,869, 10 controller files 533, 38 view and component files 1,447, 3 Stimulus controllers 693 | 4,542 |
 

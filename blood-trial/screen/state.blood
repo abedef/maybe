@@ -70,17 +70,23 @@ pub enum Msg {
 /// A window that has asked for the ledger and is waiting to be told what is in it.
 pub fn State.start() -> State { State { outbox: [.Show { account: .None }] } }
 
-/// The transactions of the selected account that match the filter, newest first, as indexes. A
-/// match is in the name, the date or the amount.
+/// The transactions of the selected account that match the filter, newest first, as indexes.
 pub fn State.matching(s: State) -> Vec<u64> {
     let .Some(shown) = s.statement else { return [] }
     let needle = s.filter.trim()
     let out: Vec<u64> = []
     for i in 0..shown.transactions.len() {
-        let t: view ledger.Transaction = shown.transactions[i]
-        if needle.is_empty() || contains_fold(t.name, needle) || t.day.to_text().contains(needle) || money_text(t.amount).contains(needle) { out.push(i) }
+        if needle.is_empty() || matches(shown.transactions[i], needle) { out.push(i) }
     }
     out
+}
+
+/// Whether a transaction's name, date or amount holds `needle`. Dates and amounts match both as the
+/// list shows them and as the form takes them.
+priv fn matches(t: ledger.Transaction, needle: str) -> bool {
+    if contains_fold(t.name, needle) || contains_fold(day_text(t.day), needle) || t.day.to_text().contains(needle) { return true }
+    let amount = money_text(t.amount)
+    amount.contains(needle) || amount.replace("$$", "").replace(",", "").contains(needle)
 }
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {

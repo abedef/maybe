@@ -45,6 +45,17 @@ test "a request answers with what the window should show next" {
     }
 }
 
+test "a change is refused when a day between the first and the last would not fit" {
+    let b = Book {}
+    let most = Amount.from_units(std.i64.MAX)?
+    let _ = b.create_account(NewAccount { name: "Full", kind: .Checking, opening: most, opened: day("2026-12-01") })?
+    let one = NewTransaction { account: AccountId { n: 1 }, day: day("2026-12-20"), name: "x", flow: .Outflow, amount: Amount.parse("1")? }
+    let _ = b.add_transaction(one)?
+    // The balance would end where it began, but pass the most an amount can hold on the 10th.
+    assert (try b.add_transaction(NewTransaction { day: day("2026-12-10"), flow: .Inflow, ..one })).err() == .Some(Refusal.TooLarge)
+    assert b.transactions.len() == 1
+}
+
 /// A ledger that saves and then cannot be read.
 priv layer Ledger.Blind: Ledger {
     fn overview() -> Overview fails { Refusal } { fail .Unavailable { detail: "gone" } }

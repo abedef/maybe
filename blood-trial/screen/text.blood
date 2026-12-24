@@ -34,18 +34,29 @@ pub fn flow_text(f: ledger.Flow) -> str {
 @derive(Eq, Show)
 pub struct Mistyped { pub message: str }
 
+priv const NOT_DIGITS: str = "Type the amount as digits, like 1234.56."
+priv const TOO_FINE: str = "An amount in dollars has at most two decimal places."
+
 /// Reads a typed amount: digits with at most two decimal places and an optional minus.
 pub fn parse_money(text: str) -> ledger.Amount fails { Mistyped } {
     let typed = text.trim()
     for i in 0..typed.len() {
         let c = typed.byte(i)
         if !(c >= '0' && c <= '9') && c != '.' && !(c == '-' && i == 0) {
-            fail Mistyped { message: "Type the amount as digits, like 1234.56." }
+            fail Mistyped { message: NOT_DIGITS.clone() }
         }
     }
-    let amount = ledger.Amount.parse(typed) catch { _ => fail Mistyped { message: "Type the amount as digits, like 1234.56." } }
-    if amount.to_units() % 100 != 0 { fail Mistyped { message: "An amount in dollars has at most two decimal places." } }
+    let amount = ledger.Amount.parse(typed) catch { _ => fail Mistyped { message: unusable(typed) } }
+    if amount.to_units() % 100 != 0 { fail Mistyped { message: TOO_FINE.clone() } }
     amount
+}
+
+/// Why digits, points and a minus made no `Amount`.
+priv fn unusable(typed: str) -> str {
+    let parts = typed.split(".")
+    if parts.len() > 2 || typed.replace(".", "").replace("-", "").is_empty() { return NOT_DIGITS.clone() }
+    // A whole part this short always fits, so the trouble is behind the point.
+    if parts[0].len() < 15 { TOO_FINE.clone() } else { refusal_text(.TooLarge) }
 }
 
 pub fn parse_day(text: str) -> ledger.Day fails { Mistyped } {

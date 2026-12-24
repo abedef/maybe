@@ -149,7 +149,8 @@ priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.V
         let ahead = later(statement, s.today)
         let owed = if account.kind.is_liability() { "Amount owed. " } else { "" }
         let plan = if ahead == 0 { "" } else if ahead == 1 { " Includes 1 transaction dated after today." } else { " Includes $ahead transactions dated after today." }
-        v.text("detail", "${owed}Opened ${day_text(account.opened)} with ${money_text(account.opening)}.$plan", v.style(ink(k.quiet, 12.0)))
+        let verb = if s.today is .Some(now) && account.opened > now { "Opens" } else { "Opened" }
+        v.text("detail", "${owed}$verb ${day_text(account.opened)} with ${money_text(account.opening)}.$plan", v.style(ink(k.quiet, 12.0)))
     }
     chart(statement.history, k, mut v)
     if account.kind.takes_transactions() {

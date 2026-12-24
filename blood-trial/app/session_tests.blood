@@ -107,6 +107,17 @@ test "the scripted session behind --shoot does what it says" {
     }
 }
 
-test "today is the local date" {
-    provide { std.sys.Clock.Fixed } { assert today().to_number() >= -1 && today().to_number() <= 1 }
+/// One in the morning on 1970-01-02 in UTC, somewhere `east` seconds east of it, or nowhere known.
+priv layer Somewhere(east: Option<i64>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 25 * 3_600_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        east ?? fail std.sys.IoError { kind: .NotFound, path: "zone" }
+    }
+    ..
+}
+
+test "today is the local date, or the date in UTC when the zone is not known" {
+    for (east, day) in [(Option<i64>.Some(0), 1i64), (.Some(-5 * 3600), 0), (.Some(9 * 3600), 1), (.None, 1)] {
+        provide { std.sys.Clock.Fixed, Somewhere(east) } { assert today().to_number() == day }
+    }
 }

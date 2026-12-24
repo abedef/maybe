@@ -1,0 +1,92 @@
+/// Generated sessions by clicks and keys, on SQLite, against a model that counts cents. Every figure
+/// in the window is compared with the model's after every action.
+namespace app
+
+priv struct Model { kind: ledger.Kind, opened: i64, opening: i64, moved: Vec<Moved> }
+@derive(Copy) priv struct Moved { day: i64, cents: i64 }
+
+/// The balance at the end of `day`: money in lowers what is owed.
+priv fn Model.cents_on(m: Model, day: i64) -> i64 {
+    let total = m.opening
+    for x in m.moved {
+        if x.day <= day { total += if owed(m) { -x.cents } else { x.cents } }
+    }
+    total
+}
+
+priv fn owed(m: Model) -> bool { m.kind is .CreditCard | .Loan }
+
+/// `-1234.50`, as typed; with `shown`, `-$1,234.50`. Written without the `money` package.
+priv fn cents_text(cents: i64, shown: bool) -> str {
+    let size = if cents < 0 { -cents } else { cents }
+    let whole = "${size / 100}"
+    let out = if cents < 0 { "-" } else { "" }
+    if shown { out.push("$$") }
+    for i in 0..whole.len() {
+        if shown && i > 0 && (whole.len() - i) % 3 == 0 { out.push(",") }
+        let digit: view str = whole[i..i + 1]
+        out.push(digit)
+    }
+    let rest = size % 100
+    out.push(if rest < 10 { ".0$rest" } else { ".$rest" })
+    out
+}
+
+priv fn date_text(n: i64) -> str { (ledger.Day.from_number(n) ?? ledger.Day.EPOCH).to_text() }
+
+priv fn check_window(d: screen.Desk, models: [Model], at: u64, today: i64) needs { std.test.Asserts } {
+    let accounts = d.accounts()
+    assert accounts.len() == models.len()
+    let net: i64 = 0
+    for i in 0..models.len() {
+        let all = models[i].cents_on(std.i64.MAX)
+        net += if owed(models[i]) { -all } else { all }
+        assert accounts[i].ends_with("| ${cents_text(all, true)}") && accounts[i].contains(", owed |") == owed(models[i])
+    }
+    assert d.text(screen.net_worth_id()) == .Some(cents_text(net, true))
+    assert d.text(screen.balance_id()) == .Some(cents_text(models[at].cents_on(std.i64.MAX), true))
+    let .Some(statement) = d.state.statement else { assert false; return }
+    assert statement.history.len().to_i64() == std.num.clamp(today - models[at].opened + 1, 0, 90)
+    for h in statement.history { assert h.balance.to_units() == models[at].cents_on(h.day.to_number()) * 100 }
+    if !(models[at].kind is .Property) { assert d.rows().len() == models[at].moved.len() }
+}
+
+test "generated sessions show what a count of cents says" {
+    let today = day().to_number()
+    for seed in 0u64..6 {
+        let t = std.tape.fresh(seed)
+        provide { sql.sqlite.Memory, db.Sqlite } {
+            db.prepare()?
+            let d = open_desk()
+            let models: Vec<Model> = []
+            for _ in 0..t.pick(5) + 2 {
+                if !d.state.account_form.open { d.press(.Char { ch: 'n' }, ui.Mods { cmd: true }) }
+                let m = Model { kind: ledger.KINDS[t.pick(6)], opened: today - t.int_span(-3, 150), opening: t.int_span(-500_000, 5_000_000), moved: [] }
+                // Names need not differ.
+                retype(mut d, screen.account_field("name"), "Account")
+                assert d.click(screen.kind_id(m.kind))
+                retype(mut d, screen.account_field("opening"), cents_text(m.opening, false))
+                retype(mut d, screen.account_field("opened"), date_text(m.opened))
+                assert d.click(screen.create_id())
+                answer_all(mut d)
+                models.push(move m)
+                check_window(d, models, models.len() - 1, today)
+            }
+            for _ in 0..t.pick(10) + 5 {
+                let at = t.pick(models.len())
+                assert d.click(screen.account_id(at))
+                answer_all(mut d)
+                if !(models[at].kind is .Property) {
+                    // From before the opening day, which is refused, to after today.
+                    let on = models[at].opened + t.int_span(-3, 160)
+                    let size = t.int_span(1, 400_000)
+                    let flow: ledger.Flow = if t.pick(2) == 0 { .Inflow } else { .Outflow }
+                    add(mut d, date_text(on), "Thing", cents_text(size, false), flow)
+                    assert d.state.entry_form.error.is_empty() == (on >= models[at].opened)
+                    if on >= models[at].opened { models[at].moved.push(Moved { day: on, cents: if flow is .Inflow { size } else { -size } }) }
+                }
+                check_window(d, models, at, today)
+            }
+        }
+    }
+}

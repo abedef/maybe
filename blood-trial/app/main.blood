@@ -45,7 +45,7 @@ pub fn main() -> u8 {
                 status
             }
         } catch {
-            e => unusable(path, std.text.show(e)),
+            e => unusable(path, "${reason(e)} (${std.text.show(e)})"),
         }
     }
 }
@@ -58,6 +58,16 @@ priv fn clear(path: str) -> bool needs { std.sys.Fs } {
         }
         true
     } catch { std.sys.IoError { .. } => false }
+}
+
+/// What an error on opening a ledger most likely means to the person who named the file.
+priv fn reason(e: sql.Error) -> str {
+    match e {
+        .Busy | .Timeout => "another program is using it, try again",
+        .Connection => "it could not be opened",
+        .MigrationMismatch { .. } => "its tables were made by a different version of this program",
+        _ => "it is not a ledger, or it is damaged",
+    }
 }
 
 priv fn unusable(path: str, why: str) -> u8 needs { std.sys.Stdio } {
