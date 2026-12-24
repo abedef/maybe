@@ -118,7 +118,7 @@ public enum StatementParser {
         return (months.firstIndex(of: text) ?? longMonths.firstIndex(of: text) ?? (text == "sept" ? 8 : nil)).map { $0 + 1 }
     }
 
-    struct MonthDay { var month: Int, day: Int, year: Int?, wordCount: Int }
+    struct MonthDay { var month: Int, day: Int, year: Int? = nil, wordCount: Int }
 
     /// Reads "15 Mar", "15Mar", "MAR 15", "MAR15" or "March 15, 2025" at a place in the words.
     static func date(_ words: [StatementWord], at index: Int) -> MonthDay? {
