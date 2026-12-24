@@ -34,6 +34,9 @@ final class CloudSync: CKSyncEngineDelegate {
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var engine: CKSyncEngine?
     @ObservationIgnored private var zoneID = CloudSync.ownZone
+    /// Rows that came in could not be stored. The engine's state would skip them from now on, so it is no
+    /// longer saved, and the next launch downloads them again.
+    @ObservationIgnored private var lostRows = false
 
     private static let ownZone = CKRecordZone.ID(zoneName: "Ledger")
     private static let recordType = "Row"
@@ -106,8 +109,8 @@ final class CloudSync: CKSyncEngineDelegate {
         let state = (try? file.value("engine")).flatMap { try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: Data($0.utf8)) }
         let engine = CKSyncEngine(CKSyncEngine.Configuration(database: database, stateSerialization: state, delegate: self))
         self.engine = engine
-        if role == .owner && !isJoining { engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))]) }
-        if let book = model.snapshot?.book { queue(file.pending(in: book)) }
+        lostRows = false
+        queueEverything()
         Task { await loadPeople() }
     }
 
@@ -119,6 +122,9 @@ final class CloudSync: CKSyncEngineDelegate {
         try file.set("zoneOwner", zone.ownerName)
         try file.set("joining", joining ? "1" : nil)
         try file.set("readOnly", readOnly ? "1" : nil)
+        // Joining means the zone is there. Otherwise it is made once, and never again: if it goes missing
+        // later, someone removed the ledger from iCloud, and putting an empty zone back would hide that.
+        try file.set("zoneMade", joining ? "1" : nil)
         try file.set("role", role.rawValue)
         self.role = role
         zoneID = zone
@@ -193,13 +199,14 @@ final class CloudSync: CKSyncEngineDelegate {
     /// For a guest: gives up access to the shared ledger, keeping a copy.
     func leave() async throws {
         guard role == .guest, let database else { return }
-        let zone = zoneID
+        _ = try await database.deleteRecordZone(withID: zoneID)
         turnOff()
-        _ = try await database.deleteRecordZone(withID: zone)
     }
 
     func syncNow() async throws {
         try await engine?.fetchChanges()
+        // The engine drops changes that failed for a reason it can't solve, such as full storage.
+        queueEverything()
         try await engine?.sendChanges()
     }
 
@@ -258,12 +265,23 @@ final class CloudSync: CKSyncEngineDelegate {
             return Person(id: "\(index)", name: name.isEmpty ? identity.lookupInfo?.emailAddress ?? "Someone" : name, detail: detail)
         }
         if role == .guest, let me = share.currentUserParticipant {
+            let couldEdit = canEdit
             canEdit = me.permission == .readWrite
             try? file.set("readOnly", canEdit ? nil : "1")
+            if canEdit && !couldEdit { queueEverything() }
         }
     }
 
     // MARK: Sending
+
+    /// Everything iCloud does not have yet. Adding a change twice does no harm.
+    private func queueEverything() {
+        guard let engine else { return }
+        if role == .owner, !isJoining, (try? file.value("zoneMade")) == nil {
+            engine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
+        }
+        if let book = model.snapshot?.book { queue(file.pending(in: book)) }
+    }
 
     func bookChanged(from old: Book, to new: Book) { queue(file.pending(from: old, to: new)) }
 
@@ -278,10 +296,22 @@ final class CloudSync: CKSyncEngineDelegate {
     func nextRecordZoneChangeBatch(_ context: CKSyncEngine.SendChangesContext, syncEngine: CKSyncEngine) async -> CKSyncEngine.RecordZoneChangeBatch? {
         guard syncEngine === engine else { return nil }
         let scope = context.options.scope
-        let changes = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        var changes = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        // Undo can bring a row back before its deletion was sent.
+        if let book = model.snapshot?.book {
+            let undone = Set(changes.filter { change in
+                guard case .deleteRecord(let id) = change, let key = SyncKey(name: id.recordName) else { return false }
+                return file.pending(key, in: book) != .delete
+            })
+            if !undone.isEmpty {
+                syncEngine.state.remove(pendingRecordZoneChanges: Array(undone))
+                changes.removeAll { undone.contains($0) }
+            }
+        }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { id in
             if let record = await self.record(id) { return record }
-            // The row was deleted after its change was queued.
+            // The row was deleted after its change was queued, or iCloud's version has to be merged first,
+            // which queues it again.
             syncEngine.state.remove(pendingRecordZoneChanges: [.saveRecord(id)])
             return nil
         }
@@ -320,10 +350,12 @@ final class CloudSync: CKSyncEngineDelegate {
         do {
             switch event {
             case .stateUpdate(let update):
+                guard !lostRows else { break }
                 try file.set("engine", String(decoding: JSONEncoder().encode(update.stateSerialization), as: UTF8.self))
             case .accountChange(let change):
                 switch change.changeType {
-                case .signIn: break
+                // Also comes when an engine starts without state, and clears what was queued before it.
+                case .signIn: queueEverything()
                 case .signOut, .switchAccounts: turnOff(because: "The iCloud account on this Mac changed, so syncing stopped. Your ledger is still here.")
                 @unknown default: break
                 }
@@ -331,8 +363,14 @@ final class CloudSync: CKSyncEngineDelegate {
                 if changes.deletions.contains(where: { $0.zoneID == zoneID }) { cloudCopyIsGone() }
             case .fetchedRecordZoneChanges(let changes):
                 let records = changes.modifications.map(\.record).filter { $0.recordID.zoneID == zoneID }
-                try file.received(saved: records.compactMap(CloudSync.incoming),
-                                  deleted: changes.deletions.filter { $0.recordID.zoneID == zoneID }.compactMap { SyncKey(name: $0.recordID.recordName) })
+                let deleted = changes.deletions.map(\.recordID).filter { $0.zoneID == zoneID }
+                do {
+                    try file.received(saved: records.compactMap(CloudSync.incoming), deleted: deleted.compactMap { SyncKey(name: $0.recordName) })
+                } catch {
+                    lostRows = true
+                    throw error
+                }
+                if deleted.contains(where: { $0.recordName == CKRecordNameZoneWideShare }) { people = [] }
                 if let share = records.lazy.compactMap({ $0 as? CKShare }).first { show(share) }
             case .didFetchChanges:
                 try takeIn()
@@ -340,6 +378,7 @@ final class CloudSync: CKSyncEngineDelegate {
             case .sentRecordZoneChanges(let result):
                 try handle(result)
             case .sentDatabaseChanges(let result):
+                if result.savedZones.contains(where: { $0.zoneID == zoneID }) { try file.set("zoneMade", "1") }
                 if let failure = result.failedZoneSaves.first { problem = CloudSync.message(failure.error) }
             case .didSendChanges:
                 lastSync = Date()
@@ -357,10 +396,11 @@ final class CloudSync: CKSyncEngineDelegate {
 
     private func handle(_ result: CKSyncEngine.Event.SentRecordZoneChanges) throws {
         let saved = result.savedRecords.compactMap(CloudSync.incoming)
-        try file.sent(saved: saved, deleted: result.deletedRecordIDs.compactMap { SyncKey(name: $0.recordName) })
+        let deleted = result.deletedRecordIDs.compactMap { SyncKey(name: $0.recordName) }
+        try file.sent(saved: saved, deleted: deleted)
         problem = nil
 
-        var newer: [SyncFile.Incoming] = [], gone: [SyncKey] = [], retry = saved.map(\.key)
+        var newer: [SyncFile.Incoming] = [], gone: [SyncKey] = [], retry = saved.map(\.key) + deleted
         for failure in result.failedRecordSaves {
             guard let key = SyncKey(name: failure.record.recordID.recordName) else { continue }
             switch failure.error.code {
@@ -386,7 +426,7 @@ final class CloudSync: CKSyncEngineDelegate {
         }
         try file.received(saved: newer, deleted: gone)
         try takeIn()
-        // Also catches rows that were edited again while they were on their way.
+        // Also catches rows that were edited again, or brought back, while they were on their way.
         if let book = model.snapshot?.book { queue(file.pending(retry, in: book)) }
     }
 
