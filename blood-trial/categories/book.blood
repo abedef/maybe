@@ -1,0 +1,347 @@
+namespace categories
+
+/// What is recorded about one transaction.
+@derive(Eq, Show)
+pub struct Assignment {
+    pub transaction: i64
+    pub details: Details
+}
+
+/// All categories, tags, merchants and what they are assigned to, in memory. It makes every
+/// decision, so each place they are kept gives the same answers and refusals. Every change either
+/// happens in full or is refused before anything is touched.
+@derive(Eq, Show)
+pub struct Book {
+    pub categories: Vec<Category> = []
+    pub tags: Vec<Tag> = []
+    pub merchants: Vec<Merchant> = []
+    /// By transaction, at most one for each.
+    pub assignments: Vec<Assignment> = []
+    /// The transactions that exist, as far as a change needs to know.
+    pub transactions: Vec<i64> = []
+    /// The highest ids ever given out.
+    pub last_category: i64 = 0
+    pub last_tag: i64 = 0
+    pub last_merchant: i64 = 0
+}
+
+priv fn category_at(b: Book, id: CategoryId) -> u64 fails { Refusal } {
+    for i in 0..b.categories.len() {
+        if b.categories[i].id == id { return i }
+    }
+    fail .UnknownCategory { category: id }
+}
+
+priv fn tag_at(b: Book, id: TagId) -> u64 fails { Refusal } {
+    for i in 0..b.tags.len() {
+        if b.tags[i].id == id { return i }
+    }
+    fail .UnknownTag { tag: id }
+}
+
+priv fn merchant_at(b: Book, id: MerchantId) -> u64 fails { Refusal } {
+    for i in 0..b.merchants.len() {
+        if b.merchants[i].id == id { return i }
+    }
+    fail .UnknownMerchant { merchant: id }
+}
+
+/// By name whatever its case; names that only differ in case are still in a fixed order.
+priv fn by_name(a: str, b: str) -> Ordering {
+    std.text.cmp(std.text.lower(a), std.text.lower(b)).then(std.text.cmp(a, b))
+}
+
+pub fn Book.catalog(b: Book) -> Catalog {
+    let categories = b.categories.clone()
+    categories.sort_by { x, y => by_name(x.name, y.name) }
+    let tags = b.tags.clone()
+    tags.sort_by { x, y => by_name(x.name, y.name) }
+    let merchants = b.merchants.clone()
+    merchants.sort_by { x, y => by_name(x.name, y.name) }
+    let uses = [0u64 for _ in categories]
+    for a in b.assignments {
+        for i in 0..categories.len() {
+            if a.details.category == .Some(categories[i].id) { uses[i] += 1 }
+        }
+    }
+    Catalog { categories, uses, tags, merchants }
+}
+
+// ---- Text
+
+/// Whether a character is a space of any kind, or one that takes no room: Unicode's white space,
+/// and the zero-width space, joiners, word joiner and byte order mark.
+priv fn is_blank(c: u32) -> bool {
+    (c >= 0x09 && c <= 0x0d) || c == 0x20 || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200d)
+        || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x2060 || c == 0x3000 || c == 0xfeff
+}
+
+/// Whether a character draws nothing wherever it stands: a blank, a control character, a soft
+/// hyphen, a direction mark or a filler.
+priv fn shows_nothing(c: u32) -> bool {
+    is_blank(c) || c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0xad || c == 0x61c || c == 0x115f || c == 0x1160 || c == 0x180e
+        || c == 0x200e || c == 0x200f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2061 && c <= 0x206f) || c == 0x3164 || c == 0xffa0
+}
+
+/// A name, an icon or a note as kept: without the blanks around it, whichever kind they are.
+/// Blanks inside stay. `str.trim` only knows the ASCII ones.
+pub fn tidy(text: str) -> str {
+    let at: u64 = 0
+    let from = text.len()
+    let to: u64 = 0
+    for c in text.chars() {
+        let wide: u64 = if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        if !is_blank(c) {
+            if from == text.len() { from = at }
+            to = at + wide
+        }
+        at += wide
+    }
+    if from >= to { "" } else { text[from..to].clone() }
+}
+
+/// Whether nobody could see this text: it is empty, or made only of characters that draw nothing.
+pub fn unseen(text: str) -> bool {
+    for c in text.chars() {
+        if !shows_nothing(c) { return false }
+    }
+    true
+}
+
+// ---- Categories
+
+/// The category a draft describes, or why there cannot be one. `id` is the category being changed,
+/// or the one about to be created.
+priv fn settle(b: Book, id: CategoryId, draft: CategoryDraft) -> Category fails { Refusal } {
+    let name = tidy(draft.name)
+    if unseen(name) { fail .BlankName }
+    let icon = tidy(draft.icon)
+    if unseen(icon) { fail .BlankIcon }
+    let count: u64 = 0
+    for other in b.categories {
+        if other.id != id && other.name == name { fail .NameTaken { name } }
+        if other.parent == .Some(id) { count += 1 }
+    }
+    let color = draft.color
+    if draft.parent is .Some(above) {
+        if above == id { fail .OwnParent }
+        let parent: view Category = b.categories[category_at(b, above)?]
+        if parent.parent is .Some(_) { fail .TooDeep { parent: above } }
+        if count > 0 { fail .HasSubcategories { count } }
+        if parent.side != draft.side { fail .OtherSide { parent: parent.side } }
+        color = parent.color
+    }
+    Category { id, name, color, icon, side: draft.side, parent: draft.parent }
+}
+
+pub fn Book.create_category(mut b: Book, draft: CategoryDraft) -> Category fails { Refusal } {
+    let made = settle(b, CategoryId { n: b.last_category + 1 }, draft)?
+    b.last_category = made.id.n
+    b.categories.push(made.clone())
+    made
+}
+
+pub fn Book.edit_category(mut b: Book, id: CategoryId, draft: CategoryDraft) -> Category fails { Refusal } {
+    let at = category_at(b, id)?
+    let made = settle(b, id, draft)?
+    b.categories[at] = made.clone()
+    for c in mut b.categories {
+        if c.parent == .Some(id) {
+            c.color = made.color
+            c.side = made.side
+        }
+    }
+    made
+}
+
+pub fn Book.delete_category(mut b: Book, id: CategoryId, replacement: Option<CategoryId>) -> Deletion fails { Refusal } {
+    let at = category_at(b, id)?
+    if replacement is .Some(to) {
+        if to == id { fail .ReplacesItself }
+        let _ = category_at(b, to)?
+    }
+    let done = Deletion { transactions: 0, subcategories: 0 }
+    for a in mut b.assignments {
+        if a.details.category == .Some(id) {
+            a.details.category = replacement
+            done.transactions += 1
+        }
+    }
+    for c in mut b.categories {
+        if c.parent == .Some(id) {
+            c.parent = .None
+            done.subcategories += 1
+        }
+    }
+    drop_at(mut b.categories, at)
+    done
+}
+
+/// Removes one element, keeping the order of the rest. `at` is inside `xs`.
+priv fn drop_at<T>(mut xs: Vec<T>, at: u64) { let _ = (try xs.remove(at)).ok() }
+
+pub fn Book.add_defaults(mut b: Book) -> Vec<Category> fails { Refusal } {
+    let made: Vec<Category> = []
+    for draft in defaults() {
+        if !(b.categories.any { c => c.name == draft.name }) { made.push(b.create_category(draft)?) }
+    }
+    made
+}
+
+// ---- Tags
+
+priv fn settle_tag(b: Book, id: TagId, draft: TagDraft) -> Tag fails { Refusal } {
+    let name = tidy(draft.name)
+    if unseen(name) { fail .BlankName }
+    if (b.tags.any { t => t.id != id && t.name == name }) { fail .NameTaken { name } }
+    Tag { id, name, color: draft.color }
+}
+
+pub fn Book.create_tag(mut b: Book, draft: TagDraft) -> Tag fails { Refusal } {
+    let made = settle_tag(b, TagId { n: b.last_tag + 1 }, draft)?
+    b.last_tag = made.id.n
+    b.tags.push(made.clone())
+    made
+}
+
+pub fn Book.edit_tag(mut b: Book, id: TagId, draft: TagDraft) -> Tag fails { Refusal } {
+    let at = tag_at(b, id)?
+    let made = settle_tag(b, id, draft)?
+    b.tags[at] = made.clone()
+    made
+}
+
+pub fn Book.delete_tag(mut b: Book, id: TagId, replacement: Option<TagId>) -> u64 fails { Refusal } {
+    let at = tag_at(b, id)?
+    if replacement is .Some(to) {
+        if to == id { fail .ReplacesItself }
+        let _ = tag_at(b, to)?
+    }
+    let had: u64 = 0
+    for a in mut b.assignments {
+        if !a.details.tags.contains(id) { continue }
+        had += 1
+        let kept = [t for t in a.details.tags if t != id]
+        if replacement is .Some(to) { kept.push(to) }
+        a.details.tags = each_once(kept)
+    }
+    drop_at(mut b.tags, at)
+    had
+}
+
+/// The same tags in the order of their ids, without repeats.
+priv fn each_once(tags: [TagId]) -> Vec<TagId> {
+    let sorted: Vec<TagId> = [t for t in tags]
+    sorted.sort_by { x, y => x.n.cmp(y.n) }
+    let out: Vec<TagId> = []
+    for t in sorted {
+        if out.is_empty() || out[out.len() - 1] != t { out.push(t) }
+    }
+    out
+}
+
+// ---- Merchants
+
+priv fn settle_merchant(b: Book, id: MerchantId, typed: str) -> Merchant fails { Refusal } {
+    let name = tidy(typed)
+    if unseen(name) { fail .BlankName }
+    if (b.merchants.any { m => m.id != id && m.name == name }) { fail .NameTaken { name } }
+    Merchant { id, name }
+}
+
+pub fn Book.create_merchant(mut b: Book, name: str) -> Merchant fails { Refusal } {
+    let made = settle_merchant(b, MerchantId { n: b.last_merchant + 1 }, name)?
+    b.last_merchant = made.id.n
+    b.merchants.push(made.clone())
+    made
+}
+
+pub fn Book.rename_merchant(mut b: Book, id: MerchantId, name: str) -> Merchant fails { Refusal } {
+    let at = merchant_at(b, id)?
+    let made = settle_merchant(b, id, name)?
+    b.merchants[at] = made.clone()
+    made
+}
+
+pub fn Book.delete_merchant(mut b: Book, id: MerchantId) -> u64 fails { Refusal } {
+    let at = merchant_at(b, id)?
+    let had: u64 = 0
+    for a in mut b.assignments {
+        if a.details.merchant == .Some(id) {
+            a.details.merchant = .None
+            had += 1
+        }
+    }
+    drop_at(mut b.merchants, at)
+    had
+}
+
+// ---- Transactions
+
+/// Where a transaction's assignment is, or where it would go.
+priv fn place(b: Book, transaction: i64) -> (u64, bool) {
+    loop (lo: u64 = 0, hi: u64 = b.assignments.len()) {
+        if lo == hi { break (lo, lo < b.assignments.len() && b.assignments[lo].transaction == transaction) }
+        let mid = lo + (hi - lo) / 2
+        if b.assignments[mid].transaction < transaction { continue(mid + 1, hi) }
+        continue(lo, mid)
+    }
+}
+
+priv fn known(b: Book, transaction: i64) fails { Refusal } {
+    if !b.transactions.contains(transaction) { fail .UnknownTransaction { transaction } }
+}
+
+priv fn record(mut b: Book, transaction: i64, details: Details) {
+    let (at, there) = place(b, transaction)
+    if there {
+        b.assignments[at].details = details.clone()
+    } else {
+        // `at` is never past the end, so there is no failure to pass on.
+        let _ = (try b.assignments.insert(at, Assignment { transaction, details: details.clone() })).ok()
+    }
+}
+
+pub fn Book.assign(mut b: Book, transaction: i64, asked: Details) -> Details fails { Refusal } {
+    known(b, transaction)?
+    if asked.category is .Some(id) { let _ = category_at(b, id)? }
+    if asked.merchant is .Some(id) { let _ = merchant_at(b, id)? }
+    for id in asked.tags { let _ = tag_at(b, id)? }
+    let details = Details { category: asked.category, merchant: asked.merchant, tags: each_once(asked.tags), note: tidy(asked.note) }
+    record(mut b, transaction, details)
+    details
+}
+
+pub fn Book.categorize(mut b: Book, transactions: [i64], category: Option<CategoryId>) fails { Refusal } {
+    if category is .Some(id) { let _ = category_at(b, id)? }
+    for t in transactions { known(b, t)? }
+    for t in transactions { record(mut b, t, Details { category, ..b.details_of(t) }) }
+}
+
+pub fn Book.details_of(b: Book, transaction: i64) -> Details {
+    let (at, there) = place(b, transaction)
+    if there { b.assignments[at].details.clone() } else { Details {} }
+}
+
+pub fn Book.details(b: Book, transactions: [i64]) -> Vec<Details> { [b.details_of(t) for t in transactions] }
+
+pub fn Book.transactions_in(b: Book, id: CategoryId, reach: Reach) -> Vec<i64> fails { Refusal } {
+    let _ = category_at(b, id)?
+    let wanted: Vec<CategoryId> = [id]
+    if reach is .WithSubcategories {
+        for c in b.categories {
+            if c.parent == .Some(id) { wanted.push(c.id) }
+        }
+    }
+    [a.transaction for a in b.assignments if a.details.category is .Some(c) && wanted.contains(c)]
+}
+
+pub fn Book.transactions_tagged(b: Book, id: TagId) -> Vec<i64> fails { Refusal } {
+    let _ = tag_at(b, id)?
+    [a.transaction for a in b.assignments if a.details.tags.contains(id)]
+}
+
+pub fn Book.transactions_from(b: Book, id: MerchantId) -> Vec<i64> fails { Refusal } {
+    let _ = merchant_at(b, id)?
+    [a.transaction for a in b.assignments if a.details.merchant == .Some(id)]
+}

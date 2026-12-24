@@ -1,0 +1,116 @@
+/// Chooses one category, or none, from a list that opens under a button. A form keeps a
+/// `CategoryPicker`, draws it in a `v.scope`, and hands each `CategoryPick` to `update`.
+namespace categories.panel
+
+@derive(Eq, Show)
+pub struct CategoryPicker {
+    pub chosen: Option<categories.CategoryId> = .None
+    pub open: bool = false
+    pub filter: str = ""
+}
+
+@derive(Eq, Show)
+pub enum CategoryPick {
+    Toggle
+    Filter(str)
+    Choose(Option<categories.CategoryId>)
+}
+
+pub fn CategoryPicker.update(mut p: CategoryPicker, pick: CategoryPick) {
+    match pick {
+        .Toggle => {
+            p.open = !p.open
+            p.filter = ""
+        },
+        .Filter(text) => p.filter = text.clone(),
+        .Choose(id) => p = CategoryPicker { chosen: id },
+    }
+}
+
+/// The choices that match, as indexes: each top-level category followed by its subcategories. A
+/// subcategory whose parent is not one of the choices is listed like a top-level category.
+priv fn offered(choices: [categories.Category], filter: str) -> Vec<u64> {
+    let needle = categories.tidy(filter)
+    let out: Vec<u64> = []
+    for i in 0..choices.len() {
+        if parent_in(choices, choices[i]) is .Some(_) { continue }
+        if contains_fold(choices[i].name, needle) { out.push(i) }
+        for j in 0..choices.len() {
+            if choices[j].parent == .Some(choices[i].id) && contains_fold(choices[j].name, needle) { out.push(j) }
+        }
+    }
+    out
+}
+
+priv fn parent_in(choices: [categories.Category], x: categories.Category) -> Option<u64> {
+    for i in 0..choices.len() {
+        if x.parent == .Some(choices[i].id) { return .Some(i) }
+    }
+    .None
+}
+
+/// Draws the picker. `none` is what choosing nothing is called. The button is `picker/current`, the
+/// filter `picker/filter`, and the rows `picker/choices/none` and `picker/choices/choice` by position.
+pub fn draw_category_picker(p: CategoryPicker, choices: [categories.Category], none: str, dark: bool, mut v: ui.View<CategoryPick>) {
+    let k = look(dark)
+    let at: Option<u64> = .None
+    for i in 0..choices.len() {
+        if p.chosen == .Some(choices[i].id) { at = .Some(i) }
+    }
+    v.col("picker", ui.Box { gap: 4.0 }) { mut v =>
+        let closed = v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_pad_xy(10.0, 0.0).with_hover_border(k.quiet))
+        let name = if at is .Some(i) { choices[i].name.clone() } else { none.clone() }
+        // Rows are as high as their names need: a long one goes on to a second line, not out of the row.
+        v.row("current", ui.Box { min_h: 34.0, gap: 8.0, align: .Center, style: closed }) { mut v =>
+            v.on_click(.Toggle)
+            v.describe(if p.open { ui.EXPANDED } else { 0 }, name)
+            dot(mut v, if at is .Some(i) { choices[i].color } else { categories.UNCATEGORIZED }, 10.0)
+            v.text_box("name", short(name, NAME_CELLS), .Fill, .Hug, v.style(ink(k.text, 13.0)))
+            v.text_box("arrow", if p.open { "▴" } else { "▾" }, .Hug, .Hug, v.style(ink(k.quiet, 16.0)))
+        }
+        if !p.open { return }
+        let found = offered(choices, p.filter)
+        let all = categories.tidy(p.filter).is_empty()
+        v.field("filter", "Find a category", p.filter, ui.FieldSpec { style: field_style(p.filter, k, mut v) }) { move text => .Filter(move text) }
+        // Enter takes the first match, and nothing when there is no match or nothing was typed.
+        v.on_key(.Enter, ui.Mods {}, if all || found.is_empty() { .Toggle } else { .Choose(.Some(choices[found[0]].id)) })
+        v.on_key(.Escape, ui.Mods {}, .Toggle)
+        let menu = v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_pad_all(4.0))
+        let rows = found.len() + if all { 1 } else { 0 }
+        // A row is 28 points. The list grows to eight of them and then scrolls.
+        let height = std.num.clamp(rows, 1, 8).to_f32() * 28.0 + 8.0
+        v.scroll("choices", ui.Box { h: .Fixed(height), style: menu }) { mut v =>
+            if all {
+                let chosen = at is .None
+                v.row("none", ui.Box { min_h: 28.0, gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
+                    v.on_click(.Choose(.None))
+                    v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, none)
+                    dot(mut v, categories.UNCATEGORIZED, 10.0)
+                    v.text_box("name", none, .Fill, .Hug, v.style(ink(k.quiet, 13.0)))
+                }
+            } else if found.is_empty() {
+                v.text("nothing", "No category matches.", v.style(ink(k.quiet, 12.0).with_pad_xy(8.0, 6.0)))
+            }
+            for n in 0..found.len() {
+                let x: view categories.Category = choices[found[n]]
+                let above = parent_in(choices, x)
+                let chosen = at == .Some(found[n])
+                v.row_at("choice", n, ui.Box { min_h: 28.0, gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
+                    v.on_click(.Choose(.Some(x.id)))
+                    let under = if above is .Some(i) { "${x.name}, under ${choices[i].name}" } else { x.name.clone() }
+                    v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, under)
+                    // Indenting says enough while the parent is right above.
+                    if above is .Some(_) && all { v.spacer("indent", .Fixed(12.0), .Fixed(1.0)) }
+                    dot(mut v, x.color, 10.0)
+                    v.text_box("name", short(x.name, NAME_CELLS), .Fill, .Hug, v.style(ink(k.text, 13.0)))
+                    if above is .Some(i) && !all { v.text_box("under", short(choices[i].name, 14), .Hug, .Hug, v.style(ink(k.quiet, 11.0))) }
+                }
+            }
+        }
+    }
+}
+
+priv fn option_style(chosen: bool, k: Look) -> ui.Style {
+    let idle = ui.Style.plain().with_pad_xy(8.0, 0.0).with_radius(4.0).with_hover_bg(k.text.with_alpha(0.06))
+    if chosen { idle.with_bg(k.accent.with_alpha(0.16)) } else { idle }
+}

@@ -1,0 +1,180 @@
+/// The two pickers as a transaction form embeds them.
+namespace categories.panel
+
+test "the category picker opens under its button, finds, chooses and closes" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let at = category_at()
+        assert text(d, at.child("current").child("name")) == .Some("Uncategorized") && offers(d, at).is_empty()
+        press(mut d, at.child("current"))
+        assert offers(d, at) == ["(Uncategorized)", "Food", "- Bread", "- Fruit", "Pay", "Rent"] && d.scene.focused() == at.child("filter")
+        assert spoken(d, at.child("choices").child("none")).contains("selected") && spoken(d, at.child("choices").child("choice").index(2)).contains("Fruit, under Food")
+        press(mut d, at.child("choices").child("choice").index(2))
+        assert d.state.category == CategoryPicker { chosen: .Some(c(2)) }
+        assert text(d, at.child("current").child("name")) == .Some("Fruit") && offers(d, at).is_empty()
+
+        // By keyboard: what was typed finds a subcategory even when its parent does not match.
+        press(mut d, at.child("current"))
+        type_text(mut d, " BRE")
+        assert offers(d, at) == ["Bread < Food"]
+        key(mut d, .Enter)
+        assert d.state.category.chosen == .Some(c(3)) && !d.state.category.open
+
+        press(mut d, at.child("current"))
+        assert spoken(d, at.child("choices").child("choice").index(1)).contains("selected") && !spoken(d, at.child("choices").child("none")).contains("selected")
+        press(mut d, at.child("choices").child("none"))
+        assert d.state.category.chosen == .None
+    }
+}
+
+test "the category picker leaves the choice alone unless one is made" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let at = category_at()
+        d.state.category.chosen = .Some(c(4))
+        step(mut d)
+        for typed in ["zzz", ""] {
+            press(mut d, at.child("current"))
+            type_text(mut d, typed)
+            if typed == "zzz" { assert offers(d, at).is_empty() && text(d, at.child("choices").child("nothing")) is .Some(_) }
+            key(mut d, .Enter)
+            assert d.state.category == CategoryPicker { chosen: .Some(c(4)) }
+        }
+        press(mut d, at.child("current"))
+        type_text(mut d, "Food")
+        key(mut d, .Escape)
+        assert d.state.category == CategoryPicker { chosen: .Some(c(4)) }
+        // Opening it again starts from the whole list.
+        press(mut d, at.child("current"))
+        assert offers(d, at).len() == 6
+        // A category deleted meanwhile is shown as none.
+        categories.Categories.delete_category(c(4), .None)?
+        update_demo(mut d.state, .Panel(.Refresh), mut ui.Cmds.new<DemoMsg>())
+        settle(mut d)
+        assert text(d, at.child("current").child("name")) == .Some("Uncategorized")
+    }
+}
+
+test "a subcategory whose parent is not a choice is offered all the same" {
+    let b = stocked()?
+    let all = b.catalog().categories
+    let some = [x.clone() for x in all if x.id != c(1)]
+    assert [some[i].name.clone() for i in offered(some, "")] == ["Bread", "Fruit", "Pay", "Rent"]
+    assert [all[i].name.clone() for i in offered(all, "f")] == ["Food", "Fruit"]
+}
+
+test "tags are switched on and off, by clicks or by name and Enter" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let at = tags_at()
+        assert tag_rows(d) == ["Gift", "Trip"]
+        press(mut d, at.child("choices").child("tag").index(1))
+        assert tag_rows(d) == ["Gift", "+Trip"] && spoken(d, at.child("choices").child("tag").index(1)).contains("selected")
+        press(mut d, at.child("filter"))
+        type_text(mut d, "gi")
+        assert tag_rows(d) == ["Gift"]
+        key(mut d, .Enter)
+        assert tag_rows(d) == ["+Gift", "+Trip"] && d.state.tags.filter == "" && d.state.tags.chosen.len() == 2
+        press(mut d, at.child("choices").child("tag").index(1))
+        assert tag_rows(d) == ["+Gift", "Trip"]
+    }
+}
+
+test "a tag that is missing is created and chosen" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let at = tags_at()
+        press(mut d, at.child("filter"))
+        assert text(d, at.child("create")) is .None
+        type_text(mut d, "Work ")
+        assert tag_rows(d).is_empty() && text(d, at.child("create")) == .Some("Create tag \"Work\"")
+        send(mut d, .Key { key: .Enter, mods: ui.Mods {} })
+        assert d.state.tags.wanted == "Work" && d.state.tags.chosen.is_empty()
+        settle(mut d)
+        assert tag_rows(d) == ["Gift", "Trip", "+Work"] && d.state.tags.wanted == ""
+        assert categories.Categories.catalog()?.tags[2].color == categories.PALETTE[2]
+
+        // Part of a name in use can still be a tag of its own; a whole name cannot.
+        type_text(mut d, "Gif")
+        click(mut d, at.child("create"))
+        assert tag_rows(d) == ["+Gif", "Gift", "Trip", "+Work"]
+        press(mut d, at.child("filter"))
+        type_text(mut d, "Trip")
+        assert d.state.tags.filter == "Trip" && text(d, at.child("create")) is .None
+        let all = categories.Categories.catalog()?
+        assert d.state.tags.update(.Create, all) is .None && d.state.tags.chosen.contains(categories.TagId { n: 1 })
+        assert d.state.tags.update(.Create, all) is .None && d.state.tags.wanted == ""
+    }
+}
+
+test "a tag deleted elsewhere is let go of" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        for n in 0u64..2 { press(mut d, tags_at().child("choices").child("tag").index(n)) }
+        categories.Categories.delete_tag(categories.TagId { n: 1 }, .None)?
+        update_demo(mut d.state, .Panel(.Refresh), mut ui.Cmds.new<DemoMsg>())
+        settle(mut d)
+        assert d.state.tags.chosen == [categories.TagId { n: 2 }] && tag_rows(d) == ["+Gift"]
+    }
+}
+
+/// A no-break space and an ideographic space, which `str.trim` leaves alone.
+priv fn nbsp() -> str { std.text.from_utf8_slice([0xc2, 0xa0]) ?? "?" }
+priv fn wide() -> str { std.text.from_utf8_slice([0xe3, 0x80, 0x80]) ?? "?" }
+
+test "blanks of any kind around what was typed in a picker do not count" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let at = category_at()
+        assert nbsp().len() == 2 && wide().len() == 3
+        press(mut d, at.child("current"))
+        type_text(mut d, "${nbsp()}BRE${wide()}")
+        assert offers(d, at) == ["Bread < Food"]
+        key(mut d, .Enter)
+        assert d.state.category.chosen == .Some(c(3))
+        // Only blanks is nothing typed: the whole list, and Enter chooses nothing.
+        press(mut d, at.child("current"))
+        type_text(mut d, "${wide()}${nbsp()}")
+        assert offers(d, at).len() == 6
+        key(mut d, .Enter)
+        assert d.state.category == CategoryPicker { chosen: .Some(c(3)) }
+
+        let tags = tags_at()
+        press(mut d, tags.child("filter"))
+        type_text(mut d, wide())
+        assert tag_rows(d) == ["Gift", "Trip"] && text(d, tags.child("create")) is .None
+        key(mut d, .Enter)
+        assert d.state.tags.update(.Create, categories.Categories.catalog()?) is .None && d.state.tags.wanted == ""
+        assert categories.Categories.catalog()?.tags.len() == 2 && d.state.tags.chosen.is_empty()
+        d.state.tags.filter = ""
+        step(mut d)
+        type_text(mut d, "${nbsp()}Work${wide()}")
+        assert text(d, tags.child("create")) == .Some("Create tag \"Work\"")
+        key(mut d, .Enter)
+        assert tag_rows(d) == ["Gift", "Trip", "+Work"]
+        // The name of a tag there is, with blanks around it, is that tag.
+        type_text(mut d, "${wide()}Trip${nbsp()}")
+        assert tag_rows(d) == ["Trip"] && text(d, tags.child("create")) is .None
+    }
+}
+
+test "what nobody could see is not a name for a new tag" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        // A left-to-right mark, alone and between blanks.
+        let mark = std.text.from_utf8_slice([0xe2, 0x80, 0x8e]) ?? "?"
+        assert mark.len() == 3 && categories.tidy(mark) == mark
+        for typed in [mark.clone(), " $mark${wide()}"] {
+            d.state.tags.filter = ""
+            step(mut d)
+            press(mut d, tags_at().child("filter"))
+            type_text(mut d, typed)
+            assert text(d, tags_at().child("create")) is .None
+            assert d.state.tags.update(.Create, categories.Categories.catalog()?) is .None && d.state.tags.wanted == ""
+        }
+        d.state.tags.filter = ""
+        step(mut d)
+        type_text(mut d, "a$mark")
+        assert text(d, tags_at().child("create")) is .Some(_)
+    }
+}

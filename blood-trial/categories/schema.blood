@@ -1,0 +1,119 @@
+/// Categories, tags, merchants and assignments in the ledger's SQLite file.
+namespace categories
+
+/// Versions 100 to 199 belong to this package. They need the ledger's `entries` table. Deleting an
+/// entry there deletes what is recorded about it here. Forward only: never edit a step that has
+/// shipped, add one.
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 100, name: "categories, tags and merchants", up: """
+        CREATE TABLE categories (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+            color TEXT NOT NULL,
+            icon TEXT NOT NULL CHECK (icon <> ''),
+            side TEXT NOT NULL CHECK (side IN ('income', 'expense')),
+            parent_id INTEGER REFERENCES categories(id) CHECK (parent_id <> id)
+        ) STRICT;
+        CREATE TABLE tags (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+            color TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE merchants (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE CHECK (name <> '')
+        ) STRICT;
+        CREATE TABLE assignments (
+            entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+            category_id INTEGER REFERENCES categories(id),
+            merchant_id INTEGER REFERENCES merchants(id),
+            note TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX assignments_by_category ON assignments (category_id);
+        CREATE INDEX assignments_by_merchant ON assignments (merchant_id);
+        CREATE TABLE assignment_tags (
+            entry_id INTEGER NOT NULL REFERENCES assignments(entry_id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id),
+            PRIMARY KEY (entry_id, tag_id)
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX assignment_tags_by_tag ON assignment_tags (tag_id);
+        CREATE TABLE category_last_ids (
+            one INTEGER PRIMARY KEY CHECK (one = 1),
+            category INTEGER NOT NULL,
+            tag INTEGER NOT NULL,
+            merchant INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO category_last_ids (one, category, tag, merchant) VALUES (1, 0, 0, 0)
+        """ }]
+}
+
+@derive(Copy) pub struct ColorColumn { pub value: Color }
+@derive(Copy) pub struct SideColumn { pub value: Side }
+
+impl sql.FromVal for ColorColumn {
+    fn from_val(v: sql.Val) -> ColorColumn fails { sql.Error } {
+        let .Text(text) = v else { fail sql.Error.Decode }
+        ColorColumn { value: Color.parse(text) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for SideColumn {
+    fn from_val(v: sql.Val) -> SideColumn fails { sql.Error } {
+        let .Text(name) = v else { fail sql.Error.Decode }
+        for side in [Side.Income, .Expense] {
+            if side_name(side) == name { return SideColumn { value: side } }
+        }
+        fail sql.Error.Decode
+    }
+}
+
+priv fn side_name(s: Side) -> str {
+    match s { .Income => "income", .Expense => "expense" }
+}
+
+@derive(sql.Row)
+pub struct CategoryRow {
+    pub id: i64
+    pub name: str
+    pub color: ColorColumn
+    pub icon: str
+    pub side: SideColumn
+    pub parent_id: Option<i64>
+}
+
+@derive(sql.Row)
+pub struct TagRow {
+    pub id: i64
+    pub name: str
+    pub color: ColorColumn
+}
+
+@derive(sql.Row)
+pub struct MerchantRow {
+    pub id: i64
+    pub name: str
+}
+
+@derive(sql.Row)
+pub struct AssignmentRow {
+    pub entry_id: i64
+    pub category_id: Option<i64>
+    pub merchant_id: Option<i64>
+    pub note: str
+}
+
+@derive(Copy, sql.Row)
+pub struct AssignmentTagRow {
+    pub entry_id: i64
+    pub tag_id: i64
+}
+
+@derive(Copy, sql.Row)
+pub struct LastIdsRow {
+    pub category: i64
+    pub tag: i64
+    pub merchant: i64
+}
+
+@derive(Copy, sql.Row)
+pub struct IdRow { pub id: i64 }

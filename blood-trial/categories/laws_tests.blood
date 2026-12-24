@@ -1,0 +1,234 @@
+/// What holds after any sequence of requests, checked through the service alone.
+namespace categories
+
+/// The first rule that does not hold in `now`; empty when all do.
+priv fn broken(now: Seen) -> str {
+    let all: view Vec<Category> = now.catalog.categories
+    for i in 0..all.len() {
+        let x: view Category = all[i]
+        if unseen(x.name) || x.name != tidy(x.name) || unseen(x.icon) || x.icon != tidy(x.icon) { return "a name or icon is blank or has blanks around it" }
+        for j in 0..i {
+            if all[j].name == x.name || all[j].id == x.id { return "two categories share a name or id" }
+        }
+        if x.parent is .Some(p) {
+            let .Some(parent) = now.catalog.category(p) else { return "a parent does not exist" }
+            if parent.parent is .Some(_) { return "more than two levels" }
+            if parent.color != x.color || parent.side != x.side { return "a subcategory differs from its parent" }
+        }
+        if now.catalog.uses[i] != count(now, x.id) { return "a count is wrong" }
+    }
+    for d in now.details {
+        if d.category is .Some(id) && now.catalog.category(id) is .None { return "a transaction has a category that is gone" }
+        if d.merchant is .Some(id) && !(now.catalog.merchants.any { x => x.id == id }) { return "a transaction has a merchant that is gone" }
+        for i in 0..d.tags.len() {
+            if now.catalog.tag(d.tags[i]) is .None { return "a transaction has a tag that is gone" }
+            if i > 0 && d.tags[i - 1].n >= d.tags[i].n { return "tags are repeated or out of order" }
+        }
+    }
+    ""
+}
+
+priv fn count(s: Seen, id: CategoryId) -> u64 {
+    let n: u64 = 0
+    for d in s.details {
+        if d.category == .Some(id) { n += 1 }
+    }
+    n
+}
+
+priv fn holds_after_each(requests: [Request]) -> bool needs { Categories } fails { Refusal } {
+    let before = see()?
+    for r in requests {
+        let reply = answer(r.clone())
+        let now = see()?
+        if !broken(now).is_empty() { return false }
+        if reply is .Refused { .. } && now != before { return false }
+        if reply is .SavedUnread { .. } { return false }
+        before = move now
+    }
+    true
+}
+
+test "law: nothing points at what is gone, there are two levels, and a refusal changes nothing" {
+    verify.property(.{ name: "whole", seed: 11, trials: 400 }) { mut x =>
+        let requests = draw_session(mut x)
+        provide { Categories.Memory(stocked()) } { holds_after_each(requests) ?? false }
+    }
+}
+
+/// Whether deleting moved exactly the category's transactions and freed exactly its subcategories.
+priv fn deletes_cleanly(requests: [Request], id: CategoryId, to: Option<CategoryId>) -> bool needs { Categories } fails { Refusal } {
+    for r in requests { let _ = answer(r.clone()) }
+    let before = see()?
+    let done = Categories.delete_category(id, to) catch { _ => return see()? == before }
+    let now = see()?
+    let freed: u64 = 0
+    for was in before.catalog.categories {
+        if was.id == id { continue }
+        let mine = was.parent == .Some(id)
+        if mine { freed += 1 }
+        let expected = Category { parent: if mine { .None } else { was.parent }, ..was.clone() }
+        if !(now.catalog.category(was.id) is .Some(x) && x == expected) { return false }
+    }
+    for i in 0..now.details.len() {
+        let was = before.details[i].clone()
+        if was.category == .Some(id) { was.category = to }
+        if now.details[i] != was { return false }
+    }
+    now.catalog.categories.len() + 1 == before.catalog.categories.len()
+        && done == Deletion { transactions: count(before, id), subcategories: freed }
+        && now.catalog.tags == before.catalog.tags && now.catalog.merchants == before.catalog.merchants
+}
+
+test "law: deleting a category moves its transactions, frees its subcategories and touches nothing else" {
+    verify.property(.{ name: "delete", seed: 12, trials: 400 }) { mut x =>
+        let requests = draw_session(mut x)
+        let id = c(1 + x.pick(5).to_i64())
+        let to: Option<CategoryId> = if x.pick(3) == 0 { .None } else { .Some(c(1 + x.pick(5).to_i64())) }
+        provide { Categories.Memory(stocked()) } { deletes_cleanly(requests, id, to) ?? false }
+    }
+}
+
+test "the generated sessions exercise the laws" {
+    // So that a generator that stopped producing something would be noticed.
+    let kinds: Map<str, u64> = Map.new()
+    let deleted: u64 = 0
+    let moved: u64 = 0
+    for seed in 0u64..400 {
+        let x = std.tape.fresh(seed)
+        let requests = draw_session(mut x)
+        provide { Categories.Memory(stocked()) } {
+            let before = see()?
+            for r in requests {
+                match answer(r.clone()) {
+                    .Refused { why, .. } => {
+                        let name = match why {
+                            .UnknownCategory { .. } => "category", .UnknownTag { .. } => "tag", .UnknownMerchant { .. } => "merchant",
+                            .UnknownTransaction { .. } => "transaction", .BlankName => "blank", .BlankIcon => "icon", .NameTaken { .. } => "taken",
+                            .TooDeep { .. } => "deep", .HasSubcategories { .. } => "has", .OwnParent => "own", .OtherSide { .. } => "side",
+                            .ReplacesItself => "itself", .Unavailable { .. } => "unavailable",
+                        }
+                        kinds.insert(name.clone(), (kinds.lookup(name) ?? 0) + 1)
+                    },
+                    .Done { request, .. } => {
+                        if request is .DeleteCategory { id, .. } {
+                            deleted += 1
+                            if count(before, id) > 0 { moved += 1 }
+                        }
+                    },
+                    _ => {},
+                }
+                before = see()?
+            }
+        }
+    }
+    for name in ["category", "tag", "merchant", "transaction", "blank", "icon", "taken", "deep", "has", "own", "side", "itself"] {
+        assert (kinds.lookup(name) ?? 0) >= 5
+    }
+    assert !kinds.contains("unavailable") && deleted > 100 && moved > 50
+}
+
+test "law: a colour reads back as it was written, in either case" {
+    verify.property(.{ name: "color", seed: 13, trials: 400 }) { mut x =>
+        let rgb = x.pick(0x1000000).to_u32()
+        let text = Color { rgb }.to_text()
+        let read = Color.parse(text) ?? UNCATEGORIZED
+        let shouted = Color.parse(std.text.upper(text)) ?? UNCATEGORIZED
+        text.len() == 7 && read.to_rgb() == rgb && shouted == read
+    }
+}
+
+test "what is not a colour is refused" {
+    for bad in ["", "#", "tomato", "e99537", "#e9953", "#e995377", "#e9953g", "#e9953 ", "#é9953", "#E9:537", "#e9@537", "#e9/537", "#e9`537", "0e99537", "e995377", " e99537"] {
+        assert (try Color.parse(bad)).is_err()
+    }
+    assert Color.parse("#0a9Ff0")?.to_rgb() == 0x0a9ff0 && UNCATEGORIZED.to_text() == "#737373"
+}
+
+/// A no-break space, an ideographic space, a zero-width space and a byte order mark.
+priv fn nbsp() -> str { encode(0xa0) }
+priv fn wide() -> str { encode(0x3000) }
+priv fn zero() -> str { encode(0x200b) }
+priv fn bom() -> str { encode(0xfeff) }
+
+test "blanks of every kind are taken off names, icons and notes, and only from the ends" {
+    assert nbsp().len() == 2 && wide().len() == 3 && zero().len() == 3 && bom().len() == 3
+    let around = "${nbsp()} \t${wide()}${zero()}${bom()}"
+    assert tidy("") == "" && tidy(" \n") == "" && tidy(around) == "" && tidy(nbsp()) == ""
+    assert tidy("a") == "a" && tidy("${around}a") == "a" && tidy("a$around") == "a"
+    assert tidy("${around}é ${wide()}🍕$around") == "é ${wide()}🍕" && tidy("🍕") == "🍕" && tidy(" ünï ") == "ünï"
+    // Every blank there is, one at a time, on both ends and in the middle.
+    for c in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x200b, 0x200c, 0x200d, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff] {
+        let blank = encode(c)
+        assert (c, tidy("${blank}a${blank}b$blank")) == (c, "a${blank}b") && unseen(blank)
+    }
+    // Their neighbours are not blanks.
+    for c in [0x08u32, 0x0e, 0x1f, 0x21, 0x84, 0x86, 0x9f, 0xa1, 0x167f, 0x1681, 0x1fff, 0x200e, 0x2027, 0x202a, 0x202e, 0x2030, 0x205e, 0x2061, 0x2fff, 0x3001, 0xfefe, 0xff00] {
+        let other = encode(c)
+        assert (c, tidy("${other}a$other")) == (c, "${other}a$other")
+    }
+}
+
+/// Names, icons and notes with blanks that `str.trim` does not know.
+priv fn check_blanks() needs { Categories, std.test.Asserts } fails { Refusal } {
+    let around = "${nbsp()} \t${wide()}${zero()}${bom()}"
+    check_refused(.CreateCategory(expense(around, .None)), .BlankName)?
+    check_refused(.CreateCategory(expense(nbsp(), .None)), .BlankName)?
+    check_refused(.CreateCategory(expense(wide(), .None)), .BlankName)?
+    check_refused(.CreateCategory(CategoryDraft { icon: wide(), ..expense("x", .None) }), .BlankIcon)?
+    check_refused(.CreateTag(TagDraft { name: nbsp(), color: PALETTE[0] }), .BlankName)?
+    check_refused(.CreateMerchant { name: zero() }, .BlankName)?
+    assert Categories.create_category(CategoryDraft { icon: "${nbsp()}bus${wide()}", ..expense("${around}Food$around", .None) })? == Category { id: c(1), name: "Food", color: PALETTE[1], icon: "bus", side: .Expense, parent: .None }
+    check_refused(.CreateCategory(expense("${wide()}Food", .None)), .NameTaken { name: "Food" })?
+    check_refused(.EditCategory { id: c(1), draft: expense(nbsp(), .None) }, .BlankName)?
+    check_refused(.EditCategory { id: c(1), draft: CategoryDraft { icon: nbsp(), ..expense("Food", .None) } }, .BlankIcon)?
+    // A blank inside a name stays, and makes it another name.
+    assert Categories.create_category(expense("Fo${wide()}od", .None))?.name == "Fo${wide()}od"
+    assert Categories.create_tag(TagDraft { name: "${nbsp()}Trip", color: PALETTE[0] })?.name == "Trip"
+    check_refused(.CreateTag(TagDraft { name: "Trip${wide()}", color: PALETTE[0] }), .NameTaken { name: "Trip" })?
+    check_refused(.EditTag { id: t(1), draft: TagDraft { name: wide(), color: PALETTE[0] } }, .BlankName)?
+    assert Categories.create_merchant("Shop${bom()}")?.name == "Shop"
+    check_refused(.CreateMerchant { name: "${zero()}Shop" }, .NameTaken { name: "Shop" })?
+    check_refused(.RenameMerchant { id: m(1), name: bom() }, .BlankName)?
+    assert Categories.rename_merchant(m(1), "${wide()}Store${nbsp()}")?.name == "Store"
+    assert Categories.assign(1, Details { note: "${wide()} two  words ${nbsp()}" })?.note == "two  words"
+    assert Categories.details([1])?[0].note == "two  words"
+    assert Categories.assign(1, Details { note: around.clone() })?.note == ""
+    let shown = Categories.catalog()?
+    assert [x.name.clone() for x in shown.categories] == ["Food", "Fo${wide()}od"] && shown.tags[0].name == "Trip" && shown.merchants[0].name == "Store"
+}
+
+test "a name, icon or note made of blanks of any kind is blank, in memory" { provide { Categories.Memory(stocked()) } { check_blanks()? } }
+test "a name, icon or note made of blanks of any kind is blank, in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_blanks()? } }
+
+test "a name or icon nobody could see is blank, though a note may be anything" {
+    // Direction marks, a soft hyphen, fillers and control characters draw nothing, but they are not
+    // taken off the ends of text that has something to show: a mark there can change how it reads.
+    let mark = encode(0x200e)
+    for c in [0x00u32, 0x01, 0x1f, 0x7f, 0x80, 0x9f, 0xad, 0x61c, 0x115f, 0x1160, 0x180e, 0x200e, 0x200f, 0x202a, 0x202e, 0x2061, 0x2064, 0x2066, 0x2069, 0x206f, 0x3164, 0xffa0] {
+        let nothing = encode(c)
+        assert (c, unseen(nothing), unseen("$nothing $mark"), unseen("${nothing}a")) == (c, true, true, false)
+    }
+    for c in [0x21u32, 0x7e, 0xa1, 0xac, 0xae, 0x61b, 0x61d, 0x115e, 0x1161, 0x180d, 0x180f, 0x2010, 0x2030, 0x2070, 0x3163, 0x3165, 0xff9f, 0xffa1, 0x1f355] {
+        assert (c, unseen(encode(c))) == (c, false)
+    }
+    assert unseen("") && !unseen("a") && tidy("${mark}a$mark") == "${mark}a$mark"
+    provide { Categories.Memory(stocked()) } {
+        check_refused(.CreateCategory(expense(mark, .None)), .BlankName)?
+        check_refused(.CreateCategory(CategoryDraft { icon: encode(0xad), ..expense("x", .None) }), .BlankIcon)?
+        check_refused(.CreateTag(TagDraft { name: " ${encode(0x202e)} ", color: PALETTE[0] }), .BlankName)?
+        check_refused(.CreateMerchant { name: encode(0x3164) }, .BlankName)?
+        assert Categories.create_category(expense("a${mark}", .None))?.name == "a$mark"
+        assert Categories.assign(1, Details { note: mark.clone() })?.note == mark
+    }
+}
+
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "?" }
+
+/// One character as UTF-8.
+priv fn encode(c: u32) -> str {
+    if c < 0x80 { return utf8([c.to_u8()]) }
+    if c < 0x800 { return utf8([(0xc0 | (c >> 6)).to_u8(), (0x80 | (c & 0x3f)).to_u8()]) }
+    if c < 0x10000 { return utf8([(0xe0 | (c >> 12)).to_u8(), (0x80 | ((c >> 6) & 0x3f)).to_u8(), (0x80 | (c & 0x3f)).to_u8()]) }
+    utf8([(0xf0 | (c >> 18)).to_u8(), (0x80 | ((c >> 12) & 0x3f)).to_u8(), (0x80 | ((c >> 6) & 0x3f)).to_u8(), (0x80 | (c & 0x3f)).to_u8()])
+}

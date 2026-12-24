@@ -1,0 +1,69 @@
+namespace categories.panel
+
+/// `1 transaction`, `2 transactions`.
+priv fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
+
+/// What a screen reader calls each colour of `categories.PALETTE`.
+priv const COLOR_NAMES: [str; 10] = ["Orange", "Green", "Indigo", "Red", "Pink", "Purple", "Vermilion", "Sky", "Violet", "Mint"]
+
+pub fn refusal_text(r: categories.Refusal) -> str {
+    match r {
+        .UnknownCategory { .. } => "That category does not exist any more.",
+        .UnknownTag { .. } => "That tag does not exist any more.",
+        .UnknownMerchant { .. } => "That merchant does not exist any more.",
+        .UnknownTransaction { .. } => "That transaction does not exist any more.",
+        .BlankName => "Type a name.",
+        .BlankIcon => "Type the name of an icon, like shopping-cart.",
+        .NameTaken { name } => "There is already one called \"${short(name, NAME_CELLS)}\".",
+        .TooDeep { .. } => "The parent is a subcategory itself. Choose a top-level category.",
+        .HasSubcategories { .. } => "This category has subcategories, so it cannot become one.",
+        .OwnParent => "A category cannot be its own parent.",
+        .OtherSide { parent } => match parent {
+            .Income => "The parent is an income category, so this has to be one too.",
+            .Expense => "The parent is an expense category, so this has to be one too.",
+        },
+        .ReplacesItself => "Choose another one to take its place.",
+        .Unavailable { detail } => detail.clone(),
+    }
+}
+
+/// A name where it may take a few lines: whole when it is at most `cells` characters wide, else cut at
+/// the end with an ellipsis, between characters as a person sees them. Latin letters are one cell wide,
+/// most emoji and ideographs two.
+priv fn short(name: str, cells: u64) -> str { ui.tokens.fit(name, cells, .Right) }
+
+/// A name where there is one line of `room` points in `font`: as much of it as fits, measured as
+/// drawn, so wide letters and emoji get fewer.
+priv fn fitted<M>(mut v: ui.View<M>, name: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(name, font) <= room { return name.clone() }
+    loop (fits: u64 = 0, over: u64 = std.num.min(name.len(), 256)) {
+        if fits + 1 >= over { break short(name, fits) }
+        let mid = fits + (over - fits) / 2
+        if v.measure_text(short(name, mid), font) <= room { continue(mid, over) }
+        continue(fits, mid)
+    }
+}
+
+/// The first character of a name as a person sees it: a letter with its marks, or a whole emoji.
+priv fn initial(name: str) -> str {
+    // Cut to the width of the first character and an ellipsis, with something after it to cut off.
+    let longer = "$name  "
+    let wide = ui.tokens.cluster_width_with(name, 0, name.len(), .Unicode)
+    let head = ui.tokens.trim_with(longer, 0, longer.len(), wide + 1, .Right, .Unicode).head
+    if head > 0 && head <= name.len() { return name[0..head].clone() }
+    name[0..name.floor_char_boundary(first_len(name))].clone()
+}
+
+/// The length in bytes of the first character of a name, which is never empty.
+priv fn first_len(name: str) -> u64 {
+    let n: u64 = 1
+    while n < name.len() && !name.is_char_boundary(n) { n += 1 }
+    n
+}
+
+/// How wide a name may be in a list, a picker or a sentence, where it can go on to another line: four
+/// lines at most in the narrowest place, a subcategory's row in a panel 440 points wide.
+priv const NAME_CELLS: u64 = 40
+
+/// Whether `text` holds `needle`, whatever the case of either.
+priv fn contains_fold(text: str, needle: str) -> bool { std.text.lower(text).contains(std.text.lower(needle)) }

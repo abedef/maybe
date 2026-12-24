@@ -1,0 +1,44 @@
+namespace categories
+
+/// A colour as three bytes. Only `parse` and this package make one, so there is no colour that
+/// cannot be drawn.
+@derive(Copy, Eq, Show)
+pub struct Color { priv rgb: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct NotAColor {}
+
+/// What a person chooses from for categories and for tags, in Rails' order.
+pub const PALETTE: [Color; 10] = [
+    Color { rgb: 0xe99537 }, Color { rgb: 0x4da568 }, Color { rgb: 0x6471eb }, Color { rgb: 0xdb5a54 }, Color { rgb: 0xdf4e92 },
+    Color { rgb: 0xc44fe9 }, Color { rgb: 0xeb5429 }, Color { rgb: 0x61c9ea }, Color { rgb: 0x805dee }, Color { rgb: 0x6ad28a },
+]
+
+/// For a transaction without a category.
+pub const UNCATEGORIZED: Color = Color { rgb: 0x737373 }
+
+/// Reads `#e99537`, in either case.
+pub fn Color.parse(text: str) -> Color fails { NotAColor } {
+    if text.len() != 7 || text.byte(0) != '#' { fail NotAColor {} }
+    let rgb: u32 = 0
+    for i in 1..text.len() {
+        let c = text.byte(i)
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { fail NotAColor {} }
+        rgb = rgb * 16 + digit.to_u32()
+    }
+    Color { rgb }
+}
+
+/// Red, green and blue as `0xRRGGBB`.
+pub fn Color.to_rgb(c: Color) -> u32 { c.rgb }
+
+/// `#e99537`, always in lower case.
+pub fn Color.to_text(c: Color) -> str {
+    let out = "#"
+    for i in 0..6u32 {
+        let digit = ((c.rgb >> (20 - 4 * i)) & 15).to_u64()
+        let hex: view str = "0123456789abcdef"[digit..digit + 1]
+        out.push(hex)
+    }
+    out
+}

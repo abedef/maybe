@@ -1,0 +1,59 @@
+/// Calls as data. A window queues a `Request` and is later handed the `Reply`, so it never needs the
+/// service itself.
+namespace categories
+
+@derive(Eq, Show)
+pub enum Request {
+    Show
+    CreateCategory(CategoryDraft)
+    EditCategory { id: CategoryId, draft: CategoryDraft }
+    DeleteCategory { id: CategoryId, replacement: Option<CategoryId> }
+    AddDefaults
+    CreateTag(TagDraft)
+    EditTag { id: TagId, draft: TagDraft }
+    DeleteTag { id: TagId, replacement: Option<TagId> }
+    CreateMerchant { name: str }
+    RenameMerchant { id: MerchantId, name: str }
+    DeleteMerchant { id: MerchantId }
+    Assign { transaction: i64, details: Details }
+    Categorize { transactions: Vec<i64>, category: Option<CategoryId> }
+}
+
+/// The catalog in a reply is read after the request was carried out.
+@derive(Eq, Show)
+pub enum Reply {
+    Shown(Catalog)
+    Done { request: Request, catalog: Catalog }
+    /// Nothing changed.
+    Refused { request: Request, why: Refusal }
+    /// The change was saved, but reading everything back failed.
+    SavedUnread { request: Request, why: Refusal }
+}
+
+/// Carries out one request.
+pub fn answer(move request: Request) -> Reply needs { Categories } {
+    if request is .Show {
+        return try { Reply.Shown(Categories.catalog()?) } catch { why => Reply.Refused { request, why } }
+    }
+    let written = try change(request)
+    if written is .Err(why) { return Reply.Refused { request, why: why.clone() } }
+    try { Reply.Done { catalog: Categories.catalog()?, request } } catch { why => Reply.SavedUnread { request, why } }
+}
+
+priv fn change(request: Request) needs { Categories } fails { Refusal } {
+    match request {
+        .Show => {},
+        .CreateCategory(draft) => { let _ = Categories.create_category(draft)? },
+        .EditCategory { id, draft } => { let _ = Categories.edit_category(id, draft)? },
+        .DeleteCategory { id, replacement } => { let _ = Categories.delete_category(id, replacement)? },
+        .AddDefaults => { let _ = Categories.add_defaults()? },
+        .CreateTag(draft) => { let _ = Categories.create_tag(draft)? },
+        .EditTag { id, draft } => { let _ = Categories.edit_tag(id, draft)? },
+        .DeleteTag { id, replacement } => { let _ = Categories.delete_tag(id, replacement)? },
+        .CreateMerchant { name } => { let _ = Categories.create_merchant(name)? },
+        .RenameMerchant { id, name } => { let _ = Categories.rename_merchant(id, name)? },
+        .DeleteMerchant { id } => { let _ = Categories.delete_merchant(id)? },
+        .Assign { transaction, details } => { let _ = Categories.assign(transaction, details)? },
+        .Categorize { transactions, category } => Categories.categorize(transactions, category)?,
+    }
+}

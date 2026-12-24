@@ -1,0 +1,65 @@
+/// Colours, text styles and small parts. The colours are those of `screen/look.blood`, which are
+/// private there.
+namespace categories.panel
+
+priv struct Look {
+    theme: ui.tokens.Theme
+    bg: ui.Color
+    card: ui.Color
+    line: ui.Color
+    text: ui.Color
+    quiet: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    warn: ui.Color
+}
+
+priv fn look(dark: bool) -> Look {
+    if dark {
+        Look {
+            theme: .Dark, bg: rgb(0x16181c), card: rgb(0x23272d), line: rgb(0x353a42), text: rgb(0xeceef1), quiet: rgb(0x9aa2ad),
+            faint: rgb(0x6b737e), accent: rgb(0x5b9bf5), on_accent: rgb(0x0b1420), warn: rgb(0xff9c8a),
+        }
+    } else {
+        Look {
+            theme: .Light, bg: rgb(0xffffff), card: rgb(0xffffff), line: rgb(0xd5d9df), text: rgb(0x1b1f24), quiet: rgb(0x626b77),
+            faint: rgb(0xa3abb5), accent: rgb(0x1f66d1), on_accent: rgb(0xffffff), warn: rgb(0xb3261e),
+        }
+    }
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+priv fn ink(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.sized(size, ui.FACE_REGULAR)) }
+
+priv fn strong(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.sized(size, ui.FACE_SEMIBOLD)) }
+
+@derive(Copy, Eq) priv enum Weight { Primary, Danger, Plain, Quiet }
+
+/// What a button's label is set in. A label is one line: a name in it is cut with `fitted`.
+priv const BUTTON_FONT: ui.Font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+
+priv fn button<M>(mut v: ui.View<M>, key: str, label: str, weight: Weight, k: Look, move msg: M) {
+    let base = ui.Style.plain().with_font(BUTTON_FONT).with_radius(6.0).with_pad_xy(if weight is .Quiet { 8.0 } else { 14.0 }, 6.0)
+    let style = match weight {
+        .Primary => base.with_bg(k.accent).with_color(k.on_accent).with_hover_bg(k.accent.with_alpha(0.85)),
+        .Danger => base.with_bg(k.warn).with_color(k.on_accent).with_hover_bg(k.warn.with_alpha(0.85)),
+        .Plain => base.with_bg(k.card).with_color(k.text).with_border(1.0, k.line).with_hover_bg(k.text.with_alpha(0.06)),
+        .Quiet => base.with_bg(ui.Color.clear()).with_color(k.quiet).with_hover_bg(k.text.with_alpha(0.06)),
+    }
+    v.button_box(key, label, .Hug, .Fixed(if weight is .Quiet { 28.0 } else { 34.0 }), v.style(style), move msg)
+}
+
+/// An empty field shows its hint in the field's own colour, so the colour says which it is.
+priv fn field_style<M>(value: str, k: Look, mut v: ui.View<M>) -> ui.StyleId {
+    let base = ui.Style { caret_ink: .Some(k.text), ..ui.Style.plain() }
+    v.style(base.with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_color(if value.is_empty() { k.faint } else { k.text }))
+}
+
+/// A category's or tag's colour as a dot.
+priv fn dot<M>(mut v: ui.View<M>, color: categories.Color, size: f32) {
+    let style = v.style(ui.Style.plain().with_bg(rgb(color.to_rgb())).with_radius(size * 0.5))
+    v.rect("dot", ui.Box { w: .Fixed(size), h: .Fixed(size), style })
+    v.decorative()
+}

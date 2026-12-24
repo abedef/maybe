@@ -1,0 +1,249 @@
+/// One body of expectations, run against categories in memory and in SQLite.
+namespace categories
+
+/// A change that must be refused, and must change nothing.
+priv fn check_refused(request: Request, why: Refusal) needs { Categories, std.test.Asserts } fails { Refusal } {
+    let before = see()?
+    assert answer(request.clone()) == Reply.Refused { request: request.clone(), why: why.clone() }
+    assert see()? == before
+}
+
+priv fn check_categories() needs { Categories, std.test.Asserts } fails { Refusal } {
+    assert see()? == Seen { catalog: Catalog { categories: [], uses: [], tags: [], merchants: [] }, details: [Details {} for _ in ENTRIES] }
+
+    let food = Categories.create_category(CategoryDraft { name: "  Food ", color: color("#eb5429"), icon: " utensils ", side: .Expense, parent: .None })?
+    assert food == Category { id: c(1), name: "Food", color: color("#eb5429"), icon: "utensils", side: .Expense, parent: .None }
+    // A subcategory takes its parent's colour, whatever was asked for.
+    let fruit = Categories.create_category(expense("Fruit", .Some(c(1))))?
+    assert fruit == Category { id: c(2), name: "Fruit", color: color("#eb5429"), icon: "bus", side: .Expense, parent: .Some(c(1)) }
+    Categories.create_category(expense("bread", .Some(c(1))))?
+    let pay = Categories.create_category(CategoryDraft { name: "Pay", color: PALETTE[0], icon: "award", side: .Income, parent: .None })?
+    assert pay.side == .Income && pay.id == c(4)
+    Categories.create_category(expense("Rent; -- 'ünï'", .None))?
+    // Names that differ only in case are different names.
+    Categories.create_category(expense("food", .None))?
+
+    let shown = Categories.catalog()?
+    assert [x.name.clone() for x in shown.categories] == ["bread", "Food", "food", "Fruit", "Pay", "Rent; -- 'ünï'"]
+    let spending = shown.groups(.Expense)
+    assert [g.category.name.clone() for g in spending] == ["Food", "food", "Rent; -- 'ünï'"]
+    assert [s.name.clone() for s in spending[0].subcategories] == ["bread", "Fruit"] && spending[1].subcategories.is_empty()
+    assert [g.category.id for g in shown.groups(.Income)] == [c(4)]
+
+    let blank = CategoryDraft { name: " ", ..expense("x", .None) }
+    let plain = CategoryDraft { icon: " ", ..expense("x", .None) }
+    for (draft, why) in [
+        (blank, Refusal.BlankName),
+        (plain, .BlankIcon),
+        (expense(" Food", .None), .NameTaken { name: "Food" }),
+        (expense("Fruit", .None), .NameTaken { name: "Fruit" }),
+        (expense("Pears", .Some(c(2))), .TooDeep { parent: c(2) }),
+        (expense("Pears", .Some(c(99))), .UnknownCategory { category: c(99) }),
+        (expense("Bonus", .Some(c(4))), .OtherSide { parent: .Income }),
+    ] {
+        check_refused(.CreateCategory(draft.clone()), why)?
+        if !(why is .OtherSide { .. }) { check_refused(.EditCategory { id: c(5), draft: draft.clone() }, why)? }
+    }
+    check_refused(.EditCategory { id: c(99), draft: expense("x", .None) }, .UnknownCategory { category: c(99) })?
+    check_refused(.EditCategory { id: c(5), draft: expense("x", .Some(c(5))) }, .OwnParent)?
+    check_refused(.EditCategory { id: c(1), draft: expense("Food", .Some(c(5))) }, .HasSubcategories { count: 2 })?
+
+    // Colour and side reach the subcategories; the name may stay as it was.
+    let recoloured = CategoryDraft { name: "Food", color: PALETTE[3], icon: "apple", side: .Income, parent: .None }
+    assert Categories.edit_category(c(1), recoloured)?.color == PALETTE[3]
+    let after = Categories.catalog()?
+    for id in [c(1), c(2), c(3)] { assert after.category(id) is .Some(x) && x.color == PALETTE[3] && x.side == .Income }
+    assert after.category(c(2)) is .Some(x) && x.icon == "bus" && x.name == "Fruit"
+    assert after.category(c(6)) is .Some(x) && x.color == PALETTE[1] && x.side == .Expense
+    // A subcategory can move out, and under another parent.
+    assert Categories.edit_category(c(2), expense("Fruit", .None))?.parent == .None
+    let moved = Categories.edit_category(c(2), expense("Fruit", .Some(c(5))))?
+    assert moved.parent == .Some(c(5)) && moved.color == PALETTE[1]
+}
+
+priv fn check_assigning() needs { Categories, std.test.Asserts } fails { Refusal } {
+    Categories.create_category(expense("Food", .None))?
+    Categories.create_category(expense("Fruit", .Some(c(1))))?
+    Categories.create_category(expense("Rent", .None))?
+    for name in ["Trip", "Gift", "Work"] { Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })? }
+    assert Categories.create_merchant(" Corner Shop ")? == Merchant { id: m(1), name: "Corner Shop" }
+
+    let kept = Categories.assign(1, Details { category: .Some(c(1)), merchant: .Some(m(1)), tags: [t(3), t(1), t(3)], note: "  It's \"fine\"  " })?
+    assert kept == Details { category: .Some(c(1)), merchant: .Some(m(1)), tags: [t(1), t(3)], note: "It's \"fine\"" }
+    Categories.assign(5, Details { category: .Some(c(2)), tags: [t(2)] })?
+    Categories.assign(2, Details { note: "only a note" })?
+    // In the order asked, repeats included; nothing recorded and no such transaction look alike.
+    assert Categories.details([5, 1, 4, 77, 5])? == [
+        Details { category: .Some(c(2)), tags: [t(2)] }, kept.clone(), Details {}, Details {}, Details { category: .Some(c(2)), tags: [t(2)] },
+    ]
+    assert Categories.details([])?.is_empty()
+
+    // Only the category changes.
+    Categories.categorize([1, 4, 2], .Some(c(2)))?
+    assert Categories.details([1, 4, 2])? == [Details { category: .Some(c(2)), ..kept.clone() }, Details { category: .Some(c(2)) }, Details { category: .Some(c(2)), note: "only a note" }]
+    Categories.categorize([2], .None)?
+    Categories.categorize([1], .Some(c(1)))?
+    assert Categories.transactions_in(c(1), .Itself)? == [1]
+    assert Categories.transactions_in(c(1), .WithSubcategories)? == [1, 4, 5]
+    assert Categories.transactions_in(c(2), .WithSubcategories)? == [4, 5] && Categories.transactions_in(c(3), .WithSubcategories)?.is_empty()
+    assert Categories.transactions_tagged(t(2))? == [5] && Categories.transactions_tagged(t(3))? == [1]
+    assert Categories.transactions_from(m(1))? == [1]
+    let shown = Categories.catalog()?
+    assert (shown.uses_of(c(1)), shown.uses_of(c(2)), shown.uses_of(c(3)), shown.uses_of(c(99))) == (1, 2, 0, 0)
+
+    check_refused(.Assign { transaction: 77, details: Details {} }, .UnknownTransaction { transaction: 77 })?
+    check_refused(.Assign { transaction: 1, details: Details { category: .Some(c(9)) } }, .UnknownCategory { category: c(9) })?
+    check_refused(.Assign { transaction: 1, details: Details { merchant: .Some(m(9)) } }, .UnknownMerchant { merchant: m(9) })?
+    check_refused(.Assign { transaction: 1, details: Details { tags: [t(1), t(9)] } }, .UnknownTag { tag: t(9) })?
+    // All or none.
+    check_refused(.Categorize { transactions: [3, 77], category: .Some(c(3)) }, .UnknownTransaction { transaction: 77 })?
+    check_refused(.Categorize { transactions: [3], category: .Some(c(9)) }, .UnknownCategory { category: c(9) })?
+    assert (try Categories.transactions_in(c(9), .Itself)).err() == .Some(Refusal.UnknownCategory { category: c(9) })
+    assert (try Categories.transactions_tagged(t(9))).err() == .Some(Refusal.UnknownTag { tag: t(9) })
+    assert (try Categories.transactions_from(m(9))).err() == .Some(Refusal.UnknownMerchant { merchant: m(9) })
+
+    // Everything recorded can be taken back.
+    assert Categories.assign(1, Details {})? == Details {}
+    assert Categories.details([1])? == [Details {}] && Categories.transactions_tagged(t(1))?.is_empty()
+}
+
+priv fn check_deleting() needs { Categories, std.test.Asserts } fails { Refusal } {
+    Categories.create_category(CategoryDraft { color: PALETTE[5], ..expense("Food", .None) })?
+    Categories.create_category(expense("Fruit", .Some(c(1))))?
+    Categories.create_category(expense("Bread", .Some(c(1))))?
+    Categories.create_category(expense("Rent", .None))?
+    Categories.categorize([1, 2], .Some(c(1)))?
+    Categories.categorize([3], .Some(c(2)))?
+    Categories.categorize([4], .Some(c(4)))?
+    Categories.assign(5, Details { note: "left alone" })?
+
+    check_refused(.DeleteCategory { id: c(9), replacement: .None }, .UnknownCategory { category: c(9) })?
+    check_refused(.DeleteCategory { id: c(1), replacement: .Some(c(9)) }, .UnknownCategory { category: c(9) })?
+    check_refused(.DeleteCategory { id: c(1), replacement: .Some(c(1)) }, .ReplacesItself)?
+
+    // To a replacement: its own transactions move, its subcategories keep theirs and their colour.
+    assert Categories.delete_category(c(1), .Some(c(4)))? == Deletion { transactions: 2, subcategories: 2 }
+    let shown = Categories.catalog()?
+    assert [x.id for x in shown.categories] == [c(3), c(2), c(4)] && shown.uses == [0, 1, 3]
+    for x in shown.categories { assert x.parent == .None && x.color == if x.id == c(4) { PALETTE[1] } else { PALETTE[5] } }
+    // To nothing.
+    assert Categories.delete_category(c(4), .None)? == Deletion { transactions: 3, subcategories: 0 }
+    assert [d.category for d in Categories.details(entries())?] == [Option<CategoryId>.None, .None, .Some(c(2)), .None, .None]
+    assert Categories.details([5])? == [Details { note: "left alone" }]
+    // Neither the id nor a stale one comes back.
+    assert Categories.create_category(expense("Rent", .None))?.id == c(5)
+
+    for name in ["Trip", "Gift", "Work"] { Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })? }
+    Categories.assign(1, Details { tags: [t(1), t(2)] })?
+    Categories.assign(2, Details { tags: [t(1)] })?
+    Categories.assign(3, Details { tags: [t(2), t(3)] })?
+    check_refused(.DeleteTag { id: t(1), replacement: .Some(t(1)) }, .ReplacesItself)?
+    check_refused(.DeleteTag { id: t(1), replacement: .Some(t(9)) }, .UnknownTag { tag: t(9) })?
+    check_refused(.DeleteTag { id: t(9), replacement: .None }, .UnknownTag { tag: t(9) })?
+    // A transaction that already has the replacement has it once.
+    assert Categories.delete_tag(t(1), .Some(t(2)))? == 2
+    assert [d.tags.clone() for d in Categories.details([1, 2, 3])?] == [[t(2)], [t(2)], [t(2), t(3)]]
+    assert Categories.delete_tag(t(3), .None)? == 1
+    assert [d.tags.clone() for d in Categories.details([1, 2, 3])?] == [[t(2)], [t(2)], [t(2)]]
+    assert Categories.create_tag(TagDraft { name: "Trip", color: PALETTE[0] })?.id == t(4)
+
+    Categories.create_merchant("Shop")?
+    Categories.create_merchant("Bank")?
+    Categories.assign(1, Details { merchant: .Some(m(2)), note: "stays" })?
+    check_refused(.DeleteMerchant { id: m(9) }, .UnknownMerchant { merchant: m(9) })?
+    assert Categories.delete_merchant(m(2))? == 1 && Categories.details([1])? == [Details { note: "stays" }]
+    assert Categories.create_merchant("Bank")?.id == m(3)
+}
+
+priv fn check_tags_merchants_defaults() needs { Categories, std.test.Asserts } fails { Refusal } {
+    assert Categories.create_tag(TagDraft { name: " Trip ", color: PALETTE[7] })? == Tag { id: t(1), name: "Trip", color: PALETTE[7] }
+    Categories.create_tag(TagDraft { name: "gift", color: PALETTE[8] })?
+    assert Categories.edit_tag(t(1), TagDraft { name: "Voyage", color: PALETTE[2] })? == Tag { id: t(1), name: "Voyage", color: PALETTE[2] }
+    assert Categories.edit_tag(t(1), TagDraft { name: "Voyage", color: PALETTE[3] })?.color == PALETTE[3]
+    check_refused(.CreateTag(TagDraft { name: "", color: PALETTE[0] }), .BlankName)?
+    check_refused(.CreateTag(TagDraft { name: "gift ", color: PALETTE[0] }), .NameTaken { name: "gift" })?
+    check_refused(.EditTag { id: t(2), draft: TagDraft { name: "Voyage", color: PALETTE[0] } }, .NameTaken { name: "Voyage" })?
+    check_refused(.EditTag { id: t(9), draft: TagDraft { name: "x", color: PALETTE[0] } }, .UnknownTag { tag: t(9) })?
+
+    Categories.create_merchant("Shop")?
+    Categories.create_merchant("bank")?
+    assert Categories.rename_merchant(m(1), " Store ")? == Merchant { id: m(1), name: "Store" }
+    assert Categories.rename_merchant(m(1), "Store")?.name == "Store"
+    check_refused(.CreateMerchant { name: " " }, .BlankName)?
+    check_refused(.CreateMerchant { name: "bank" }, .NameTaken { name: "bank" })?
+    check_refused(.RenameMerchant { id: m(1), name: "bank" }, .NameTaken { name: "bank" })?
+    check_refused(.RenameMerchant { id: m(9), name: "x" }, .UnknownMerchant { merchant: m(9) })?
+    let shown = Categories.catalog()?
+    assert [x.name.clone() for x in shown.tags] == ["gift", "Voyage"] && [x.name.clone() for x in shown.merchants] == ["bank", "Store"]
+
+    // The defaults leave alone what has one of their names, and adding them twice adds nothing.
+    let mine = Categories.create_category(CategoryDraft { name: "Travel", color: PALETTE[9], icon: "ticket", side: .Income, parent: .None })?
+    let made = Categories.add_defaults()?
+    assert made.len() == 13 && !(made.any { x => x.name == "Travel" })
+    assert made[0].name == "Income" && made[0].side == .Income && made[0].id == c(2) && made[12].id == c(14)
+    assert Categories.add_defaults()?.is_empty()
+    let all = Categories.catalog()?
+    assert all.categories.len() == 14 && all.category(mine.id) is .Some(x) && x == mine
+    assert Categories.create_category(expense("Next", .None))?.id == c(15)
+}
+
+/// Names that differ only in case come in one order, whichever was made first.
+priv fn check_order() needs { Categories, std.test.Asserts } fails { Refusal } {
+    for name in ["food", "FOOD", "Food", "apple", "Zoo"] {
+        Categories.create_category(expense(name, .None))?
+        Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })?
+        Categories.create_merchant(name)?
+    }
+    let shown = Categories.catalog()?
+    let wanted = ["apple", "FOOD", "Food", "food", "Zoo"]
+    assert [x.name.clone() for x in shown.categories] == wanted && [x.name.clone() for x in shown.tags] == wanted && [x.name.clone() for x in shown.merchants] == wanted
+}
+
+test "contract: order of names in memory" { provide { Categories.Memory(stocked()) } { check_order()? } }
+test "contract: order of names in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_order()? } }
+
+test "contract: categories in memory" { provide { Categories.Memory(stocked()) } { check_categories()? } }
+test "contract: assigning in memory" { provide { Categories.Memory(stocked()) } { check_assigning()? } }
+test "contract: deleting in memory" { provide { Categories.Memory(stocked()) } { check_deleting()? } }
+test "contract: tags, merchants and defaults in memory" { provide { Categories.Memory(stocked()) } { check_tags_merchants_defaults()? } }
+
+test "contract: categories in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_categories()? } }
+test "contract: assigning in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_assigning()? } }
+test "contract: deleting in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_deleting()? } }
+test "contract: tags, merchants and defaults in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_tags_merchants_defaults()? } }
+
+/// A generated session done in full: every reply, and all there is to see after each.
+priv fn play(seed: u64) -> Vec<(Reply, Seen, Vec<i64>)> needs { Categories } fails { Refusal } {
+    let x = std.tape.fresh(seed)
+    let out: Vec<(Reply, Seen, Vec<i64>)> = []
+    for request in move draw_session(mut x) {
+        let reply = answer(move request)
+        let found: Vec<i64> = []
+        for id in 1..=4i64 {
+            found.append_move((Categories.transactions_in(c(id), .WithSubcategories) ?? [-1i64]))
+            found.append_move((Categories.transactions_tagged(t(id)) ?? [-1i64]))
+            found.append_move((Categories.transactions_from(m(id)) ?? [-1i64]))
+        }
+        out.push((reply, see()?, found))
+    }
+    out
+}
+
+/// Sessions `from` to `from + 9`: ten to a test, so that one that differs is quickly found again.
+priv fn check_alike(from: u64) needs { std.test.Asserts } fails { Refusal, sql.Error } {
+    for seed in from..from + 10 {
+        let memory = provide { Categories.Memory(stocked()) } { play(seed)? }
+        let file = provide { sql.sqlite.Memory, Categories.Sqlite } {
+            check_prepare()?
+            play(seed)?
+        }
+        assert (seed, memory) == (seed, file)
+    }
+}
+
+test "contract: both keep generated sessions alike, 1 of 6" { check_alike(0)? }
+test "contract: both keep generated sessions alike, 2 of 6" { check_alike(10)? }
+test "contract: both keep generated sessions alike, 3 of 6" { check_alike(20)? }
+test "contract: both keep generated sessions alike, 4 of 6" { check_alike(30)? }
+test "contract: both keep generated sessions alike, 5 of 6" { check_alike(40)? }
+test "contract: both keep generated sessions alike, 6 of 6" { check_alike(50)? }

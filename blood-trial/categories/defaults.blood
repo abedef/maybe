@@ -1,0 +1,38 @@
+namespace categories
+
+/// Icons a person chooses from. A category may have any other name for an icon: the default
+/// "Travel" has `plane`, which Rails does not offer either.
+pub const ICONS: [str; 41] = [
+    "bus", "circle-dollar-sign", "ambulance", "apple", "award", "baby", "battery", "lightbulb", "bed-single", "beer", "bluetooth",
+    "book", "briefcase", "building", "credit-card", "camera", "utensils", "cooking-pot", "cookie", "dices", "drama", "dog", "drill",
+    "drum", "dumbbell", "gamepad-2", "graduation-cap", "house", "hand-helping", "ice-cream-cone", "phone", "piggy-bank", "pill",
+    "pizza", "printer", "puzzle", "ribbon", "shopping-cart", "shield-plus", "ticket", "trees",
+]
+
+/// The icon of a category nobody chose one for.
+pub const PLAIN_ICON: str = "shapes"
+
+/// The categories Rails offers someone who has none.
+pub fn defaults() -> Vec<CategoryDraft> {
+    let out: Vec<CategoryDraft> = []
+    for (name, rgb, icon) in [
+        ("Income", 0xe99537u32, "circle-dollar-sign"),
+        ("Loan Payments", 0x6471eb, "credit-card"),
+        ("Fees", 0x6471eb, "credit-card"),
+        ("Entertainment", 0xdf4e92, "drama"),
+        ("Food & Drink", 0xeb5429, "utensils"),
+        ("Shopping", 0xe99537, "shopping-cart"),
+        ("Home Improvement", 0x6471eb, "house"),
+        ("Healthcare", 0x4da568, "pill"),
+        ("Personal Care", 0x4da568, "pill"),
+        ("Services", 0x4da568, "briefcase"),
+        ("Gifts & Donations", 0x61c9ea, "hand-helping"),
+        ("Transportation", 0xdf4e92, "bus"),
+        ("Travel", 0xdf4e92, "plane"),
+        ("Rent & Utilities", 0xdb5a54, "lightbulb"),
+    ] {
+        let side: Side = if name == "Income" { .Income } else { .Expense }
+        out.push(CategoryDraft { name: name.clone(), color: Color { rgb }, icon: icon.clone(), side, parent: .None })
+    }
+    out
+}

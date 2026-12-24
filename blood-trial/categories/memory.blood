@@ -1,0 +1,29 @@
+namespace categories
+
+priv fn shelve(move b: Book) -> Shared<Mutex<Book>> { Shared.new_mutex<Book>(move b) }
+
+/// Categories that last as long as their `provide` block. `Book.transactions` says which
+/// transactions there are.
+pub layer Categories.Memory(move start: Book): Categories {
+    let book: Shared<Mutex<Book>> = shelve(move start)
+
+    fn catalog() -> Catalog fails { Refusal } { book.with_mutex { b => b.catalog() } }
+    fn create_category(category: CategoryDraft) -> Category fails { Refusal } { book.with_mutex { b => b.create_category(category)? } }
+    fn edit_category(id: CategoryId, category: CategoryDraft) -> Category fails { Refusal } { book.with_mutex { b => b.edit_category(id, category)? } }
+    fn delete_category(id: CategoryId, replacement: Option<CategoryId>) -> Deletion fails { Refusal } {
+        book.with_mutex { b => b.delete_category(id, replacement)? }
+    }
+    fn add_defaults() -> Vec<Category> fails { Refusal } { book.with_mutex { b => b.add_defaults()? } }
+    fn create_tag(tag: TagDraft) -> Tag fails { Refusal } { book.with_mutex { b => b.create_tag(tag)? } }
+    fn edit_tag(id: TagId, tag: TagDraft) -> Tag fails { Refusal } { book.with_mutex { b => b.edit_tag(id, tag)? } }
+    fn delete_tag(id: TagId, replacement: Option<TagId>) -> u64 fails { Refusal } { book.with_mutex { b => b.delete_tag(id, replacement)? } }
+    fn create_merchant(name: str) -> Merchant fails { Refusal } { book.with_mutex { b => b.create_merchant(name)? } }
+    fn rename_merchant(id: MerchantId, name: str) -> Merchant fails { Refusal } { book.with_mutex { b => b.rename_merchant(id, name)? } }
+    fn delete_merchant(id: MerchantId) -> u64 fails { Refusal } { book.with_mutex { b => b.delete_merchant(id)? } }
+    fn assign(transaction: i64, details: Details) -> Details fails { Refusal } { book.with_mutex { b => b.assign(transaction, details)? } }
+    fn categorize(transactions: Vec<i64>, category: Option<CategoryId>) fails { Refusal } { book.with_mutex { b => b.categorize(transactions, category)? } }
+    fn details(transactions: Vec<i64>) -> Vec<Details> fails { Refusal } { book.with_mutex { b => b.details(transactions) } }
+    fn transactions_in(category: CategoryId, reach: Reach) -> Vec<i64> fails { Refusal } { book.with_mutex { b => b.transactions_in(category, reach)? } }
+    fn transactions_tagged(tag: TagId) -> Vec<i64> fails { Refusal } { book.with_mutex { b => b.transactions_tagged(tag)? } }
+    fn transactions_from(merchant: MerchantId) -> Vec<i64> fails { Refusal } { book.with_mutex { b => b.transactions_from(merchant)? } }
+}

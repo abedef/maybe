@@ -1,0 +1,190 @@
+namespace categories
+
+@derive(Copy, Eq, Show)
+pub struct CategoryId { pub n: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct TagId { pub n: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct MerchantId { pub n: i64 }
+
+/// What a category is counted as.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Side { Income, Expense }
+
+/// A category, or a subcategory when it has a parent. A subcategory's colour and side are always
+/// its parent's.
+@derive(Eq, Show)
+pub struct Category {
+    pub id: CategoryId
+    pub name: str
+    pub color: Color
+    /// The name of a Lucide icon, such as `shopping-cart`.
+    pub icon: str
+    pub side: Side
+    pub parent: Option<CategoryId>
+}
+
+/// A category as asked for, to create one or to change everything about one. Under a parent the
+/// colour is ignored and the side has to be the parent's.
+@derive(Eq, Show)
+pub struct CategoryDraft {
+    pub name: str
+    pub color: Color
+    pub icon: str
+    pub side: Side
+    pub parent: Option<CategoryId>
+}
+
+@derive(Eq, Show)
+pub struct Tag {
+    pub id: TagId
+    pub name: str
+    pub color: Color
+}
+
+@derive(Eq, Show)
+pub struct TagDraft {
+    pub name: str
+    pub color: Color
+}
+
+@derive(Eq, Show)
+pub struct Merchant {
+    pub id: MerchantId
+    pub name: str
+}
+
+/// What is recorded about one transaction beside its date and amount.
+@derive(Eq, Show)
+pub struct Details {
+    pub category: Option<CategoryId> = .None
+    pub merchant: Option<MerchantId> = .None
+    /// In the order of their ids, each once.
+    pub tags: Vec<TagId> = []
+    /// Empty when there is none.
+    pub note: str = ""
+}
+
+/// Every category, tag and merchant, each by name whatever its case.
+@derive(Eq, Show)
+pub struct Catalog {
+    pub categories: Vec<Category>
+    /// How many transactions each of `categories` is on, in the same order.
+    pub uses: Vec<u64>
+    pub tags: Vec<Tag>
+    pub merchants: Vec<Merchant>
+}
+
+/// A top-level category and what is under it.
+@derive(Eq, Show)
+pub struct Group {
+    pub category: Category
+    pub subcategories: Vec<Category>
+}
+
+/// What deleting a category did besides.
+@derive(Copy, Eq, Show)
+pub struct Deletion {
+    /// Transactions that went to the replacement, or were left uncategorized without one.
+    pub transactions: u64
+    /// Subcategories that became top-level categories, with their own transactions.
+    pub subcategories: u64
+}
+
+/// Which transactions count as a category's.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Reach { Itself, WithSubcategories }
+
+/// Everything that can be refused, wherever the categories are kept.
+@derive(Eq, Show)
+pub enum Refusal {
+    UnknownCategory { category: CategoryId }
+    UnknownTag { tag: TagId }
+    UnknownMerchant { merchant: MerchantId }
+    UnknownTransaction { transaction: i64 }
+    BlankName
+    BlankIcon
+    /// Another of the same sort has this name. Names that differ in case are different.
+    NameTaken { name: str }
+    /// The parent asked for is itself a subcategory.
+    TooDeep { parent: CategoryId }
+    /// A category with subcategories cannot become one.
+    HasSubcategories { count: u64 }
+    OwnParent
+    /// The parent asked for is on the other side.
+    OtherSide { parent: Side }
+    /// What is being deleted cannot also take its own place.
+    ReplacesItself
+    /// The categories could not be read or written.
+    Unavailable { detail: str }
+}
+
+/// The seam between categories, tags and merchants and everything that uses them. Transactions are
+/// named by their id in the ledger. A refused change changes nothing, and the id of something
+/// deleted is never given out again.
+pub service Categories {
+    fn catalog() -> Catalog fails { Refusal };
+    fn create_category(category: CategoryDraft) -> Category fails { Refusal };
+    /// Subcategories follow their parent's colour and side.
+    fn edit_category(id: CategoryId, category: CategoryDraft) -> Category fails { Refusal };
+    /// Its transactions go to `replacement`, or are left uncategorized without one.
+    fn delete_category(id: CategoryId, replacement: Option<CategoryId>) -> Deletion fails { Refusal };
+    /// Creates those of `DEFAULTS` whose name is not in use, and returns them.
+    fn add_defaults() -> Vec<Category> fails { Refusal };
+
+    fn create_tag(tag: TagDraft) -> Tag fails { Refusal };
+    fn edit_tag(id: TagId, tag: TagDraft) -> Tag fails { Refusal };
+    /// Its transactions get `replacement`, if there is one. Returns how many transactions had it.
+    fn delete_tag(id: TagId, replacement: Option<TagId>) -> u64 fails { Refusal };
+
+    fn create_merchant(name: str) -> Merchant fails { Refusal };
+    fn rename_merchant(id: MerchantId, name: str) -> Merchant fails { Refusal };
+    /// Returns how many transactions had it. They are left without a merchant.
+    fn delete_merchant(id: MerchantId) -> u64 fails { Refusal };
+
+    /// Replaces everything recorded about a transaction, and returns it as kept.
+    fn assign(transaction: i64, details: Details) -> Details fails { Refusal };
+    /// Changes only the category, of all these transactions or of none.
+    fn categorize(transactions: Vec<i64>, category: Option<CategoryId>) fails { Refusal };
+
+    /// What is recorded about each transaction, in the order asked. One that nothing is recorded
+    /// about, or that does not exist, has empty details.
+    fn details(transactions: Vec<i64>) -> Vec<Details> fails { Refusal };
+    /// The transactions of a category, by id.
+    fn transactions_in(category: CategoryId, reach: Reach) -> Vec<i64> fails { Refusal };
+    fn transactions_tagged(tag: TagId) -> Vec<i64> fails { Refusal };
+    fn transactions_from(merchant: MerchantId) -> Vec<i64> fails { Refusal };
+}
+
+pub fn Catalog.category(c: Catalog, id: CategoryId) -> Option<view Category> {
+    for i in 0..c.categories.len() {
+        if c.categories[i].id == id { return .Some(c.categories[i]) }
+    }
+    .None
+}
+
+pub fn Catalog.tag(c: Catalog, id: TagId) -> Option<view Tag> {
+    for i in 0..c.tags.len() {
+        if c.tags[i].id == id { return .Some(c.tags[i]) }
+    }
+    .None
+}
+
+/// How many transactions a category is on, leaving out its subcategories'.
+pub fn Catalog.uses_of(c: Catalog, id: CategoryId) -> u64 {
+    for i in 0..c.categories.len() {
+        if c.categories[i].id == id { return c.uses[i] }
+    }
+    0
+}
+
+/// The categories of one side as a person sees them.
+pub fn Catalog.groups(c: Catalog, side: Side) -> Vec<Group> {
+    [Group { category: top.clone(), subcategories: c.subcategories(top.id) } for top in c.categories if top.side == side && top.parent is .None]
+}
+
+pub fn Catalog.subcategories(c: Catalog, id: CategoryId) -> Vec<Category> {
+    [x.clone() for x in c.categories if x.parent == .Some(id)]
+}
