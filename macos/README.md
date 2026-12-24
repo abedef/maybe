@@ -2,7 +2,7 @@
 
 A native macOS version of the [Maybe](https://github.com/maybe-finance/maybe) personal finance app.
 Everything runs on your Mac: the calculations are written in Swift, the data is one SQLite file, and
-there is no server and no account. It needs macOS 14 or later.
+there is no server and no account. It needs macOS 27 or later.
 
 Perhaps is a fork of Maybe under the same [AGPLv3 license](../LICENSE). It is not affiliated with or
 endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so the app has its own name.
@@ -15,7 +15,7 @@ endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so 
 
 ## Build and run
 
-With Xcode 16 or its command line tools:
+With Xcode 27:
 
 ```sh
 cd macos
@@ -36,8 +36,19 @@ Two environment variables help while developing:
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-The only network requests are for exchange rates, to frankfurter.dev, and only when you use more than
-one currency. They hold currency codes and dates.
+Exchange rates come from frankfurter.dev, only when you use more than one currency. Those requests hold
+currency codes and dates.
+
+The chat is off until you turn it on. Then each question goes to Anthropic, together with the account names,
+balances, transactions, holdings and budgets that Claude looks up to answer it. Claude can read the ledger but
+not change it. Chats are saved in the ledger file.
+
+## Claude
+
+The app calls the Claude API through [App Attest](https://platform.claude.com/docs/en/manage-claude/app-attest):
+Apple confirms that a copy is genuine, and Anthropic gives it a short-lived token. There is no key in the app.
+This works only in a build signed by the team in `identity.sh`, and all of its use is billed to that team's
+Anthropic workspace. Other builds need the user's own API key, in Settings > Claude.
 
 ## How it is organized
 
@@ -51,7 +62,7 @@ As in the Rails app, a negative amount is money coming into an account.
 
 ## What is not here
 
-Bank connections through Plaid, the AI chat, sign-in and family sharing, billing, and the web API.
+Bank connections through Plaid, sign-in and family sharing, billing, and the web API.
 Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
 prices you enter.
 
@@ -68,4 +79,5 @@ prices you enter.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
   type column.
 - Search covers names, notes and merchants.
+- The chat uses Claude instead of OpenAI. It can also look up holdings and budgets.
 - Rules run on new and imported transactions, or when you ask.
