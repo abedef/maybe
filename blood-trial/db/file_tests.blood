@@ -115,6 +115,15 @@ test "a file from before ids were counted keeps its data and goes on from its hi
             assert ledger.Ledger.create_account(opening("New", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 3 }
             assert ledger.Ledger.add_transaction(moving(3, "2026-12-02", "x", .Inflow, "1"))?.id == 4
         }
+        // The highest ids count, not how many rows there are.
+        provide { sql.sqlite.Memory, Sqlite } {
+            sql.migrate(migrations().slice(0, 1))?
+            sql.exec("INSERT INTO accounts VALUES (7, 'Alone', 'checking', 'USD', 0, 20000)", [])?
+            sql.exec("INSERT INTO entries VALUES (9, 7, 20010, 'Pay', 1)", [])?
+            prepare()?
+            assert ledger.Ledger.create_account(opening("New", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 8 }
+            assert ledger.Ledger.add_transaction(moving(8, "2026-12-02", "x", .Inflow, "1"))?.id == 10
+        }
         // An old file with nothing in it starts from one.
         provide { sql.sqlite.Memory, Sqlite } {
             sql.migrate(migrations().slice(0, 1))?

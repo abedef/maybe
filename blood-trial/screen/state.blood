@@ -238,8 +238,13 @@ priv fn State.neighbour(s: State, id: ledger.AccountId) -> Option<ledger.Account
     .None
 }
 
-/// Opens the form on a transaction of the account on screen; see `edit_account`.
+/// Opens the form on a transaction of the account on screen; see `edit_account`. One that is open already keeps
+/// what was typed: a double click is two clicks.
 priv fn edit_row(mut s: State, id: i64, mut cmds: ui.Cmds<Msg>) {
+    if s.row_form.was is .Some(open) && open.id == id {
+        keep_row(mut s, mut cmds)
+        return
+    }
     let .Some(shown) = s.statement else { return }
     for t in shown.transactions {
         if t.id == id {
@@ -363,6 +368,7 @@ priv fn answered(mut s: State, reply: ledger.Reply, mut cmds: ui.Cmds<Msg>) {
             if s.awaits_account(.None) {
                 s.account_form = AccountForm {}
                 s.row_form = RowForm {}
+                s.entry_form.error = ""
                 s.filter = ""
                 s.limit = PAGE
                 s.selected = .None
@@ -387,6 +393,8 @@ priv fn answered(mut s: State, reply: ledger.Reply, mut cmds: ui.Cmds<Msg>) {
                 _ => changed(mut s, request, mut cmds),
             }
             s.notice = "Your change was saved. ${refusal_text(why)}"
+            // The account to show next was deleted elsewhere: find out what there is.
+            if why is .UnknownAccount { .. } { s.outbox.push(.Show { account: s.selected }) }
         },
     }
 }
@@ -410,6 +418,8 @@ priv fn leave(mut s: State, account: ledger.AccountId, next: Option<ledger.Accou
     s.selected = next
     s.statement = .None
     s.row_form = RowForm {}
+    // It was about the account that is gone.
+    s.entry_form.error = ""
     s.limit = PAGE
 }
 

@@ -5,6 +5,13 @@ priv const SIDEBAR: f32 = 290.0
 priv const PAD: f32 = 24.0
 priv const AXIS: f32 = 92.0
 priv const CHART_HEIGHT: f32 = 170.0
+/// The line of days under the plot, with its gap.
+priv const CHART_DAYS: f32 = 20.0
+/// The least heights of the form for a new transaction and of the one that edits, and what a line saying
+/// what is wrong adds to either.
+priv const ENTRY_HEIGHT: f32 = 54.0
+priv const EDIT_HEIGHT: f32 = 128.0
+priv const ERROR_HEIGHT: f32 = 32.0
 
 /// Where things are, for focus and for tests.
 pub fn side_id() -> ui.Id { ui.key("root").child("side") }
@@ -83,7 +90,7 @@ priv struct Question {
 
 /// Stands where the form was and asks before anything is deleted.
 priv fn confirm(mut v: ui.View<Msg>, key: str, q: Question, k: Look, move yes: Msg, move no: Msg) {
-    v.col(key, ui.Box { gap: 12.0 }) { mut v =>
+    v.col(key, ui.Box { min_h: EDIT_HEIGHT, gap: 12.0 }) { mut v =>
         v.text("question", q.text, v.style(strong(k.text, 15.0)))
         v.text("warning", "This cannot be undone.", v.style(ink(k.quiet, 13.0)))
         if !q.error.is_empty() { v.text("error", q.error, v.style(ink(k.warn, 13.0))) }
@@ -171,7 +178,7 @@ priv fn account_form(f: AccountForm, closable: bool, k: Look, mut v: ui.View<Msg
         labelled(mut v, "name", Field { caption: "Name", hint: "Everyday checking", value: f.name.clone() }, k, .SubmitAccount) { move text => .AccountName(move text) }
         v.col("kind", ui.Box { gap: 5.0 }) { mut v =>
             v.text("caption", "Kind", v.style(ink(k.quiet, 11.5)))
-            ui.kit.segments(mut v, "choice", names, chosen, 600.0, k.theme) { i => .AccountKind(ledger.KINDS[i]) }
+            ui.kit.segments(mut v, "choice", names, chosen, std.f32.min(600.0, v.width() - SIDEBAR - 2.0 * PAD), k.theme) { i => .AccountKind(ledger.KINDS[i]) }
         }
         labelled(mut v, "opening", Field { caption: if owed { "Amount owed when it opened, USD" } else { "Opening balance, USD" }, hint: "0.00", value: f.opening.clone(), width: .Fixed(240.0) }, k, .SubmitAccount) { move text => .AccountOpening(move text) }
         labelled(mut v, "opened", Field { caption: "Opening date", hint: "YYYY-MM-DD", value: f.opened.clone(), width: .Fixed(240.0) }, k, .SubmitAccount) { move text => .AccountOpened(move text) }
@@ -198,7 +205,7 @@ priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.V
         }
         button(mut v, "edit", "Edit account", .Plain, k, .EditAccount)
     }
-    chart(statement.history, k, mut v)
+    chart(statement.history, chart_height(s), k, mut v)
     if account.kind.takes_transactions() {
         if s.row_form.was is .Some(was) { row_form(s.row_form, was, k, mut v) } else { entry_form(s.entry_form, k, mut v) }
     } else {
@@ -217,6 +224,15 @@ priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.V
     transactions(s, statement, matching, k, mut v)
 }
 
+/// The plot gives up the room that a form or its error takes. The list then never moves, and the second click of a
+/// double click cannot open a different transaction from the first.
+priv fn chart_height(s: State) -> f32 {
+    let editing = s.row_form.was is .Some(_)
+    // The question has room for its error.
+    let wrong = if editing { !s.row_form.deleting && !s.row_form.fields.error.is_empty() } else { !s.entry_form.error.is_empty() }
+    CHART_HEIGHT - (if editing { EDIT_HEIGHT - ENTRY_HEIGHT } else { 0.0 }) - (if wrong { ERROR_HEIGHT } else { 0.0 })
+}
+
 /// How many transactions are dated after today, which the balance counts and the chart does not.
 priv fn later(statement: ledger.Statement, today: Option<ledger.Day>) -> u64 {
     let .Some(now) = today else { return 0 }
@@ -228,7 +244,7 @@ priv fn later(statement: ledger.Statement, today: Option<ledger.Day>) -> u64 {
 }
 
 priv fn entry_form(f: EntryForm, k: Look, mut v: ui.View<Msg>) {
-    v.row("entry", ui.Box { gap: 10.0, align: .End }) { mut v =>
+    v.row("entry", ui.Box { min_h: ENTRY_HEIGHT, gap: 10.0, align: .End }) { mut v =>
         entry_fields(f, .SubmitEntry, k, mut v, { move text => .EntryDay(move text) }, { move text => .EntryName(move text) }, { move text => .EntryAmount(move text) }, { flow => .EntryFlow(flow) })
         button(mut v, "add", "Add", .Main, k, .SubmitEntry)
     }
@@ -254,7 +270,8 @@ priv fn row_form(r: RowForm, was: ledger.Transaction, k: Look, mut v: ui.View<Ms
         confirm(mut v, "edit", Question { text, label: "Delete transaction", error: r.fields.error.clone() }, k, .DeleteRow, .KeepRow)
         return
     }
-    v.col("edit", ui.Box { gap: 10.0 }) { mut v =>
+    let room = EDIT_HEIGHT + if r.fields.error.is_empty() { 0.0 } else { ERROR_HEIGHT }
+    v.col("edit", ui.Box { min_h: room, gap: 10.0 }) { mut v =>
         v.text("title", "Edit transaction", v.style(strong(k.text, 15.0)))
         v.row("entry", ui.Box { gap: 10.0, align: .End }) { mut v =>
             entry_fields(r.fields, .SubmitRow, k, mut v, { move text => .RowDay(move text) }, { move text => .RowName(move text) }, { move text => .RowAmount(move text) }, { flow => .RowFlow(flow) })

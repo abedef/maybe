@@ -40,5 +40,7 @@ newer than this program's is opened without complaint, so do not go back to an o
 compares every answer of the two on 40 generated sessions of additions and 60 of every kind of change.
 `file_tests.blood` closes and reopens a real file, opens one made with migration 1 alone, and makes the
 second statement of a change fail to see the first one undone.
-Before edits and deletes existed, killing the program with `kill -9` while it wrote was tried by hand six times: every transaction it had
-reported as saved was in the file, and `integrity_check` said ok. Power loss was not tested.
+Tried by hand, not a test here: a small program that creates, adds, edits and deletes without pause was stopped with
+`kill -9` 40 times on one file, and the file read with the `sqlite3` command each time. All 15,193 changes it had reported
+were there, at most one more was, in full, no entry was without its account, no id came twice, and `integrity_check` said
+ok. Two such programs running on one file for 8 seconds never gave out the same id. Power loss was not tested.

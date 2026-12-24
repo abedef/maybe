@@ -20,7 +20,8 @@ priv fn open_desk() -> screen.Desk needs { ledger.Ledger } {
 priv fn retype(mut d: screen.Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
     assert d.click(field)
     d.press(.End, ui.Mods {})
-    for _ in 0u64..12 { d.press(.Backspace, ui.Mods {}) }
+    // What it shows, which is a hint when it holds nothing.
+    for _ in 0..(d.text(field) ?? "").len() { d.press(.Backspace, ui.Mods {}) }
     for i in 0..text.len() {
         let key: view str = text[i..i + 1]
         d.type_text("$key")

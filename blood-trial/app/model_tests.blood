@@ -100,10 +100,11 @@ priv fn row_of(m: Model, n: u64) -> u64 {
     above
 }
 
-test "generated sessions with edits and deletes show what a count of cents says" {
+/// Sessions of thirty steps, on the seeds from `first` to before `end`.
+priv fn edit_and_delete(first: u64, end: u64) needs { std.test.Asserts } fails { sql.Error, NotFound } {
     let today = day().to_number()
     let done: u64 = 0
-    for seed in 100u64..106 {
+    for seed in first..end {
         let t = std.tape.fresh(seed)
         provide { sql.sqlite.Memory, db.Sqlite } {
             db.prepare()?
@@ -175,5 +176,175 @@ test "generated sessions with edits and deletes show what a count of cents says"
             }
         }
     }
-    assert done > 60
+    assert done > 30
+}
+
+// In two halves, as a test has 30 seconds and an unoptimised build on a busy machine can need them.
+test "generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(100, 103)? }
+
+test "more generated sessions with edits and deletes show what a count of cents says" { edit_and_delete(103, 106)? }
+
+/// What each transaction of a `Model` is called, in the order of `moved`.
+priv struct Named { model: Model, names: Vec<str> }
+
+/// The list as it should read, `date | name | amount` a row, by hand, with each row's place in `moved`.
+priv fn listed(a: Named, filter: str) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for place in 0..a.names.len() {
+        for n in 0..a.names.len() {
+            if row_of(a.model, n) == place && a.names[n].contains(filter) {
+                let m = a.model.moved[n]
+                let day = ledger.Day.from_number(m.day) ?? ledger.Day.EPOCH
+                out.push(("${screen.day_text(day)} | ${a.names[n]} | ${cents_text(m.cents, true)}", n))
+            }
+        }
+    }
+    out
+}
+
+priv fn check_all(d: screen.Desk, kept: [Named], at: u64, filter: str, today: i64) needs { std.test.Asserts } {
+    let accounts = d.accounts()
+    assert accounts.len() == kept.len()
+    let net: i64 = 0
+    for i in 0..kept.len() {
+        let all = kept[i].model.cents_on(std.i64.MAX)
+        net += if owed(kept[i].model) { -all } else { all }
+        assert accounts[i].ends_with("| ${cents_text(all, true)}")
+    }
+    assert d.text(screen.net_worth_id()) == .Some(cents_text(net, true))
+    if kept.is_empty() { return }
+    assert d.text(screen.balance_id()) == .Some(cents_text(kept[at].model.cents_on(std.i64.MAX), true))
+    if !(kept[at].model.kind is .Property) { assert d.rows() == [r.0.clone() for r in listed(kept[at], filter)] }
+    let .Some(statement) = d.state.statement else { assert false; return }
+    for h in statement.history { assert h.balance.to_units() == kept[at].model.cents_on(h.day.to_number()) * 100 }
+}
+
+/// Things a user leaves half done: a filter, an edit given up or walked away from, a refresh in the middle of one.
+priv fn wander(first: u64, end: u64) needs { std.test.Asserts, std.sys.Host } fails { sql.Error, NotFound, std.sys.IoError } {
+    let today = day().to_number()
+    let names = ["tea", "rent", "fuel"]
+    let saved: u64 = 0
+    let hidden: u64 = 0
+    let dir = std.test.TempDir.with_prefix("maybe")?
+    defer std.test.TempDir.close_quiet(move dir)
+    for seed in first..end {
+        let t = std.tape.fresh(seed)
+        let kept: Vec<Named> = []
+        let path = "${dir.path()}/$seed.db"
+        provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            db.prepare()?
+            let d = open_desk()
+            let filter = ""
+            let at: u64 = 0
+            for step in 0u64..45 {
+                let op = if kept.is_empty() || step < 3 { 0 } else { t.pick(14) }
+                let on = today - t.int_span(0, 100)
+                let cents = t.int_span(1, 400_000) * if t.pick(2) == 0 { 1 } else { -1 }
+                let flow: ledger.Flow = if cents > 0 { .Inflow } else { .Outflow }
+                let size = cents_text(if cents < 0 { -cents } else { cents }, false)
+                let name = names[t.pick(3)]
+                if op == 0 && kept.len() < 5 {
+                    if !d.state.account_form.open { d.press(.Char { ch: 'n' }, ui.Mods { cmd: true }) }
+                    let m = Model { kind: ledger.KINDS[t.pick(6)], opened: today - t.int_span(100, 130), opening: cents, moved: [] }
+                    retype(mut d, screen.account_field("name"), "Account")
+                    assert d.click(screen.kind_id(m.kind))
+                    retype(mut d, screen.account_field("opening"), cents_text(cents, false))
+                    retype(mut d, screen.account_field("opened"), date_text(m.opened))
+                    press(mut d, screen.create_id())
+                    kept.push(Named { model: m, names: [] })
+                    at = kept.len() - 1
+                    // A new account is shown in full.
+                    filter = ""
+                } else if op == 1 {
+                    press(mut d, screen.edit_account_id())
+                    press(mut d, screen.account_button("delete"))
+                    press(mut d, screen.account_button("confirm"))
+                    let _ = kept.remove(at)?
+                    at = if kept.is_empty() { 0 } else { std.num.min(at, kept.len() - 1) }
+                } else if op == 2 {
+                    press(mut d, screen.edit_account_id())
+                    let kind = ledger.KINDS[t.pick(6)]
+                    assert d.click(screen.kind_id(kind))
+                    press(mut d, screen.account_button("save"))
+                    if kind is .Property && !kept[at].names.is_empty() {
+                        assert d.state.account_form.error.contains("Property accounts do not take any")
+                        press(mut d, screen.account_button("cancel"))
+                    } else { kept[at].model.kind = kind }
+                } else if op == 3 {
+                    at = t.pick(kept.len())
+                    press(mut d, screen.account_id(at))
+                } else if !(kept[at].model.kind is .Property) {
+                    let shown = listed(kept[at], filter)
+                    if op == 4 || op == 5 {
+                        filter = ["", "rent", "tea"][t.pick(3)].clone()
+                        retype(mut d, screen.filter_id(), filter)
+                    } else if op < 8 || shown.is_empty() {
+                        // An edit that was not finished stands where new ones are typed.
+                        if d.state.row_form.was is .Some(_) { press(mut d, screen.row_button("cancel")) }
+                        add(mut d, date_text(on), name, size, flow)
+                        kept[at].model.moved.push(Moved { day: on, cents })
+                        kept[at].names.push(name.clone())
+                    } else {
+                        // As far down as the window shows without scrolling.
+                        let row = t.pick(std.num.min(shown.len(), 8))
+                        let n = shown[row].1
+                        press(mut d, screen.row_id(row))
+                        if op == 8 {
+                            press(mut d, screen.row_button("delete"))
+                            if t.pick(3) == 0 { press(mut d, screen.row_button("keep")) } else {
+                                press(mut d, screen.row_button("confirm"))
+                                let _ = kept[at].model.moved.remove(n)?
+                                let _ = kept[at].names.remove(n)?
+                            }
+                        } else {
+                            retype(mut d, screen.row_field("day"), date_text(on))
+                            retype(mut d, screen.row_field("name"), name)
+                            screen.update(mut d.state, .Refresh, mut ui.Cmds.new<screen.Msg>())
+                            answer_all(mut d)
+                            retype(mut d, screen.row_field("amount"), size)
+                            assert d.click(screen.row_flow_id(flow))
+                            match t.pick(5) {
+                                0 => press(mut d, screen.row_button("cancel")),
+                                1 => {
+                                    at = (at + 1) % kept.len()
+                                    press(mut d, screen.account_id(at))
+                                },
+                                _ => {
+                                    press(mut d, screen.row_button("save"))
+                                    kept[at].model.moved[n] = Moved { day: on, cents }
+                                    kept[at].names[n] = name.clone()
+                                    saved += 1
+                                    if !name.contains(filter) { hidden += 1 }
+                                },
+                            }
+                        }
+                    }
+                }
+                if d.state.row_form.was is .Some(_) && t.pick(2) == 0 { d.press(.Escape, ui.Mods {}) }
+                check_all(d, kept, at, filter, today)
+            }
+        }
+        provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            assert db.prepare()? == 0
+            let d = open_desk()
+            for i in 0..kept.len() {
+                press(mut d, screen.account_id(i))
+                check_all(d, kept, i, "", today)
+            }
+        }
+    }
+    // Some saved edits took a transaction out of the filtered list.
+    assert saved > 2 && hidden > 0
+}
+
+test "generated sessions with filters, refreshes and abandoned edits list what the model holds, also once reopened" {
+    provide { std.sys.Host } { wander(200, 202)? }
+}
+
+test "more generated sessions with filters, refreshes and abandoned edits list what the model holds" {
+    provide { std.sys.Host } { wander(202, 204)? }
+}
+
+test "still more generated sessions with filters, refreshes and abandoned edits list what the model holds" {
+    provide { std.sys.Host } { wander(204, 206)? }
 }

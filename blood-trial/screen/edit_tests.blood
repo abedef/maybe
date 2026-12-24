@@ -503,3 +503,207 @@ test "a change that was saved but could not be read back closes its form and say
         assert d.text(balance_id()) == .Some("$$200.00") && d.accounts().len() == 1 && d.text(main_id().child("notice")) is .None
     }
 }
+
+/// Where the list of transactions begins.
+priv fn list_top(d: Desk) -> f32 { if d.scene.rect_of(main_id().child("list")) is .Some(r) { r.y } else { -1.0 } }
+
+test "the list stays where it is, so the second click of a double click opens the same transaction" {
+    let b = stocked()?
+    for i in 0u64..12 { let _ = b.add_transaction(ledger.NewTransaction { account: CHECKING, day: day("2026-12-22"), name: "Item $i", flow: .Outflow, amount: amount("1") })? }
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        let .Some(row) = d.scene.rect_of(row_id(7)) else { assert false; return }
+        let x = row.x + 200.0
+        let y = row.y + row.h * 0.5
+        d.send(.Move { x, y })
+        for _ in 0u64..2 {
+            d.send(.Down { x, y })
+            d.send(.Up { x, y })
+            answer_all(mut d)
+            assert d.state.row_form.fields.name == "Item 5"
+        }
+
+        // Nor does anything else the forms do move it.
+        click(mut d, row_button("cancel"))
+        let top = list_top(d)
+        assert top > 0.0
+        click(mut d, add_id())
+        assert d.text(main_id().child("entry_error")) is .Some(_) && list_top(d) == top
+        click(mut d, row_id(7))
+        assert list_top(d) == top
+        retype(mut d, row_field("amount"), "")
+        click(mut d, row_button("save"))
+        assert d.text(row_form_id().child("error")) is .Some(_) && list_top(d) == top
+        click(mut d, row_button("delete"))
+        assert list_top(d) == top
+        d.state.row_form.fields.error = "Why not"
+        d.step()
+        assert d.text(row_form_id().child("error")) is .Some(_) && list_top(d) == top
+
+        // The same where a sentence stands for the chart.
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Later")
+        retype(mut d, account_field("opened"), "2027-01-01")
+        click(mut d, create_id())
+        retype(mut d, entry_field("day"), "2027-01-02")
+        fill(mut d, entry_field("name"), "First")
+        fill(mut d, entry_field("amount"), "1")
+        click(mut d, add_id())
+        assert d.text(main_id().child("no_chart").child("why")) is .Some(_) && list_top(d) == top
+        click(mut d, row_id(0))
+        assert d.state.row_form.fields.name == "First" && list_top(d) == top
+    }
+}
+
+test "clicking the transaction being edited keeps what was typed" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, row_id(1))
+        d.type_text("al")
+        assert d.click(filter_id())
+        click(mut d, row_id(1))
+        assert d.state.row_form.fields.name == "Rental" && d.focused() == row_field("name")
+        // From the question it goes back to the form.
+        click(mut d, row_button("delete"))
+        click(mut d, row_id(1))
+        assert question(d, row_form_id()) is .None && d.text(row_field("name")) == .Some("Rental")
+    }
+}
+
+test "what was wrong with a new transaction is not said of another account" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let error = main_id().child("entry_error")
+        click(mut d, add_id())
+        assert d.text(error) is .Some(_)
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        click(mut d, account_button("confirm"))
+        assert d.text(balance_id()) == .Some("$$200.00") && d.text(error) is .None
+
+        click(mut d, add_id())
+        assert d.text(error) is .Some(_)
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        // There is nothing to delete yet.
+        assert d.text(account_button("cancel")) is .Some(_) && d.text(account_button("delete")) is .None
+        d.type_text("New")
+        click(mut d, create_id())
+        assert d.accounts().len() == 2 && d.text(error) is .None
+    }
+}
+
+test "when the account to show after a delete is gone too, the window looks again" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        ledger.Ledger.delete_account(CARD)?
+        click(mut d, account_button("confirm"))
+        assert d.accounts().is_empty() && d.state.account_form.open && d.state.account_form.was is .None
+        assert d.text(main_id().child("warning")) == .Some("That account is not in the ledger.")
+    }
+}
+
+test "an answer about a form that was closed and opened again leaves the new one alone" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, edit_account_id())
+        assert d.click(account_button("save")) && d.click(account_button("cancel")) && d.click(edit_account_id())
+        d.type_text("!")
+        answer_all(mut d)
+        assert d.text(account_field("name")) == .Some("Checking!")
+        click(mut d, account_button("cancel"))
+
+        click(mut d, row_id(1))
+        assert d.click(row_button("save")) && d.click(row_button("cancel")) && d.click(row_id(1))
+        d.type_text("al")
+        answer_all(mut d)
+        assert d.text(row_field("name")) == .Some("Rental")
+    }
+}
+
+test "two answers on their way each go to the form they are about" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        // An account saved, then a new one created, before either is answered.
+        click(mut d, edit_account_id())
+        assert d.click(account_button("save"))
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Third")
+        assert d.click(create_id()) && d.state.outbox.len() == 2
+        let sent = move std.mem.take(mut d.state.outbox)
+        tell(mut d, answered_now(sent[0]))
+        assert d.text(account_field("name")) == .Some("Third")
+        tell(mut d, answered_now(sent[1]))
+        assert !d.state.account_form.open && d.text(heading_id().child("account")) == .Some("Third")
+
+        // The same for two transactions, the second of which is refused.
+        click(mut d, account_id(0))
+        click(mut d, row_id(1))
+        assert d.click(row_button("save")) && d.click(row_id(0))
+        retype(mut d, row_field("name"), "")
+        assert d.click(row_button("save"))
+        answer_all(mut d)
+        assert d.text(row_form_id().child("error")) == .Some("Type a name.") && d.text(main_id().child("warning")) is .None
+        click(mut d, row_button("cancel"))
+
+        // An account that goes does not take a form about another with it.
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        assert d.click(account_button("confirm"))
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Fourth")
+        answer_all(mut d)
+        assert d.accounts().len() == 2 && d.text(account_field("name")) == .Some("Fourth")
+    }
+}
+
+test "a question about deleting starts clean and counts what the filter hides" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        assert d.click(filter_id())
+        d.type_text("rent")
+        click(mut d, edit_account_id())
+        retype(mut d, account_field("name"), "")
+        click(mut d, account_button("save"))
+        assert d.text(main_id().child("form").child("error")) is .Some(_)
+        click(mut d, account_button("delete"))
+        assert d.text(main_id().child("form").child("error")) is .None
+        assert question(d, main_id().child("form")) == .Some("Delete “Checking” and its 3 transactions?")
+        click(mut d, account_button("keep"))
+        click(mut d, account_button("cancel"))
+
+        click(mut d, row_id(0))
+        retype(mut d, row_field("name"), "")
+        click(mut d, row_button("save"))
+        assert d.text(row_form_id().child("error")) is .Some(_)
+        click(mut d, row_button("delete"))
+        assert d.text(row_form_id().child("error")) is .None
+    }
+}
+
+test "an edit left open does not follow the user to an account they create" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, row_id(1))
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("New")
+        click(mut d, create_id())
+        assert d.text(row_field("name")) is .None && d.text(add_id()) is .Some(_)
+    }
+}
+
+test "an account whose debt keeps the net worth in range says so when it cannot be deleted" {
+    let half = std.i64.MAX / 2
+    let b = ledger.Book {}
+    for (name, kind, units) in [("Debt", ledger.Kind.Loan, std.i64.MAX), ("Half", .Checking, half + 2), ("Owed to me", .Loan, -half)] {
+        let _ = b.create_account(ledger.NewAccount { name: name.clone(), kind, opening: ledger.Amount.from_units(units)?, opened: day("2026-12-01") })?
+    }
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        click(mut d, account_button("confirm"))
+        assert d.text(main_id().child("form").child("error")) == .Some("Without it a balance would be too large for the ledger.") && d.accounts().len() == 3
+    }
+}

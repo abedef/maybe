@@ -30,14 +30,19 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - Escape goes back one step: from the question to the form, from the form to the page.
 - After an account is deleted the one below it is shown, or else the one above, or else the form for a
   new account.
-- Going to another account, or clicking another transaction, drops an edit without asking.
+- Going to another account, or clicking another transaction, drops an edit without asking. Clicking the one
+  being edited does not.
+- The chart is lower while a transaction is edited, by as much as that form is taller, and the same for a line
+  saying what is wrong. So **the list never moves under the pointer**: before, the second click of a double
+  click opened a different transaction. Only a notice above the page, or text long enough to wrap, still moves it.
 - The filter and the number of rows shown stay as they were. A transaction that no longer matches the
   filter once saved leaves the list.
 - The refresh every minute never touches a form. A form also makes its account the selected one, so a
   late answer about another cannot change the page beneath it.
 - An answer names its request. If the user has left the form it is about, a success changes only the
   figures, and a refusal is shown above the page as `State.warning` until they turn to something else.
-- An account or transaction another program deleted is said to be gone, and the window looks again.
+- An account or transaction another program deleted is said to be gone, and the window looks again, also when
+  it is the account that would have been shown after a delete.
 - An amount finer than a cent, which this window cannot make, is shown in full and kept if left alone.
 
 ## Details
@@ -55,4 +60,4 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - An empty field draws its hint in the field's own colour, so `field_style` picks a faint one.
 - Amounts are typed as plain digits with at most two decimals; `1,234.56` is refused rather than guessed at.
 
-34 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.
+43 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.

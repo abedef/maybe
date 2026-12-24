@@ -19,9 +19,9 @@ maybe --shoot DIR   type a short session into a new ledger, DIR/shoot.db, close 
 | `host.blood` | `carry_out`, `act`, `today` (local date) |
 | `shoot.blood` | the scripted session and the off-screen pictures |
 | `session_tests.blood` | whole sessions by clicks and keys on a real file, one of them editing and deleting, then the file opened again |
-| `model_tests.blood` | generated sessions over several accounts; every figure shown is compared with a count of cents. A second test edits and deletes as well |
+| `model_tests.blood` | generated sessions over several accounts; every figure shown is compared with a count of cents. A second test edits and deletes as well; a third works on a file under a filter, gives up edits half-way, compares every row listed and opens the file again |
 
-7 tests.
+11 tests; the generated sessions are cut into several, as a test has 30 seconds.
 
 - Requests are answered between two frames, on the window's thread. That suits a local file. A ledger
   over a network would need a worker, as in `../spikes/api`.

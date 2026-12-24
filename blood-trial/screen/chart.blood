@@ -4,10 +4,11 @@ namespace screen
 /// Strokes the grid takes; the balance adds one fewer than its number of days.
 pub const GRID_LINES: u64 = 3
 
-priv fn chart(history: [ledger.DayBalance], k: Look, mut v: ui.View<Msg>) {
+/// `height` is that of the plot; the days are written under it.
+priv fn chart(history: [ledger.DayBalance], height: f32, k: Look, mut v: ui.View<Msg>) {
     let quiet = v.style(ink(k.quiet, 12.0))
     if history.is_empty() {
-        v.text("no_chart", "The chart starts on the day the account opens.", quiet)
+        v.col("no_chart", ui.Box { min_h: height + CHART_DAYS }) { mut v => v.text("why", "The chart starts on the day the account opens.", quiet) }
         return
     }
     let first = history[0]
@@ -26,18 +27,18 @@ priv fn chart(history: [ledger.DayBalance], k: Look, mut v: ui.View<Msg>) {
         v.row("plot", ui.Box {}) { mut v =>
             // On the row: a canvas is not in the accessibility tree, and describing one is ignored.
             v.describe(0, "Balance from ${money_text(first.balance)} on ${day_text(first.day)} to ${money_text(last.balance)} on ${day_text(last.day)}")
-            v.canvas_static("balance", ui.Size { w, h: CHART_HEIGHT }) { mut c =>
+            v.canvas_static("balance", ui.Size { w, h: height }) { mut c =>
                 for g in 0..GRID_LINES {
-                    let y = height_at(g.to_f32() / (GRID_LINES - 1).to_f32())
+                    let y = height_at(g.to_f32() / (GRID_LINES - 1).to_f32(), height)
                     c.line(.new(0.0, y), .new(w, y), rule)
                 }
                 if history.len() == 1 {
-                    let only = point(history, 0, low, high, w)
+                    let only = point(history, 0, low, high, w, height)
                     c.line(.new(only.x - 6.0, only.y), only, line)
                 }
-                for i in 1..history.len() { c.line(point(history, i - 1, low, high, w), point(history, i, low, high, w), line) }
+                for i in 1..history.len() { c.line(point(history, i - 1, low, high, w, height), point(history, i, low, high, w, height), line) }
             }
-            v.col("axis", ui.Box { w: .Fixed(AXIS), h: .Fixed(CHART_HEIGHT), justify: .SpaceBetween }) { mut v =>
+            v.col("axis", ui.Box { w: .Fixed(AXIS), h: .Fixed(height), justify: .SpaceBetween }) { mut v =>
                 // A balance that never moved is drawn along the middle and needs one label.
                 let flat = low == high
                 v.text_box("high", if flat { "" } else { money_text(high) }, .Fill, .Hug, label)
@@ -45,7 +46,7 @@ priv fn chart(history: [ledger.DayBalance], k: Look, mut v: ui.View<Msg>) {
                 v.text_box("low", if flat { "" } else { money_text(low) }, .Fill, .Hug, label)
             }
         }
-        v.row("days", ui.Box { w: .Fixed(w), justify: .SpaceBetween }) { mut v =>
+        v.row("days", ui.Box { w: .Fixed(w), min_h: CHART_DAYS - 4.0, justify: .SpaceBetween }) { mut v =>
             v.text("from", day_text(last.day.plus(1 - ledger.HISTORY_DAYS.to_i64())), quiet)
             v.text("to", day_text(last.day), quiet)
         }
@@ -53,13 +54,13 @@ priv fn chart(history: [ledger.DayBalance], k: Look, mut v: ui.View<Msg>) {
 }
 
 /// `down` runs from 0 at the top of the plot to 1 at the bottom.
-priv fn height_at(down: f32) -> f32 { 8.0 + (CHART_HEIGHT - 16.0) * down }
+priv fn height_at(down: f32, height: f32) -> f32 { 8.0 + (height - 16.0) * down }
 
 /// The plot is always 90 days wide, so an account opened lately starts part of the way across.
-priv fn point(history: [ledger.DayBalance], i: u64, low: ledger.Amount, high: ledger.Amount, w: f32) -> ui.canvas.Pt {
+priv fn point(history: [ledger.DayBalance], i: u64, low: ledger.Amount, high: ledger.Amount, w: f32, height: f32) -> ui.canvas.Pt {
     let slot = ledger.HISTORY_DAYS - history.len() + i
     let x = w * slot.to_f32() / (ledger.HISTORY_DAYS - 1).to_f32()
     let span = high.to_units().to_f64() - low.to_units().to_f64()
     let up = if span == 0.0 { 0.5f64 } else { (history[i].balance.to_units().to_f64() - low.to_units().to_f64()) / span }
-    ui.canvas.Pt.new(x, height_at(1.0 - up.to_f32()))
+    ui.canvas.Pt.new(x, height_at(1.0 - up.to_f32(), height))
 }
