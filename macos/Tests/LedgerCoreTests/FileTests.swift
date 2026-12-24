@@ -235,6 +235,7 @@ final class StoreTests: XCTestCase {
         try store.save(book, replacing: nil)
         try store.backUp(to: path + ".backup")
         XCTAssertEqual(try Store(path: path + ".backup").load(), book)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path + "-wal"), "the ledger is one file, so a backup can simply replace it")
     }
 
     func testExportReadsBack() throws {

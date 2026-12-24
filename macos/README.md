@@ -7,6 +7,12 @@ there is no server and no account. It needs macOS 14 or later.
 Perhaps is a fork of Maybe under the same [AGPLv3 license](../LICENSE). It is not affiliated with or
 endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so the app has its own name.
 
+![Dashboard](docs/screenshots/dashboard.png)
+
+| Transactions | Budgets | Investments |
+| --- | --- | --- |
+| ![Transactions](docs/screenshots/transactions.png) | ![Budgets, in dark mode](docs/screenshots/budgets-dark.png) | ![An investment account](docs/screenshots/account-investment.png) |
+
 ## Build and run
 
 With Xcode 16 or its command line tools:
@@ -56,6 +62,7 @@ prices you enter.
 - A day without a rate uses the last earlier one. If a pair has no rate at all, amounts count 1:1 and
   the app shows a warning.
 - Medians and averages leave out inactive accounts.
+- A budget category's usual month includes its subcategories.
 - Average cost is weighted by the number of shares.
 - Transactions dated before an account's opening balance move the opening balance back.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the

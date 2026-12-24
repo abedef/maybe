@@ -154,6 +154,7 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(report.groups[0].parent.percentSpent, 75)
         XCTAssertEqual(report.groups[0].children[0].available, -100)
         XCTAssertTrue(report.allocationsAreValid)
+        XCTAssertEqual(report.groups[0].parent.median, report.groups[0].parent.actual, "a parent's usual month includes its subcategories")
     }
 
     func testAllocatingKeepsParentsAboveChildren() {

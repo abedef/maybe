@@ -45,7 +45,7 @@ extension AccountKind {
         case .vehicle: return "car"
         case .otherAsset: return "plus.circle"
         case .creditCard: return "creditcard"
-        case .loan: return "hand.raised"
+        case .loan: return "percent"
         case .otherLiability: return "minus.circle"
         }
     }

@@ -285,7 +285,8 @@ public final class Store {
     /// Opens the file, creating or upgrading it as needed.
     public init(path: String) throws {
         database = try Database(path: path)
-        try database.execute("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")
+        // Not WAL: its side files would outlive the app, and a backup put back next to them would be damaged.
+        try database.execute("PRAGMA journal_mode = DELETE; PRAGMA foreign_keys = ON;")
         guard case .integer(let version)? = try database.run("PRAGMA user_version").first?["user_version"] else {
             throw LedgerError("That file is not a ledger.")
         }

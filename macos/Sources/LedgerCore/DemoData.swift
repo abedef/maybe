@@ -32,7 +32,7 @@ public enum DemoData {
         }
         let checking = try account("Everyday Checking", .depository, "checking", 6200)
         let savings = try account("Emergency Fund", .depository, "savings", 14500)
-        let euro = try account("Lisbon Account", .depository, "checking", 1800, currency: "EUR")
+        let euro = try account("Lisbon Account", .depository, "checking", 4200, currency: "EUR")
         let card = try account("Travel Card", .creditCard, "credit_card", 640, details: [.apr: "21.9", .availableCredit: "9000"])
         let broker = try account("Index Portfolio", .investment, "brokerage", 9000)
         let crypto = try account("Cold Wallet", .crypto, nil, 2500)

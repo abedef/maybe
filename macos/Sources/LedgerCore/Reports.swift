@@ -169,14 +169,18 @@ public struct IncomeStatement: Sendable {
     }
 
     /// Totals of each week or month that had any activity, oldest first, per category.
-    /// The key nil holds the totals over all categories.
-    public func intervalTotals(_ flow: Category.Flow, interval: Interval = .month) -> [String?: [Decimal]] {
+    /// The key nil holds the totals over all categories. A parent leaves out its subcategories unless asked.
+    public func intervalTotals(_ flow: Category.Flow, interval: Interval = .month, includingSubcategories: Bool = false) -> [String?: [Decimal]] {
         var sums: [String?: [Day: Decimal]] = [:]
         for entry in snapshot.reportable() where entry.isInflow == (flow == .income) {
             let bucket = interval == .month ? entry.date.startOfMonth : entry.date.startOfWeek
             let amount = abs(snapshot.inBookCurrency(entry))
             sums[nil, default: [:]][bucket, default: 0] += amount
-            sums[knownCategory(entry), default: [:]][bucket, default: 0] += amount
+            let id = knownCategory(entry)
+            sums[id, default: [:]][bucket, default: 0] += amount
+            if includingSubcategories, let parentID = snapshot.book.categories[id]?.parentID {
+                sums[parentID, default: [:]][bucket, default: 0] += amount
+            }
         }
         return sums.mapValues { buckets in buckets.sorted { $0.key < $1.key }.map { $0.value } }
     }
@@ -259,7 +263,7 @@ extension Snapshot {
         let spending = statement.total(.expense, in: .month(of: month))
         let income = statement.total(.income, in: .month(of: month))
 
-        let monthly = statement.intervalTotals(.expense)
+        let monthly = statement.intervalTotals(.expense, includingSubcategories: true)
 
         func line(_ category: Category, budgeted: Decimal) -> BudgetReport.Line {
             let months = monthly[category.id] ?? []
