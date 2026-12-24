@@ -268,7 +268,10 @@ test "deleting an account says how many transactions go, and shows a neighbour a
         click(mut d, edit_account_id())
         click(mut d, account_button("delete"))
         assert question(d, form) == .Some("Delete “Cash”? It has no transactions.")
-        click(mut d, account_button("confirm"))
+        assert d.click(account_button("confirm"))
+        // Named, not left to the ledger, which shows the first when none is.
+        assert d.state.outbox == [ledger.Request.DeleteAccount { account: ledger.AccountId { n: 3 }, next: .Some(CHECKING) }]
+        answer_all(mut d)
         assert d.text(balance_id()) == .Some("$$885.25") && d.rows().len() == 3 && d.spoken(account_id(0)).contains("selected")
 
         // The only one goes, and there is one thing left to do.
@@ -705,5 +708,85 @@ test "an account whose debt keeps the net worth in range says so when it cannot 
         click(mut d, account_button("delete"))
         click(mut d, account_button("confirm"))
         assert d.text(main_id().child("form").child("error")) == .Some("Without it a balance would be too large for the ledger.") && d.accounts().len() == 3
+    }
+}
+
+test "after the last account in the list is deleted the one above it is shown, not the first" {
+    let b = stocked()?
+    let _ = b.create_account(ledger.NewAccount { name: "Cash", kind: .Checking, opening: amount("5"), opened: day("2026-12-01") })?
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        click(mut d, account_id(2))
+        assert d.text(balance_id()) == .Some("$$5.00")
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        assert d.click(account_button("confirm"))
+        assert d.state.outbox == [ledger.Request.DeleteAccount { account: ledger.AccountId { n: 3 }, next: .Some(CARD) }]
+        answer_all(mut d)
+        assert d.accounts().len() == 2 && d.state.selected == .Some(CARD)
+        assert d.text(balance_id()) == .Some("$$200.00") && d.spoken(account_id(1)).contains("selected") && !d.spoken(account_id(0)).contains("selected")
+
+        // The first of two goes, and the one below it is shown.
+        click(mut d, account_id(0))
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        assert d.click(account_button("confirm"))
+        assert d.state.outbox == [ledger.Request.DeleteAccount { account: CHECKING, next: .Some(CARD) }]
+        answer_all(mut d)
+        assert d.accounts() == ["Card | Credit card, owed | $$200.00"] && d.state.selected == .Some(CARD)
+
+        // The only one has no neighbour.
+        click(mut d, edit_account_id())
+        click(mut d, account_button("delete"))
+        assert d.click(account_button("confirm"))
+        assert d.state.outbox == [ledger.Request.DeleteAccount { account: CARD, next: .None }]
+    }
+}
+
+test "the kinds of account fit the window at its narrowest and are no wider than 600 in a wide one" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        // 900 is the least width the app lets its window have.
+        for (wide, room) in [(900.0f32, 562.0f32), (1120.0, 600.0), (1600.0, 600.0)] {
+            let d = Desk.sized(State.start(), wide, 560.0)
+            answer_all(mut d)
+            let .Some(choice) = d.scene.rect_of(main_id().child("form").child("kind").child("choice")) else { assert false; return }
+            let .Some(first) = d.scene.rect_of(kind_id(ledger.KINDS[0])) else { assert false; return }
+            let .Some(last) = d.scene.rect_of(kind_id(ledger.KINDS[ledger.KINDS.len() - 1])) else { assert false; return }
+            assert choice.w == room && choice.x == SIDEBAR + PAD
+            // Every kind can be seen and clicked: none is past the padding on the right.
+            assert first.x >= choice.x && last.x + last.w <= wide - PAD && last.w > 60.0
+            assert d.click(kind_id(.Property)) && d.state.account_form.kind is .Property
+        }
+    }
+}
+
+test "a mistake in a new transaction is said on one line without moving the list, and in full when it needs two" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let error = main_id().child("entry_error")
+        let top = list_top(d)
+        // The longest of the ledger's own refusals of a new transaction, in a window of the least width.
+        let longest = refusal_text(.BeforeOpening { opened: day("2026-06-01") })
+        let narrow = Desk.sized(State.start(), 900.0, 560.0)
+        answer_all(mut narrow)
+        let narrow_top = list_top(narrow)
+        retype(mut narrow, entry_field("day"), "2026-05-31")
+        fill(mut narrow, entry_field("name"), "Early")
+        fill(mut narrow, entry_field("amount"), "1")
+        click(mut narrow, add_id())
+        let .Some(line) = narrow.scene.rect_of(error) else { assert false; return }
+        assert narrow.text(error) == .Some(longest) && line.h == ERROR_HEIGHT - 16.0 && list_top(narrow) == narrow_top && narrow_top > 0.0
+
+        click(mut d, add_id())
+        let .Some(short) = d.scene.rect_of(error) else { assert false; return }
+        assert short.h == ERROR_HEIGHT - 16.0 && list_top(d) == top
+
+        // A database's own words can be longer than a line. They are all shown, and the list gives way.
+        let words = "The ledger file could not be written: "
+        for _ in 0u64..6 { words.push("the disk is full and the file is locked by another program; ") }
+        tell(mut d, .Answered(.Refused { request: .AddTransaction(ledger.NewTransaction { account: CHECKING, day: today(), name: "x", flow: .Outflow, amount: amount("1") }), why: .Unavailable { detail: words.clone() } }))
+        let .Some(long) = d.scene.rect_of(error) else { assert false; return }
+        let .Some(filter) = d.scene.rect_of(filter_id()) else { assert false; return }
+        assert d.text(error) == .Some(words) && long.h >= 2.0 * short.h && long.y + long.h <= filter.y && list_top(d) > top
     }
 }

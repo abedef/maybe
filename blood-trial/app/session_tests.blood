@@ -16,12 +16,13 @@ priv fn open_desk() -> screen.Desk needs { ledger.Ledger } {
     d
 }
 
-/// Replaces what a field holds, a key at a time.
+/// Replaces what a field holds: all of it selected and deleted with one key, then the new text a key at a time.
+/// Deleting a key at a time, as the tests in `screen` do, costs a redraw for every letter and reaches no state
+/// that typing the next text does not.
 priv fn retype(mut d: screen.Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
     assert d.click(field)
-    d.press(.End, ui.Mods {})
-    // What it shows, which is a hint when it holds nothing.
-    for _ in 0..(d.text(field) ?? "").len() { d.press(.Backspace, ui.Mods {}) }
+    d.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    d.press(.Backspace, ui.Mods {})
     for i in 0..text.len() {
         let key: view str = text[i..i + 1]
         d.type_text("$key")

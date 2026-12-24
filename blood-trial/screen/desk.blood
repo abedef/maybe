@@ -8,8 +8,11 @@ pub struct Desk {
     priv shell: ui.Window
 }
 
-pub fn Desk.open(move state: State) -> Desk {
-    let d = Desk { state, scene: ui.Scene.open<Msg>(1024, 1120.0, 760.0), shell: ui.Window.headless(.Light) }
+pub fn Desk.open(move state: State) -> Desk { Desk.sized(move state, 1120.0, 760.0) }
+
+/// A window `w` points wide and `h` high.
+pub fn Desk.sized(move state: State, w: f32, h: f32) -> Desk {
+    let d = Desk { state, scene: ui.Scene.open<Msg>(1024, w, h), shell: ui.Window.headless(.Light) }
     d.scene.prefer(.Instant)
     d.step()
     d
