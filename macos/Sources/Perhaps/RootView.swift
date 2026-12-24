@@ -24,6 +24,7 @@ struct RootView: View {
         .sheet(item: $model.sheet) { sheet in
             if let snapshot = model.snapshot { content(sheet, snapshot) }
         }
+        .modifier(CloudAlerts(cloud: model.cloud))
         .alert("That didn't work", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") {}
         } message: {
@@ -147,6 +148,10 @@ struct WelcomeView: View {
                 Button {
                     if let book = model.chooseMaybeExport(currency: currency) { model.open(book) }
                 } label: { Text("Bring Data from Maybe…").frame(width: 220) }
+                if let cloud = model.cloud, CloudSync.container != nil {
+                    Button { cloud.run { try await cloud.join() } } label: { Text("Use My iCloud Ledger").frame(width: 220) }
+                        .disabled(cloud.isBusy)
+                }
                 Button {
                     if let book = try? DemoData.book() { model.open(book) }
                 } label: { Text("Look Around with Demo Data").frame(width: 220) }

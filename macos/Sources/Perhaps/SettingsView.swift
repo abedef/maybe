@@ -2,7 +2,7 @@ import LedgerCore
 import SwiftUI
 
 struct SettingsView: View {
-    enum Tab: Hashable { case general, categories, tags, merchants, rates, data }
+    enum Tab: Hashable { case general, categories, tags, merchants, rates, cloud, data }
 
     @Environment(AppModel.self) private var model
     @State var tab = Tab.general
@@ -15,9 +15,10 @@ struct SettingsView: View {
                 TagSettings(book: snapshot.book).tabItem { Label("Tags", systemImage: "tag") }.tag(Tab.tags)
                 MerchantSettings(book: snapshot.book).tabItem { Label("Merchants", systemImage: "storefront") }.tag(Tab.merchants)
                 RateSettings(snapshot: snapshot).tabItem { Label("Exchange Rates", systemImage: "dollarsign.arrow.circlepath") }.tag(Tab.rates)
+                CloudSettings().tabItem { Label("iCloud", systemImage: "icloud") }.tag(Tab.cloud)
                 DataSettings(book: snapshot.book).tabItem { Label("Data", systemImage: "externaldrive") }.tag(Tab.data)
             }
-            .frame(width: 620, height: 480)
+            .frame(width: 680, height: 480)
         } else {
             Text("Set up your ledger first.").foregroundStyle(.secondary).frame(width: 420, height: 160)
         }

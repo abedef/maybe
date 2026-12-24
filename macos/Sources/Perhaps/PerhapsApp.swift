@@ -1,4 +1,5 @@
 import AppKit
+import CloudKit
 import LedgerCore
 import SwiftUI
 
@@ -32,6 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate()
         }
         if let folder = Screenshots.requestedFolder { Screenshots.run(into: folder) }
+    }
+
+    /// Someone opened a link to a shared ledger. The main window asks before anything happens.
+    func application(_ application: NSApplication, userDidAcceptCloudKitShareWith metadata: CKShare.Metadata) {
+        AppModel.shared.cloud?.invitation = metadata
+        NSApp.activate()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
