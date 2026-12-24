@@ -1,0 +1,292 @@
+namespace sheet
+
+// Laws of balance sheets and charts on generated families, checked by `verify`: it shrinks a
+// family that breaks one and prints a replay token. They run natively.
+
+priv const TRIALS: u64 = 100
+
+priv const CODES: [str; 4] = ["USD", "USD", "EUR", "eur"]
+
+// Up to nine digits with up to four decimal places.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limit: i64 = if t.pick(3) == 0 { 3 } else { 999_999_999 }
+    decimal.Decimal.from_i64_scale(t.int_span(-limit, limit), t.uint_span(0, 4).to_u8()) ?? decimal.Decimal.ZERO
+}
+
+priv fn draw_rate(mut t: std.Tape) -> decimal.Decimal { decimal.Decimal.from_i64_scale(t.int_span(-1, 40_000), 4) ?? decimal.Decimal.ONE }
+
+// The first day of every generated period is near this one, a January 31.
+priv const BASE: i64 = 20_119
+
+// A family of up to six accounts with balances and rates scattered over the 30 days around BASE.
+@derive(Show)
+priv struct Case { histories: Vec<History>, quotes: Vec<transfer.Quote> }
+
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let histories: Vec<History> = []
+    for i in 0..t.pick(7) {
+        let kind = t.draw<balance.AccountKind>()
+        let status: transfer.AccountStatus = if t.pick(4) == 3 { t.draw<transfer.AccountStatus>() } else { .Active }
+        let currency = CODES[t.pick(4)].clone()
+        let factor = kind.classification().flows_factor()
+        let rows: Vec<balance.Row> = []
+        for _ in 0..t.pick(9) {
+            let row = still(BASE + t.int_span(-10, 20), draw_amount(mut t), draw_amount(mut t), factor)
+            rows.push(balance.Row { cash_inflows: draw_amount(mut t).abs(), net_market_flows: draw_amount(mut t), ..row })
+        }
+        histories.push(History { account: Account { status, currency, ..account("a$i", kind, draw_amount(mut t)) }, rows })
+    }
+    let quotes: Vec<transfer.Quote> = []
+    for _ in 0..t.pick(12) {
+        quotes.push(rate(CODES[t.pick(4)], CODES[t.pick(4)], BASE + t.int_span(-10, 20), draw_rate(mut t)))
+    }
+    Case { histories, quotes }
+}
+
+priv fn draw_period(mut t: std.Tape, longest: i64) -> series.Period {
+    let start = series.Day.from_days(BASE + t.int_span(-5, 5))
+    series.Period.custom(start, start.plus(t.int_span(0, longest))) ?? series.Period.ending(.LastDay, start)
+}
+
+priv fn draw_view(mut t: std.Tape) -> View { t.draw<View>() }
+
+priv fn draw_interval(mut t: std.Tape) -> series.Interval {
+    match t.pick(3) {
+        0 => .Daily,
+        1 => .Weekly,
+        _ => .Monthly,
+    }
+}
+
+priv fn accounts_of(c: Case) -> Vec<Account> { [h.account.clone() for h in c.histories] }
+
+// The chart as the SQL query reads: every charted day crossed with every account, each looking
+// through all its balances and all the rates.
+priv fn reference(c: Case, chart: Chart, view: View) -> Vec<(decimal.Decimal, decimal.Decimal)> fails { std.Overflow } {
+    let points: Vec<(decimal.Decimal, decimal.Decimal)> = []
+    for d in chart_days(chart.period, chart.interval) {
+        let start = decimal.Decimal.ZERO
+        let end = decimal.Decimal.ZERO
+        for h in c.histories {
+            let latest: Option<u64> = .None
+            for i in 0..h.rows.len() {
+                if h.rows[i].date > d.days() { continue }
+                if latest is .Some(best) && h.rows[best].date >= h.rows[i].date { continue }
+                latest = .Some(i)
+            }
+            let .Some(at) = latest else { continue }
+            let row = h.rows[at].clone()
+            let found: Option<transfer.Quote> = .None
+            for q in c.quotes {
+                if q.from != h.account.currency || q.to != chart.currency || q.date > d.days() { continue }
+                if found is .Some(best) && best.date >= q.date { continue }
+                found = .Some(q.clone())
+            }
+            let by = if found is .Some(q) { q.rate } else { decimal.Decimal.ONE }
+            let asset: bool = row.flows_factor == 1
+            let factor = if asset { whole(1) } else { whole(-1) }
+            let none = decimal.Decimal.ZERO
+            let (s, e) = match view {
+                .Balance => (row.start_balance()?.checked_mul(factor)?, row.end_balance()?.checked_mul(factor)?),
+                .Cash => (row.start_cash_balance.checked_mul(factor)?, row.end_cash_balance()?.checked_mul(factor)?),
+                .Holdings => if asset { (row.start_non_cash_balance, row.end_non_cash_balance()?) } else { (none, none) },
+            }
+            start = start.checked_add(s.checked_mul(by)?)?
+            end = end.checked_add(e.checked_mul(by)?)?
+        }
+        let sign = if chart.favorable is .Down { whole(-1) } else { whole(1) }
+        let (from, to) = (start.checked_mul(sign)?, end.checked_mul(sign)?)
+        points.push(if view is .Holdings { (from, to) } else { (from.round_dp_with(4, .HalfAwayFromZero)?, to.round_dp_with(4, .HalfAwayFromZero)?) })
+    }
+    points
+}
+
+priv fn shown(s: series.Series<money.Money>) -> Vec<(decimal.Decimal, decimal.Decimal)> {
+    [(if p.trend.previous is .Some(m) { m.amount } else { decimal.Decimal.MAX }, p.value.amount) for p in s.points]
+}
+
+test "law: a chart agrees with the query written out as nested loops" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: 200) { mut t =>
+            let c = draw_case(mut t)
+            let interval = draw_interval(mut t)
+            let chart = Chart {
+                currency: CODES[t.pick(4)].clone(),
+                period: draw_period(mut t, 40),
+                interval,
+                favorable: if t.bool() { .Up } else { .Down },
+            }
+            let view = draw_view(mut t)
+            try {
+                let s = chart.series(view, c.histories, c.quotes)?
+                if c.histories.is_empty() { s.points.is_empty() } else { shown(s) == reference(c, chart, view)? }
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "the generated families exercise the laws" {
+    // Counted so that a generator that stopped producing any of these would be noticed.
+    let (hidden, converted, late, debts): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    for seed in 0u64..300 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let rates = rates_into("USD", c.quotes)
+        for h in c.histories {
+            if !h.account.status.is_visible() { hidden += 1 }
+            if h.account.kind.classification() is .Liability { debts += 1 }
+            if rate_as_of(rates, h.account.currency, BASE + 10) != whole(1) { converted += 1 }
+            if (h.rows.any { r => r.date > BASE }) { late += 1 }
+        }
+    }
+    assert hidden > 50 && converted > 100 && late > 200 && debts > 200
+}
+
+test "law: charted days run from the first day to the last in even steps" (seed: u64) {
+    verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+        let p = draw_period(mut t, 800)
+        let interval = draw_interval(mut t)
+        let all = chart_days(p, interval)
+        let last = all.len() - 1
+        for i in 1..all.len() {
+            let gap = all[i].days() - all[i - 1].days()
+            let (least, most): (i64, i64) = match interval {
+                .Daily => (1, 1),
+                .Weekly => (7, 7),
+                .Monthly => (28, 31),
+            }
+            if gap > most || (gap < least && i != last) { return false }
+            let (before, after) = (all[i - 1].date(), all[i].date())
+            // A month's step never skips a month, and never moves to a later day of the month.
+            if interval is .Monthly && i != last && (before.month == after.month || after.day > before.day) { return false }
+        }
+        all[0] == p.start() && all[last] == p.end()
+    }
+}
+
+test "law: groups split a side of the sheet completely, and their weights add up to 100" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let accounts = accounts_of(c)
+            try {
+                let sheet = BalanceSheet.on(series.Day.from_days(BASE), accounts, "USD", c.quotes)?
+                let listed: u64 = 0
+                for side in [sheet.assets.clone(), sheet.liabilities.clone()] {
+                    let total = decimal.Decimal.ZERO
+                    let weights = decimal.Decimal.ZERO
+                    for g in side.account_groups {
+                        total = total.checked_add(g.total.amount)?
+                        weights = weights.checked_add(g.weight)?
+                        listed += g.accounts.len()
+                        if g.accounts.is_empty() || g.kind.classification() != side.classification { return false }
+                        if !(g.accounts.all { row => row.account.kind == g.kind && row.account.status.is_visible() }) { return false }
+                    }
+                    if total != side.total.amount { return false }
+                    // Weights of a total close to zero are huge, and lose as many places.
+                    let off = weights.checked_sub(if total.is_zero() { whole(0) } else { whole(100) })?.abs()
+                    if off.gt(decimal.Decimal.from_i64_scale(1, 9) ?? whole(0)) { return false }
+                }
+                let visible = [a.clone() for a in accounts if a.status.is_visible()].len()
+                listed == visible && sheet.net_worth()?.amount == sheet.assets.total.amount.checked_sub(sheet.liabilities.total.amount)?
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "law: neither the order of the accounts nor the hidden ones change a total" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let today = series.Day.from_days(BASE)
+            let accounts = accounts_of(c)
+            let fewer = [a.clone() for a in accounts if a.status is .Active | .Draft]
+            fewer.reverse()
+            try {
+                let (one, other) = (BalanceSheet.on(today, accounts, "USD", c.quotes)?, BalanceSheet.on(today, fewer, "USD", c.quotes)?)
+                let kinds = [g.kind for g in one.assets.account_groups]
+                one.assets.total == other.assets.total && one.liabilities.total == other.liabilities.total && kinds == [g.kind for g in other.assets.account_groups]
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "law: turning the favorable direction turns every value around" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let up = Chart { currency: "USD", period: draw_period(mut t, 20) }
+            let down = Chart { currency: "USD", period: up.period, favorable: .Down }
+            let view = draw_view(mut t)
+            try {
+                let turned = [(a.neg(), b.neg()) for (a, b) in shown(up.series(view, c.histories, c.quotes)?)]
+                turned == shown(down.series(view, c.histories, c.quotes)?)
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "law: unconverted, a family's chart is the sum of its accounts' charts, and an asset's balance is its cash and holdings" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let chart = Chart { currency: "USD", period: draw_period(mut t, 20) }
+            try {
+                let family = chart.series(.Balance, c.histories, [])?
+                let sums = [decimal.Decimal.ZERO for _ in family.points]
+                for h in c.histories {
+                    let alone: Vec<History> = [h.clone()]
+                    let whole_balance = chart.series(.Balance, alone, [])?
+                    let cash = chart.series(.Cash, alone, [])?
+                    let holdings = chart.series(.Holdings, alone, [])?
+                    for i in 0..sums.len() {
+                        let value = whole_balance.points[i].value.amount
+                        sums[i] = sums[i].checked_add(value)?
+                        let parts = cash.points[i].value.amount.checked_add(holdings.points[i].value.amount)?
+                        if h.account.kind.classification() is .Asset && parts != value { return false }
+                    }
+                }
+                sums == [p.value.amount for p in family.points]
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "law: a weekly or monthly chart shows the daily chart's points" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let daily = Chart { currency: "USD", period: draw_period(mut t, 70) }
+            let sparse = Chart { currency: "USD", period: daily.period, interval: if t.bool() { .Weekly } else { .Monthly } }
+            try {
+                let every = daily.series(.Balance, c.histories, c.quotes)?
+                sparse.series(.Balance, c.histories, c.quotes)?.points.all { p => every.points[(p.date.days() - daily.period.start().days()).to_u64()] == p }
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}
+
+test "law: when today's balances and rates are stored, the net worth chart ends at the sheet's net worth" (seed: u64) {
+    provide { money.Currencies.Memory(small_table()?) } {
+        verify.property(seed: seed + 1, trials: TRIALS) { mut t =>
+            let c = draw_case(mut t)
+            let period = draw_period(mut t, 10)
+            let today = period.end().days()
+            let histories: Vec<History> = []
+            for h in c.histories {
+                let rows = [r.clone() for r in h.rows if r.date != today]
+                rows.push(still(today, h.account.balance, decimal.Decimal.ZERO, h.account.kind.classification().flows_factor()))
+                histories.push(History { account: h.account.clone(), rows })
+            }
+            c.quotes.retain { q => q.date != today }
+            for code in ["USD", "EUR", "eur"] { c.quotes.push(rate(code, "USD", today, draw_rate(mut t))) }
+            try {
+                let points = net_worth_series(histories, period, "USD", c.quotes)?.points
+                let sheet = BalanceSheet.on(period.end(), accounts_of(c), "USD", c.quotes)?
+                let exact = sheet.net_worth()?.amount
+                if points.is_empty() { return exact.is_zero() }
+                points[points.len() - 1].value.amount == exact.round_dp_with(4, .HalfAwayFromZero)?
+            } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => false }
+        }
+    }
+}

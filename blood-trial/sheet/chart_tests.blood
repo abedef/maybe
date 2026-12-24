@@ -1,0 +1,81 @@
+namespace sheet
+
+priv const ASSET: balance.FlowsFactor = balance.FlowsFactor(1)
+priv const DEBT: balance.FlowsFactor = balance.FlowsFactor(-1)
+
+priv fn history(kind: balance.AccountKind, move rows: Vec<balance.Row>) -> History { History { account: account("a", kind, whole(0)), rows } }
+
+priv fn values(s: series.Series<money.Money>) -> Vec<decimal.Decimal> { [p.value.amount for p in s.points] }
+
+test "of two balances for one day the first listed counts" {
+    // The database allows this: a day may have one balance per currency.
+    provide { money.Currencies.Memory(small_table()?) } {
+        let h = history(.Depository, [still(3, whole(3), whole(0), ASSET), still(2, whole(7), whole(0), ASSET), still(2, whole(8), whole(0), ASSET)])
+        assert values(h.series(days(1, 4)?, .Balance, .None, [])?) == [whole(0), whole(7), whole(3), whole(3)]
+    }
+}
+
+test "a balance is converted from the account's currency, whatever the row says" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let row = balance.Row { currency: "EUR", ..still(1, whole(10), whole(0), ASSET) }
+        let chart = Chart { currency: "USD", period: days(1, 1)? }
+        let quotes = [rate("EUR", "USD", 1, whole(2))]
+        assert values(chart.series(.Balance, [history(.Depository, [row.clone()])], quotes)?) == [whole(10)]
+        let euros = History { account: Account { currency: "EUR", ..account("a", .Depository, whole(0)) }, rows: [row] }
+        assert values(chart.series(.Balance, [euros], quotes)?) == [whole(20)]
+    }
+}
+
+test "one account's chart: a debt is positive, and paying it off is good news" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let h = history(.Loan, [still(1, whole(500), whole(0), DEBT), still(2, whole(400), whole(0), DEBT)])
+        let s = h.series(days(1, 2)?, .Balance, .None, [])?
+        assert values(s) == [whole(500), whole(400)]
+        assert s.favorable is .Down && s.trend()?.tone() is .Good
+        // In the net worth the same debt is negative, and its fall is good news as well.
+        let net = net_worth_series([h], days(1, 2)?, "USD", [])?
+        assert values(net) == [whole(-500), whole(-400)]
+        assert net.favorable is .Up && net.trend()?.tone() is .Good
+    }
+}
+
+test "the period chooses the interval of one account's chart unless the caller does" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let h = history(.Depository, [])
+        assert h.series(days(0, 365)?, .Balance, .None, [])?.interval is .Daily
+        let long = h.series(days(0, 366)?, .Balance, .None, [])?
+        assert long.interval is .Weekly && long.points.len() == 54
+        assert h.series(days(0, 366)?, .Balance, .Some(.Daily), [])?.points.len() == 367
+        assert net_worth_series([h], days(0, 366)?, "USD", [])?.interval is .Daily
+    }
+}
+
+test "with no accounts there are no points, no trend and no need for a known currency" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let chart = Chart { currency: "XXQ", period: days(1, 3)? }
+        let s = chart.series(.Balance, [], [])?
+        assert s.points.is_empty()
+        assert (try { let _ = s.trend()?; false } catch { series.EmptySeries { .. } => true })
+        let code = try { let _ = chart.series(.Balance, [history(.Depository, [])], [])?; "none" } catch { money.UnknownCurrency { code } => code.clone(), _ => ? }
+        assert code == "XXQ"
+    }
+}
+
+test "an unknown view is named in the failure" {
+    assert View.from_name("holdings_balance")? is .Holdings
+    assert (try { let _ = View.from_name("holdings")?; "none" } catch { InvalidView { name } => name.clone() }) == "holdings"
+}
+
+test "a total that does not fit a decimal fails" {
+    provide { money.Currencies.Memory(small_table()?) } {
+        let h = history(.Depository, [still(1, decimal.Decimal.MAX, whole(0), ASSET)])
+        let chart = Chart { currency: "USD", period: days(1, 1)? }
+        assert (try { let _ = chart.series(.Cash, [h.clone(), h.clone()], [])?; false } catch { std.Overflow { .. } => true, _ => ? })
+    }
+}
+
+test "months step from the day before them, so a short month moves the ones after it" {
+    let from = series.Day.parse("2025-01-31")?
+    let shown = [d.to_str() for d in chart_days(series.Period.custom(from, series.Day.parse("2025-04-30")?)?, .Monthly)]
+    assert shown == ["2025-01-31", "2025-02-28", "2025-03-28", "2025-04-28", "2025-04-30"]
+}

@@ -2,13 +2,14 @@ namespace series
 
 /// How far apart the points of a chart are.
 @derive(Copy, std.Eq, std.Show)
-pub enum Interval { Daily, Weekly }
+pub enum Interval { Daily, Weekly, Monthly }
 
 /// The PostgreSQL interval text that the balance query and the chart's JSON use.
 pub fn Interval.to_str(i: Interval) -> str {
     match i {
         .Daily => "1 day",
         .Weekly => "1 week",
+        .Monthly => "1 month",
     }
 }
 

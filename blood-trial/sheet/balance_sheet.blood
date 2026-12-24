@@ -1,0 +1,133 @@
+namespace sheet
+
+/// An account and what its balance is worth in the family's currency.
+@derive(Show)
+pub struct AccountRow { pub account: Account, pub converted: money.Money }
+
+/// The accounts of one type. A group is never empty.
+@derive(Show)
+pub struct AccountGroup {
+    pub kind: balance.AccountKind,
+    pub total: money.Money,
+    /// The group's share of its side of the sheet, in percent; see `ClassificationGroup.weight_of`.
+    pub weight: decimal.Decimal,
+    pub accounts: Vec<AccountRow>,
+}
+
+/// One side of the balance sheet: everything owned, or everything owed.
+@derive(Show)
+pub struct ClassificationGroup {
+    pub classification: balance.Classification,
+    pub total: money.Money,
+    /// In the order of `KINDS`.
+    pub account_groups: Vec<AccountGroup>,
+}
+
+/// What a family owns and owes on one day, in its own currency.
+@derive(Show)
+pub struct BalanceSheet { pub assets: ClassificationGroup, pub liabilities: ClassificationGroup }
+
+/// The balance sheet of `accounts` in `currency`, converted at the rates of the day `today`.
+/// Only active and draft accounts count. A currency with no rate on exactly that day is
+/// converted one to one. Within a group the accounts keep the order they came in.
+pub fn BalanceSheet.on(today: series.Day, accounts: [Account], currency: str, quotes: [transfer.Quote]) -> BalanceSheet
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let code = money.Code.of(currency)?
+    let rates = rates_into(currency, quotes)
+    let rows: Vec<AccountRow> = []
+    for a in accounts {
+        if !a.status.is_visible() { continue }
+        let converted = a.balance.checked_mul(rate_on(rates, a.currency, today.days()))?
+        rows.push(AccountRow { account: a.clone(), converted: money.Money.new(converted, code) })
+    }
+    BalanceSheet { assets: side(.Asset, rows, code)?, liabilities: side(.Liability, rows, code)? }
+}
+
+/// `BalanceSheet.on` for today.
+pub fn BalanceSheet.current(accounts: [Account], currency: str, quotes: [transfer.Quote]) -> BalanceSheet
+    needs { balance.Calendar, money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    BalanceSheet.on(series.Day.from_days(balance.Calendar.today()), accounts, currency, quotes)?
+}
+
+priv fn sum(rows: [AccountRow], code: money.Code) -> money.Money fails { std.Overflow } {
+    let total = money.Money.new(decimal.Decimal.ZERO, code)
+    for row in rows { total = total.add(row.converted)? }
+    total
+}
+
+priv fn side(classification: balance.Classification, rows: [AccountRow], code: money.Code) -> ClassificationGroup
+    fails { std.Overflow }
+{
+    let own = [row.clone() for row in rows if row.account.kind.classification() == classification]
+    let group = ClassificationGroup { classification, total: sum(own, code)?, account_groups: [] }
+    for kind in KINDS {
+        let accounts = [row.clone() for row in own if row.account.kind == kind]
+        if accounts.is_empty() { continue }
+        let total = sum(accounts, code)?
+        group.account_groups.push(AccountGroup { kind, total, weight: group.weight_of(total)?, accounts })
+    }
+    group
+}
+
+/// Assets less liabilities.
+pub fn BalanceSheet.net_worth(s: BalanceSheet) -> money.Money fails { std.Overflow } { s.assets.total.sub(s.liabilities.total)? }
+
+/// Whether any account on the sheet is syncing.
+pub fn BalanceSheet.is_syncing(s: BalanceSheet) -> bool { s.assets.is_syncing() || s.liabilities.is_syncing() }
+
+/// `part` as a percentage of the side's total, or zero when the total is zero. Parts of both
+/// signs can cancel out, so a weight may be negative or above 100. The quotient is rounded to a
+/// decimal's 28 digits.
+pub fn ClassificationGroup.weight_of(g: ClassificationGroup, part: money.Money) -> decimal.Decimal fails { std.Overflow } {
+    let quotient = part.ratio(g.total) catch {
+        std.DivByZero { .. } => return decimal.Decimal.ZERO,
+        _ => ?,
+    }
+    quotient.checked_mul(decimal.Decimal.ONE_HUNDRED)?
+}
+
+pub fn ClassificationGroup.name(g: ClassificationGroup) -> str {
+    match g.classification {
+        .Asset => "Assets",
+        .Liability => "Liabilities",
+    }
+}
+
+/// The name of the icon beside the side's total.
+pub fn ClassificationGroup.icon(g: ClassificationGroup) -> str {
+    match g.classification {
+        .Asset => "plus",
+        .Liability => "minus",
+    }
+}
+
+pub fn ClassificationGroup.is_syncing(g: ClassificationGroup) -> bool { g.account_groups.any { group => group.is_syncing() } }
+
+pub fn AccountGroup.is_syncing(g: AccountGroup) -> bool { g.accounts.any { row => row.account.syncing } }
+
+/// The tab of the account list a group is drawn in.
+@derive(Copy, Eq, Show)
+pub enum Tab { All, Asset, Liability }
+
+priv fn tab_name(tab: Tab) -> str {
+    match tab {
+        .All => "all",
+        .Asset => "asset",
+        .Liability => "liability",
+    }
+}
+
+/// The group's id in the page, such as `asset_depository` or `mobile_all_depository`. With no
+/// tab it is the one of the group's own side.
+pub fn AccountGroup.dom_id(g: AccountGroup, tab: Option<Tab>, mobile: bool) -> str {
+    let own: Tab = match g.kind.classification() {
+        .Asset => .Asset,
+        .Liability => .Liability,
+    }
+    let id = "${tab_name(tab ?? own)}_${presentation(g.kind).key}"
+    if mobile { "mobile_$id" } else { id }
+}

@@ -1,0 +1,71 @@
+namespace sheet
+
+// `accounts` accounts, every other one in euros, each with a balance and a rate for each of `days` days.
+priv fn bench_family(accounts: u64, days: i64) -> (Vec<History>, Vec<transfer.Quote>) {
+    let none = decimal.Decimal.ZERO
+    let histories: Vec<History> = []
+    for i in 0..accounts {
+        let kind = KINDS[i % KINDS.len()]
+        let rows = [
+            balance.Row {
+                date,
+                currency: "USD",
+                balance: none,
+                cash_balance: none,
+                start_cash_balance: decimal.Decimal.from_i64(1_000 + date),
+                start_non_cash_balance: none,
+                cash_inflows: decimal.Decimal.ONE,
+                cash_outflows: none,
+                non_cash_inflows: none,
+                non_cash_outflows: none,
+                net_market_flows: none,
+                cash_adjustments: none,
+                non_cash_adjustments: none,
+                flows_factor: kind.classification().flows_factor(),
+            }
+            for date in 1..=days
+        ]
+        let currency = if i % 2 == 0 { "USD" } else { "EUR" }
+        histories.push(History { account: Account { id: "a$i", kind, currency, balance: decimal.Decimal.from_i64(1_000) }, rows })
+    }
+    let value = decimal.Decimal.from_i64_scale(10_876, 4) ?? decimal.Decimal.ONE
+    (histories, [transfer.Quote { from: "EUR", to: "USD", date, rate: value } for date in 1..=days])
+}
+
+// The table holds the one currency the benchmarks convert to.
+priv const BENCH_TABLE: str = r#"{"currencies": {
+  "usd": {"iso_code": "USD", "name": "United States Dollar", "symbol": "$", "priority": 1, "minor_unit": "Cent", "minor_unit_conversion": 100, "smallest_denomination": 1, "separator": ".", "delimiter": ",", "default_format": "%u%n", "default_precision": 2}
+}}"#
+
+priv fn bench_net_worth(mut b: std.perf.Bencher, days: i64) -> u64 {
+    let (histories, quotes) = bench_family(10, days)
+    let table = money.CurrencyTable.from_json(BENCH_TABLE) catch { money.InvalidTable { .. } => return 0 }
+    let period = series.Period.custom(series.Day.from_days(1), series.Day.from_days(days)) catch { series.InvalidPeriod { .. } => return 0 }
+    let points: u64 = 0
+    provide { money.Currencies.Memory(move table) } {
+        while b.step() {
+            points += try { net_worth_series(histories, period, "USD", quotes)?.points.len() } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => 0 }
+        }
+    }
+    points
+}
+
+/// The net worth of ten accounts for a year.
+pub fn bench_net_worth_year(mut b: std.perf.Bencher) -> u64 { bench_net_worth(mut b, 365) }
+
+/// The same for ten years, which should take about ten times as long.
+pub fn bench_net_worth_decade(mut b: std.perf.Bencher) -> u64 { bench_net_worth(mut b, 3650) }
+
+/// The balance sheet of 100 accounts.
+pub fn bench_balance_sheet(mut b: std.perf.Bencher) -> u64 {
+    let (histories, quotes) = bench_family(100, 1)
+    let accounts = [h.account.clone() for h in histories]
+    let table = money.CurrencyTable.from_json(BENCH_TABLE) catch { money.InvalidTable { .. } => return 0 }
+    let groups: u64 = 0
+    provide { money.Currencies.Memory(move table) } {
+        while b.step() {
+            groups += try { BalanceSheet.on(series.Day.from_days(1), accounts, "USD", quotes)?.assets.account_groups.len() } catch { money.UnknownCurrency { .. } | std.Overflow { .. } => 0 }
+        }
+    }
+    groups
+}

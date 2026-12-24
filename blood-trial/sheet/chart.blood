@@ -1,0 +1,199 @@
+namespace sheet
+
+/// An account and its stored daily balances, in any order.
+@derive(Show)
+pub struct History { pub account: Account, pub rows: Vec<balance.Row> }
+
+/// What a chart shows of each balance.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum View {
+    Balance
+    Cash
+    /// Everything but cash, of assets only.
+    Holdings
+}
+
+/// Text that names no view.
+@derive(Eq, Show)
+pub struct InvalidView { pub name: str }
+
+/// Reads `"balance"`, `"cash_balance"` or `"holdings_balance"`.
+pub fn View.from_name(name: str) -> View fails { InvalidView } {
+    match name {
+        "balance" => .Balance,
+        "cash_balance" => .Cash,
+        "holdings_balance" => .Holdings,
+        _ => fail InvalidView { name: name.clone() },
+    }
+}
+
+/// What to chart: which days, in which currency, and which way is up.
+pub struct Chart {
+    /// Every balance is converted into this currency.
+    pub currency: str,
+    pub period: series.Period,
+    pub interval: series.Interval = .Daily,
+    /// `.Down` also turns the values around. Debts count as negative, so a chart of debts alone
+    /// then shows them as positive amounts whose fall is good news.
+    pub favorable: series.Favorable = .Up,
+}
+
+/// The days charted: from the first day in steps of `interval`, and always the last day. A step
+/// of a month goes to the same day of the next month, or to its last day if there is no such day,
+/// and the steps after that go on from there: January 31, February 28, March 28.
+pub fn chart_days(period: series.Period, interval: series.Interval) -> Vec<series.Day>
+    ensures { days => is_ascending(days) && days[days.len() - 1] == period.end() }
+{
+    let days: Vec<series.Day> = []
+    let day = period.start()
+    while day < period.end() {
+        days.push(day)
+        day = match interval {
+            .Daily => day.plus(1),
+            .Weekly => day.plus(7),
+            .Monthly => series.Day.from_date(std.time.add_months(day.date(), 1)),
+        }
+    }
+    days.push(period.end())
+    days
+}
+
+/// Whether there is a day, and each comes after the one before it.
+priv fn is_ascending(days: [series.Day]) -> bool {
+    for i in 1..days.len() {
+        if days[i] <= days[i - 1] { return false }
+    }
+    !days.is_empty()
+}
+
+/// What a day started and ended with.
+@derive(Copy)
+priv struct Change { start: decimal.Decimal, end: decimal.Decimal }
+
+/// A balance as a chart adds it up: in the account's currency, with debts negative.
+@derive(Copy)
+priv struct Signed { day: i64, change: Change }
+
+/// What `view` shows of a stored balance. The row's own factor makes a debt negative, whatever
+/// the account's type is.
+priv fn signed(row: balance.Row, view: View) -> Signed fails { std.Overflow } {
+    let change = match view {
+        .Balance => Change { start: row.start_balance()?, end: row.end_balance()? },
+        .Cash => Change { start: row.start_cash_balance, end: row.end_cash_balance()? },
+        .Holdings => Change { start: row.start_non_cash_balance, end: row.end_non_cash_balance()? },
+    }
+    let debt: bool = row.flows_factor == -1
+    if !debt { return Signed { day: row.date, change } }
+    let owed = if view is .Holdings {
+        Change { start: decimal.Decimal.ZERO, end: decimal.Decimal.ZERO }
+    } else {
+        Change { start: change.start.neg(), end: change.end.neg() }
+    }
+    Signed { day: row.date, change: owed }
+}
+
+/// `rows` as `view` shows them, oldest first. Of two rows for one day only the first is kept.
+priv fn timeline(rows: [balance.Row], view: View) -> Vec<Signed> fails { std.Overflow } {
+    let all = [signed(row, view)? for row in rows]
+    all.sort_by { a, b => a.day.cmp(b.day) }
+    let kept: Vec<Signed> = Vec.with_capacity(all.len())
+    for s in all {
+        if kept.is_empty() || kept[kept.len() - 1].day != s.day { kept.push(s) }
+    }
+    kept
+}
+
+/// An account ready to be read day by day.
+priv struct Track { currency: str, balances: Vec<Signed> }
+
+/// The total of every account on `day`: each one's latest balance on or before it, at the latest
+/// rate on or before it. An account with no balance yet adds nothing.
+priv fn total_on(day: i64, tracks: [Track], rates: RateTable) -> Change fails { std.Overflow } {
+    let total = Change { start: decimal.Decimal.ZERO, end: decimal.Decimal.ZERO }
+    for t in tracks {
+        let after = std.slice.partition_point(t.balances) { b => b.day <= day }
+        if after == 0 { continue }
+        let latest = t.balances[after - 1].change
+        let rate = rate_as_of(rates, t.currency, day)
+        total.start = total.start.checked_add(latest.start.checked_mul(rate)?)?
+        total.end = total.end.checked_add(latest.end.checked_mul(rate)?)?
+    }
+    total
+}
+
+/// The total balance of `histories` on each charted day.
+///
+/// A point is compared with what its balances started their own day with. On a day with no new
+/// balance both numbers are the last ones known, so the last change is shown again; and on a
+/// weekly or monthly chart a point still shows the change of one day.
+///
+/// Account status is not looked at, and with no accounts at all there are no points. Totals of
+/// balances and of cash are rounded to `balance.SCALE` places, half away from zero, after adding
+/// up; holdings are not rounded.
+pub fn Chart.series(c: Chart, view: View, histories: [History], quotes: [transfer.Quote]) -> series.Series<money.Money>
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    draw(c, view, [track(h, view)? for h in histories], quotes)?
+}
+
+priv fn track(h: History, view: View) -> Track fails { std.Overflow } {
+    Track { currency: h.account.currency.clone(), balances: timeline(h.rows, view)? }
+}
+
+priv fn draw(c: Chart, view: View, tracks: Vec<Track>, quotes: [transfer.Quote]) -> series.Series<money.Money>
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let made: series.Series<money.Money> = series.Series {
+        start_date: c.period.start(),
+        end_date: c.period.end(),
+        interval: c.interval,
+        favorable: c.favorable,
+        points: [],
+    }
+    if tracks.is_empty() { return made }
+    let code = money.Code.of(c.currency)?
+    let rates = rates_into(c.currency, quotes)
+    for date in chart_days(c.period, c.interval) {
+        let total = total_on(date.days(), tracks, rates)?
+        let value = money.Money.new(settle(total.end, view, c.favorable)?, code)
+        let previous = money.Money.new(settle(total.start, view, c.favorable)?, code)
+        made.points.push(series.Point { date, value, trend: series.Trend { current: value, previous: .Some(previous), favorable: c.favorable } })
+    }
+    made
+}
+
+/// `amount` with the sign and the decimal places the chart shows.
+priv fn settle(amount: decimal.Decimal, view: View, favorable: series.Favorable) -> decimal.Decimal fails { std.Overflow } {
+    let turned = if favorable is .Down { amount.neg() } else { amount }
+    match view {
+        .Balance | .Cash => turned.round_dp_with(balance.SCALE, .HalfAwayFromZero)?,
+        .Holdings => turned,
+    }
+}
+
+/// One account's chart, in its own currency. A debt is shown as a positive amount. With no
+/// `interval` the period chooses: by day up to a year, by week beyond.
+pub fn History.series(h: History, period: series.Period, view: View, interval: Option<series.Interval>, quotes: [transfer.Quote]) -> series.Series<money.Money>
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let chart = Chart {
+        currency: h.account.currency.clone(),
+        period,
+        interval: interval ?? period.interval(),
+        favorable: favorable(h.account.kind),
+    }
+    draw(chart, view, [track(h, view)?], quotes)?
+}
+
+/// The net worth of a family over `period`, in `currency`: its active and draft accounts, assets
+/// less debts, day by day however long the period is.
+pub fn net_worth_series(histories: [History], period: series.Period, currency: str, quotes: [transfer.Quote]) -> series.Series<money.Money>
+    needs { money.Currencies }
+    fails { money.UnknownCurrency, std.Overflow }
+{
+    let visible = [track(h, .Balance)? for h in histories if h.account.status.is_visible()]
+    draw(Chart { currency: currency.clone(), period }, .Balance, visible, quotes)?
+}

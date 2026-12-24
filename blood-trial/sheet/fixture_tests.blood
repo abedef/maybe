@@ -1,0 +1,548 @@
+namespace sheet
+
+// Runs every case of ../fixtures/sheet.json (transcribed from the Ruby tests) and
+// ../fixtures/sheet_oracle.json (what Rails answered). Every expected field is compared and
+// counted; an expected field this file does not know fails the test.
+
+// What one pass over a fixture did. The tests pin these, so nothing can drop out unseen.
+@derive(Copy, Eq, Show)
+priv struct Tally { cases: u64 = 0, skipped: u64 = 0, fields: u64 = 0 }
+
+@derive(Copy, Eq, Show)
+priv enum Refusal { Null, UnknownType, TooPrecise, RoundedTwice }
+
+priv struct Skip { id: str, refusal: Refusal, reason: str }
+
+// Inputs the database can hold and these types cannot. `check_skipped` makes sure that each is
+// still refused in this way.
+priv fn skip_list() -> Vec<Skip> {
+    [
+        Skip { id: "sheet-balance-sheet-052", refusal: .Null, reason: "a null balance, which the Account model forbids: Ruby raises TypeError, `Account.balance` is not optional" },
+        Skip { id: "sheet-balance-sheet-053", refusal: .Null, reason: "a null currency, which the Account model forbids: `Account.currency` is not optional" },
+        Skip { id: "sheet-balance-sheet-054", refusal: .UnknownType, reason: "an account type that does not exist: Ruby raises NoMethodError, `balance.AccountKind` has no such value" },
+        Skip { id: "sheet-balance-sheet-055", refusal: .TooPrecise, reason: "a total of 34 digits: `Decimal` rounds it to 28" },
+        Skip { id: "sheet-balance-sheet-192", refusal: .TooPrecise, reason: "a total of 30 decimal places: `Decimal` has 28, so it is zero" },
+        Skip { id: "sheet-chart-340", refusal: .RoundedTwice, reason: "a total of 30 digits: `Decimal` rounds it to 28, up to a half, which then rounds up once more" },
+    ]
+}
+
+@derive(Eq, Show)
+priv struct BadFixture { why: str }
+
+@derive(Eq, Show)
+priv struct NullField { key: str }
+
+// --- reading ---------------------------------------------------------------------------------
+
+priv fn member(v: std.json.Value, key: str) -> view std.json.Value from { v } fails { BadFixture } {
+    let .Some(found) = v.get_view(key) else { fail BadFixture { why: "no member `$key`" } }
+    found
+}
+
+priv fn item(v: std.json.Value, i: u64) -> view std.json.Value from { v } fails { BadFixture } {
+    let .Some(found) = v.at_view(i) else { fail BadFixture { why: "no element $i" } }
+    found
+}
+
+priv fn as_text(v: std.json.Value) -> str fails { BadFixture } {
+    let .Some(s) = v.as_str() else { fail BadFixture { why: "${v.encode()} is not a string" } }
+    s
+}
+
+priv fn text(v: std.json.Value, key: str) -> str fails { BadFixture } { as_text(member(v, key)?)? }
+
+priv fn required_text(v: std.json.Value, key: str) -> str fails { BadFixture, NullField } {
+    if member(v, key)?.is_null() { fail NullField { key: key.clone() } }
+    text(v, key)?
+}
+
+priv fn number(s: str) -> decimal.Decimal fails { BadFixture } {
+    decimal.Decimal.parse_exact(s) catch { _ => fail BadFixture { why: "`$s` is not a decimal" } }
+}
+
+priv fn day(s: str) -> series.Day fails { BadFixture } {
+    series.Day.parse(s) catch { Malformed { .. } => fail BadFixture { why: "`$s` is not a date" } }
+}
+
+priv fn read_row(v: std.json.Value, currency: str) -> balance.Row fails { BadFixture } {
+    if v.len() != 11 { fail BadFixture { why: "a row has 11 parts" } }
+    let .Some(sign) = item(v, 1)?.as_i64() else { fail BadFixture { why: "a factor is not a number" } }
+    let .Some(factor) = balance.FlowsFactor.check(sign) else { fail BadFixture { why: "a factor of $sign" } }
+    let n = [number(as_text(item(v, i)?)?)? for i in 2u64..11]
+    balance.Row {
+        date: day(as_text(item(v, 0)?)?)?.days(),
+        currency: currency.clone(),
+        // The two columns the chart does not read.
+        balance: whole(-1),
+        cash_balance: whole(-1),
+        start_cash_balance: n[0],
+        start_non_cash_balance: n[1],
+        cash_inflows: n[2],
+        cash_outflows: n[3],
+        non_cash_inflows: n[4],
+        non_cash_outflows: n[5],
+        net_market_flows: n[6],
+        cash_adjustments: n[7],
+        non_cash_adjustments: n[8],
+        flows_factor: factor,
+    }
+}
+
+priv fn read_histories(input: std.json.Value) -> Vec<History>
+    fails { BadFixture, NullField, balance.UnknownAccountKind, transfer.UnknownAccountStatus }
+{
+    let list = member(input, "accounts")?
+    let histories: Vec<History> = []
+    for i in 0..list.len() {
+        let a = item(list, i)?
+        let currency = required_text(a, "currency")?
+        let account = Account {
+            id: text(a, "id")?,
+            kind: balance.AccountKind.from_name(text(a, "type")?)?,
+            status: transfer.AccountStatus.from_name(text(a, "status")?)?,
+            currency: currency.clone(),
+            balance: if a.get_view("balance").is_some() { number(required_text(a, "balance")?)? } else { decimal.Decimal.ZERO },
+            syncing: if a.get_view("syncing") is .Some(flag) { flag.as_bool() ?? false } else { false },
+        }
+        let rows: Vec<balance.Row> = []
+        if a.get_view("rows") is .Some(given) {
+            for j in 0..given.len() { rows.push(read_row(item(given, j)?, currency)?) }
+        }
+        histories.push(History { account, rows })
+    }
+    histories
+}
+
+priv fn read_quotes(input: std.json.Value) -> Vec<transfer.Quote> fails { BadFixture } {
+    let list = member(input, "rates")?
+    let quotes: Vec<transfer.Quote> = []
+    for i in 0..list.len() {
+        let r = item(list, i)?
+        quotes.push(transfer.Quote {
+            from: as_text(item(r, 0)?)?,
+            to: as_text(item(r, 1)?)?,
+            date: day(as_text(item(r, 2)?)?)?.days(),
+            rate: number(as_text(item(r, 3)?)?)?,
+        })
+    }
+    quotes
+}
+
+priv fn read_interval(input: std.json.Value) -> Option<series.Interval> fails { BadFixture } {
+    let given = member(input, "interval")?
+    if given.is_null() { return .None }
+    for i in [series.Interval.Daily, series.Interval.Weekly, series.Interval.Monthly] {
+        if i.to_str() == as_text(given)? { return .Some(i) }
+    }
+    fail BadFixture { why: "${given.encode()} is not an interval" }
+}
+
+// A negative amount that rounds to zero stays negative in Ruby, which writes "-0.0". A Decimal
+// has no such number. The JSON texts are otherwise the same, and a test counts the ones with it.
+priv const NEGATIVE_ZERO: str = r#""amount":"-0.0""#
+
+priv const PLAIN_ZERO: str = r#""amount":"0.0""#
+
+// --- comparing -------------------------------------------------------------------------------
+
+priv fn check_text(label: str, got: str, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    let expected = as_text(want)?
+    if got != expected { std.test.fail_msg("$label: got $got, want $expected") }
+}
+
+priv fn check_number(label: str, got: decimal.Decimal, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    let expected = as_text(want)?
+    if got != number(expected)? { std.test.fail_msg("$label: got ${got.to_str()}, want $expected") }
+}
+
+// Ruby divides to 32 digits and `Decimal` to 28, so an endless weight is compared to 26.
+priv fn check_weight(label: str, got: decimal.Decimal, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture, std.Overflow } {
+    let written = as_text(want)?
+    let expected = decimal.Decimal.parse(written) catch { _ => fail BadFixture { why: "`$written` is not a decimal" } }
+    let allowed = decimal.Decimal.from_i64_scale(1, 26) ?? decimal.Decimal.ZERO
+    if expected.abs().gt(decimal.Decimal.ONE) { allowed = expected.abs().checked_mul(allowed)? }
+    if !got.checked_sub(expected)?.abs().le(allowed) { std.test.fail_msg("$label: got ${got.to_str()}, want $written") }
+}
+
+priv fn check_flag(label: str, got: bool, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    let .Some(expected) = want.as_bool() else { fail BadFixture { why: "$label is not a flag" } }
+    std.test.assert_msg(got == expected, "$label: want $expected")
+}
+
+priv fn check_texts(label: str, got: Vec<str>, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    std.test.assert_eq("$label: how many", got.len(), want.len())
+    for i in 0..std.num.min(got.len(), want.len()) { check_text("$label $i", got[i], item(want, i)?)? }
+}
+
+priv fn check_numbers(label: str, got: Vec<decimal.Decimal>, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    std.test.assert_eq("$label: how many", got.len(), want.len())
+    for i in 0..std.num.min(got.len(), want.len()) { check_number("$label $i", got[i], item(want, i)?)? }
+}
+
+priv fn side_name(c: balance.Classification) -> str {
+    match c {
+        .Asset => "asset",
+        .Liability => "liability",
+    }
+}
+
+priv fn check_group(label: str, g: AccountGroup, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { BadFixture, std.Overflow } {
+    let .Object { keys, values } = want else { fail BadFixture { why: "$label is not an object" } }
+    let shown = presentation(g.kind)
+    for i in 0..keys.len() {
+        let here = "$label ${keys[i]}"
+        match keys[i] {
+            "name" => check_text(here, shown.name, values[i])?,
+            "color" => check_text(here, shown.color, values[i])?,
+            "key" => check_text(here, shown.key, values[i])?,
+            "classification" => check_text(here, side_name(g.kind.classification()), values[i])?,
+            "dom_ids" => check_texts(here, [g.dom_id(.None, false), g.dom_id(.Some(.Asset), false), g.dom_id(.Some(.All), true)], values[i])?,
+            "total" => check_number(here, g.total.amount, values[i])?,
+            "weight" => check_weight(here, g.weight, values[i])?,
+            "syncing" => check_flag(here, g.is_syncing(), values[i])?,
+            "accounts" => {
+                std.test.assert_eq("$here: how many", g.accounts.len(), values[i].len())
+                for j in 0..g.accounts.len() {
+                    let row = item(values[i], j)?
+                    check_text(here, g.accounts[j].account.id, item(row, 0)?)?
+                    check_number(here, g.accounts[j].converted.amount, item(row, 1)?)?
+                    check_flag(here, g.accounts[j].account.syncing, item(row, 2)?)?
+                }
+            },
+            _ => fail BadFixture { why: "$here is not known" },
+        }
+    }
+    keys.len()
+}
+
+priv fn check_side(label: str, side: ClassificationGroup, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { BadFixture, std.Overflow } {
+    let .Object { keys, values } = want else { fail BadFixture { why: "$label is not an object" } }
+    let fields = keys.len()
+    for i in 0..keys.len() {
+        let here = "$label ${keys[i]}"
+        match keys[i] {
+            "classification" => check_text(here, side_name(side.classification), values[i])?,
+            "name" => check_text(here, side.name(), values[i])?,
+            "icon" => check_text(here, side.icon(), values[i])?,
+            "total" => check_number(here, side.total.amount, values[i])?,
+            "syncing" => check_flag(here, side.is_syncing(), values[i])?,
+            "groups" => {
+                std.test.assert_eq("$here: how many", side.account_groups.len(), values[i].len())
+                for j in 0..side.account_groups.len() { fields += check_group("$here $j", side.account_groups[j], item(values[i], j)?)? }
+            },
+            _ => fail BadFixture { why: "$here is not known" },
+        }
+    }
+    fields
+}
+
+// The pairs of name and total a Ruby test looks for.
+priv fn check_totals(label: str, side: ClassificationGroup, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture } {
+    std.test.assert_eq("$label: how many", side.account_groups.len(), want.len())
+    for i in 0..side.account_groups.len() {
+        check_text(label, presentation(side.account_groups[i].kind).name, item(item(want, i)?, 0)?)?
+        check_number(label, side.account_groups[i].total.amount, item(item(want, i)?, 1)?)?
+    }
+}
+
+priv fn check_sheet(label: str, sheet: BalanceSheet, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { BadFixture, std.Overflow } {
+    let .Object { keys, values } = want else { fail BadFixture { why: "$label is not an object" } }
+    let fields = keys.len()
+    for i in 0..keys.len() {
+        let here = "$label ${keys[i]}"
+        match keys[i] {
+            "currency" => {
+                for m in [sheet.net_worth()?, sheet.assets.total, sheet.liabilities.total] { check_text(here, m.currency.to_str(), values[i])? }
+            },
+            "net_worth" => check_number(here, sheet.net_worth()?.amount, values[i])?,
+            "syncing" => check_flag(here, sheet.is_syncing(), values[i])?,
+            "account_groups" => {
+                let shown = [presentation(g.kind).key.clone() for g in sheet.assets.account_groups]
+                for g in sheet.liabilities.account_groups { shown.push(presentation(g.kind).key.clone()) }
+                check_texts(here, shown, values[i])?
+            },
+            "classification_groups" => {
+                std.test.assert_eq(here, values[i].len(), 2)
+                fields += check_side("$label assets", sheet.assets, item(values[i], 0)?)?
+                fields += check_side("$label liabilities", sheet.liabilities, item(values[i], 1)?)?
+            },
+            "assets_total" => check_number(here, sheet.assets.total.amount, values[i])?,
+            "liabilities_total" => check_number(here, sheet.liabilities.total.amount, values[i])?,
+            "asset_groups" => check_totals(here, sheet.assets, values[i])?,
+            "liability_groups" => check_totals(here, sheet.liabilities, values[i])?,
+            _ => fail BadFixture { why: "$here is not known" },
+        }
+    }
+    fields
+}
+
+priv fn check_trend(label: str, s: series.Series<money.Money>, want: std.json.Value) needs { std.test.Asserts } fails { BadFixture, std.Overflow } {
+    let trend = s.trend() catch {
+        series.EmptySeries { .. } => {
+            std.test.assert_msg(want.is_null(), "$label: want a trend")
+            return
+        },
+    }
+    check_number("$label value", trend.value()?.amount, member(want, "value")?)?
+    check_text("$label percent", trend.percent()?.to_str(), member(want, "percent")?)?
+    check_text("$label color", trend.color(), member(want, "color")?)?
+    std.test.assert_eq("$label fields", want.len(), 3)
+}
+
+priv fn check_series(label: str, s: series.Series<money.Money>, want: std.json.Value) -> u64
+    needs { std.test.Asserts, money.Currencies }
+    fails { BadFixture, std.Overflow, money.UnknownCurrency, series.EmptySeries }
+{
+    let .Object { keys, values } = want else { fail BadFixture { why: "$label is not an object" } }
+    for i in 0..keys.len() {
+        let here = "$label ${keys[i]}"
+        match keys[i] {
+            "start_date" => check_text(here, s.start_date.to_str(), values[i])?,
+            "end_date" => check_text(here, s.end_date.to_str(), values[i])?,
+            "interval" => check_text(here, s.interval.to_str(), values[i])?,
+            "currency" => {
+                if s.points.is_empty() { std.test.assert_msg(values[i].is_null(), here) }
+                for p in s.points { check_text(here, p.value.currency.to_str(), values[i])? }
+            },
+            "dates" => check_texts(here, [p.date.to_str() for p in s.points], values[i])?,
+            "values" => check_numbers(here, [p.value.amount for p in s.points], values[i])?,
+            "previous" => {
+                let before: Vec<decimal.Decimal> = []
+                for p in s.points {
+                    std.test.assert_msg(p.trend.current == p.value && p.trend.favorable == s.favorable, "$here: a point's trend is of its value")
+                    if p.trend.previous is .Some(m) { before.push(m.amount) }
+                }
+                check_numbers(here, before, values[i])?
+            },
+            "trend" => check_trend(here, s, values[i])?,
+            "trend_error" => {
+                std.test.assert_msg(s.points.is_empty(), here)
+                check_text(here, "ActiveModel::ValidationError", values[i])?
+            },
+            "json" => {
+                let expected = as_text(values[i])?.replace(NEGATIVE_ZERO, PLAIN_ZERO)
+                let got = s.to_json()?
+                if got != expected { std.test.fail_msg("$here: got $got, want $expected") }
+            },
+            "size" => std.test.assert_msg(values[i].as_u64() == Option.Some(s.points.len()), here),
+            "first_value" => check_number(here, s.points[0].value.amount, values[i])?,
+            "last_values" => {
+                let from = s.points.len() - values[i].len()
+                check_numbers(here, [s.points[j].value.amount for j in from..s.points.len()], values[i])?
+            },
+            _ => fail BadFixture { why: "$here is not known" },
+        }
+    }
+    keys.len()
+}
+
+// --- performing ------------------------------------------------------------------------------
+
+priv fn read_period(input: std.json.Value) -> series.Period fails { BadFixture, series.InvalidPeriod } {
+    series.Period.custom(day(text(input, "start_date")?)?, day(text(input, "end_date")?)?)?
+}
+
+// The key a fixture lists each view under is also the name Rails knows it by.
+priv const VIEWS: [str; 3] = ["balance", "cash_balance", "holdings_balance"]
+
+// Performs a case and compares what comes out; returns how many expected fields were compared.
+priv fn perform(id: str, case: std.json.Value) -> u64
+    needs { std.test.Asserts, money.Currencies }
+    fails {
+        BadFixture, NullField, InvalidView, balance.UnknownAccountKind, transfer.UnknownAccountStatus, money.UnknownCurrency,
+        series.InvalidPeriod, series.EmptySeries, std.Overflow,
+    }
+{
+    let op = text(case, "op")?
+    let input = member(case, "input")?
+    let want = member(case, "expected")?
+    let histories = read_histories(input)?
+    let quotes = read_quotes(input)?
+    if op == "balance_sheet" {
+        let accounts = [h.account.clone() for h in histories]
+        let today = if input.get_view("today") is .Some(given) { day(as_text(given)?)? } else { day("2025-06-15")? }
+        return check_sheet(id, BalanceSheet.on(today, accounts, text(input, "currency")?, quotes)?, want)?
+    }
+    let period = read_period(input)?
+    if op == "account_view" {
+        return check_series(id, histories[0].series(period, View.from_name(text(input, "view")?)?, .None, quotes)?, want)?
+    }
+    if op == "net_worth_series" {
+        let got = net_worth_series(histories, period, text(input, "currency")?, quotes)?
+        std.test.assert_eq("$id views", want.len(), 1)
+        return check_series(id, got, member(want, "balance")?)?
+    }
+    let interval = read_interval(input)?
+    // A Ruby test looks at the balances alone, without naming the view.
+    if op == "chart" && want.get_view(VIEWS[0]).is_none() {
+        return check_series(id, read_chart(input, period, interval)?.series(.Balance, histories, quotes)?, want)?
+    }
+    let fields: u64 = 0
+    for name in VIEWS {
+        let shown = View.from_name(name)?
+        let got = if op == "chart" {
+            read_chart(input, period, interval)?.series(shown, histories, quotes)?
+        } else if op == "account_series" {
+            histories[0].series(period, shown, interval, quotes)?
+        } else {
+            fail BadFixture { why: "$id: unknown operation $op" }
+        }
+        fields += check_series("$id $name", got, member(want, name)?)?
+    }
+    std.test.assert_eq("$id views", want.len(), VIEWS.len())
+    fields
+}
+
+priv fn read_chart(input: std.json.Value, period: series.Period, interval: Option<series.Interval>) -> Chart fails { BadFixture } {
+    Chart {
+        currency: text(input, "target")?,
+        period,
+        interval: interval ?? .Daily,
+        favorable: series.Favorable.from_text(.Some(text(input, "favorable_direction")?)),
+    }
+}
+
+// A case Ruby raises for must fail here for the same reason.
+priv fn check_raises(id: str, case: std.json.Value, want: std.json.Value) -> u64
+    needs { std.test.Asserts, money.Currencies }
+    fails {
+        BadFixture, NullField, balance.UnknownAccountKind, transfer.UnknownAccountStatus, series.InvalidPeriod,
+        series.EmptySeries, std.Overflow,
+    }
+{
+    let raised = try {
+        let _ = perform(id, case)?
+        "nothing"
+    } catch {
+        money.UnknownCurrency { .. } => "Money::Currency::UnknownCurrencyError",
+        InvalidView { .. } => "ArgumentError",
+        _ => ?,
+    }
+    check_text("$id error", raised, member(want, "error")?)?
+    1
+}
+
+priv fn check_skipped(skip: Skip, case: std.json.Value)
+    needs { std.test.Asserts, money.Currencies }
+    fails { BadFixture, Malformed, transfer.UnknownAccountStatus, money.UnknownCurrency, series.InvalidPeriod, std.Overflow }
+{
+    let refusal: Option<Refusal> = try {
+        let input = member(case, "input")?
+        let histories = read_histories(input)?
+        if text(case, "op")? == "chart" {
+            let s = read_chart(input, read_period(input)?, read_interval(input)?)?.series(.Balance, histories, read_quotes(input)?)?
+            let written = number(first_value(member(member(case, "expected")?, "balance")?)?)?
+            // One unit of the last place too much.
+            let off = s.points[0].value.amount.checked_sub(written)?
+            if off == decimal.Decimal.parse("0.0001")? { .Some(.RoundedTwice) } else { .None }
+        } else {
+            sheet_refusal(case, input, histories)?
+        }
+    } catch {
+        NullField { .. } => .Some(.Null),
+        balance.UnknownAccountKind { .. } => .Some(.UnknownType),
+        _ => ?,
+    }
+    std.test.assert_msg(refusal == Option.Some(skip.refusal), "${skip.id} is no longer refused as listed (${skip.reason})")
+}
+
+priv fn first_value(shown: std.json.Value) -> str fails { BadFixture } { as_text(item(member(shown, "values")?, 0)?)? }
+
+// How a balance sheet differs from the one Rails made, if it does.
+priv fn sheet_refusal(case: std.json.Value, input: std.json.Value, histories: Vec<History>) -> Option<Refusal>
+    needs { money.Currencies }
+    fails { BadFixture, Malformed, money.UnknownCurrency, std.Overflow }
+{
+    let accounts = [h.account.clone() for h in histories]
+    let total = BalanceSheet.on(day(text(input, "today")?)?, accounts, "USD", read_quotes(input)?)?.assets.total.amount
+    let written = text(item(member(member(case, "expected")?, "classification_groups")?, 0)?, "total")?
+    let exact = try { decimal.Decimal.parse_exact(written)?; true } catch { decimal.Inexact { .. } => false, _ => ? }
+    let rounded = decimal.Decimal.parse(written)?
+    if !exact && total == rounded { .Some(.TooPrecise) } else { .None }
+}
+
+priv fn skip_of(id: str) -> Option<Skip> {
+    for skip in skip_list() {
+        if skip.id == id { return .Some(skip.clone()) }
+    }
+    .None
+}
+
+priv fn run(name: str, op: str) -> Tally
+    needs { std.sys.Fs, std.test.Asserts }
+    fails {
+        BadFixture, NullField, InvalidView, balance.UnknownAccountKind, transfer.UnknownAccountStatus, money.UnknownCurrency,
+        money.InvalidTable, series.InvalidPeriod, series.EmptySeries, std.Overflow, std.sys.IoError, Malformed, std.json.Bad,
+    }
+{
+    let root = std.json.Value.parse(std.sys.Fs.read_text(fixture_path(name))?)?
+    let table = money.CurrencyTable.load(fixture_path("currencies_full.json"))?
+    let cases = member(root, "cases")?
+    let tally = Tally {}
+    provide { money.Currencies.Memory(move table) } {
+        for i in 0..cases.len() {
+            let case = item(cases, i)?
+            if text(case, "op")? != op { continue }
+            let id = text(case, "id")?
+            let want = member(case, "expected")?
+            if skip_of(id) is .Some(skip) {
+                check_skipped(skip, case)?
+                tally.skipped += 1
+                continue
+            }
+            tally.fields += if want.get_view("error").is_some() { check_raises(id, case, want)? } else { perform(id, case)? }
+            tally.cases += 1
+        }
+    }
+    tally
+}
+
+priv fn case_count(name: str) -> u64 needs { std.sys.Fs } fails { BadFixture, std.sys.IoError, Malformed, std.json.Bad } {
+    member(std.json.Value.parse(std.sys.Fs.read_text(fixture_path(name))?)?, "cases")?.len()
+}
+
+test "fixture: the cases of the Ruby tests" {
+    provide { std.sys.SystemFs } {
+        assert case_count("sheet.json")? == 14
+        assert run("sheet.json", "balance_sheet")? == Tally { cases: 9, fields: 11 }
+        assert run("sheet.json", "chart")? == Tally { cases: 5, fields: 7 }
+    }
+}
+
+test "fixture: every oracle case belongs to one of the tests below" {
+    provide { std.sys.SystemFs } { assert case_count("sheet_oracle.json")? == 192 + 340 + 57 + 7 + 48 }
+}
+
+test "fixture: balance sheets from Rails" {
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "balance_sheet")? == Tally { cases: 187, skipped: 5, fields: 7862 } }
+}
+
+test "fixture: charts from Rails" {
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "chart")? == Tally { cases: 339, skipped: 1, fields: 8585 } }
+}
+
+test "fixture: charts of one account from Rails" {
+    provide { std.sys.SystemFs } {
+        assert run("sheet_oracle.json", "account_series")? == Tally { cases: 57, fields: 1417 }
+        assert run("sheet_oracle.json", "account_view")? == Tally { cases: 7, fields: 31 }
+    }
+}
+
+test "fixture: net worth charts from Rails" {
+    provide { std.sys.SystemFs } { assert run("sheet_oracle.json", "net_worth_series")? == Tally { cases: 48, fields: 407 } }
+}
+
+test "fixture: Rails writes a negative zero in 20 of the JSON texts" {
+    provide { std.sys.SystemFs } {
+        let cases = member(std.json.Value.parse(std.sys.Fs.read_text(fixture_path("sheet_oracle.json"))?)?, "cases")?.clone()
+        let found: u64 = 0
+        for i in 0..cases.len() {
+            let want = member(item(cases, i)?, "expected")?
+            for name in VIEWS {
+                let .Some(shown) = want.get_view(name) else { continue }
+                if shown.get_view("json") is .Some(json) && as_text(json)?.contains(NEGATIVE_ZERO) { found += 1 }
+            }
+        }
+        assert found == 20
+    }
+}
