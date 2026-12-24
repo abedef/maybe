@@ -86,9 +86,15 @@ instead of failing. The limit could not be provoked again from the cloud machine
 under a minute were all answered, probably because requests leave it from many addresses), so
 `recorded/rate_limited.json` is the body rebuilt from the message that was seen, in the form of the
 recorded 422, and not a byte-for-byte recording; whether the server sends `Retry-After` is not known.
+Tried once more from the cloud machine later that day: the whole 2015 to 2026 import of four currencies
+finished without a 429 (17,531 rates in 12 requests, 4 seconds), and 16 more old ranges straight after
+were all answered. So the waiting has been tested against the rebuilt answer and a clock that does not
+wait, and has never met a real 429. Answers come with `cache-control: public, max-age=86400`: the same
+request made again within a day may be answered from a cache on the way and not count against the limit.
 
 **It revises its rates, and not only the last week's.** The recording `recorded/rates.json` was
-fetched again a few hours later on 2026-12-24: 21 of its 31 rates had changed. Twenty changed by
+fetched again a few hours later on 2026-12-24: 21 of its 31 rates had changed (22 at 10:15 UTC, when
+the dollar of the 24th had moved from 1.0689 to 1.0687). Twenty changed by
 about 0.001% to 0.01% (the last digit), on every day from the 17th to the 24th; bitcoin on the 23rd
 changed by 1.41% (0.000023323 to 0.000022994), a day for which few of its sources had reported yet.
 The rates of 2026-12-10 had not changed between two fetches hours apart. The reason is the blend:
@@ -104,7 +110,7 @@ the network.
     /tmp/fetch-rates /tmp/rates.db 2025-12-01 2026-12-24 USD GBP JPY BTC
 
 Run on macOS on 2026-12-24 over Blood's own TLS: 1,979 rates in 2 requests; again, 34 unchanged and none
-written. In the Linux container: 1,094 rates in 1 request. TLS here is unaudited; a wrong rate from a tampered connection would not be noticed.
+written. In the Linux container: 1,094 rates in 1 request; from 2015-01-01, 17,531 rates in 12 requests. TLS here is unaudited; a wrong rate from a tampered connection would not be noticed.
 
 ## The ported calculators
 
@@ -139,13 +145,23 @@ today's rate, as Rails does; that is decided inside it.
 
 ## Tests
 
-39 (34 here, 5 in `frankfurter/`). None uses the network: `frankfurter/recorded/` holds real answers from
-2026-12-24. The contract runs against both stores, and 60 generated sessions compare them. Laws
-(`verify`): the answer against a scan of all quotes checked by multiplication, same currency, inverses,
-nothing from the future, a range against its days, there and back, importing twice and in halves.
+57 (46 here, 11 in `frankfurter/`). None uses the network or waits: `frankfurter/recorded/` holds real
+answers from 2026-12-24 (and one rebuilt, see The source), the fetch program runs on a stubbed client and
+captured output, and waiting is done on `std.sys.Clock.Test`. The contract runs against both stores, and
+generated sessions compare them (60 ordinary, 40 at the bounds). Laws (`verify`): the answer against a scan
+of all quotes checked by multiplication, same currency, inverses, nothing from the future, a range against
+its days, there and back, importing twice and in halves.
 `fixtures/currency_formats.json` is written by the running Rails app (`tools/oracle/currencies.rb`): every
-field of every currency, and three amounts formatted in each. Fault injection (`bin/dx mutate`, 54 one-line
-faults) caught 53; the last, storing currencies nobody asked for, was caught once a test was added for it.
+field of every currency, and three amounts formatted in each; `ruby tools/currencies.rb --check` says whether
+`currencies_data.blood` still matches `config/currencies.yml`.
+
+Fault injection (`bin/dx mutate`), twice. The builder's 54 one-line faults: 53 caught, and the last, storing
+currencies nobody asked for, once a test was added. A later 122 across `rate`, `quote`, `convert`, `rates`,
+both stores, the importer, the waiting, the adapters, the fetcher and its program: 111 caught. The 11 that
+survived each changed something a caller could see, each got a test, and all 11 are caught now: the values
+of `FIRST_DAY` and `LAST_DAY`, the 300 second limit, a currency wanted twice, typed rates counted over
+several years, the range of `Source.Memory`, the days asked for when currencies lack different ones (three
+faults), the 200 bytes kept of an answer that is not JSON, and the program's line about waiting.
 
 ## Integration notes
 
