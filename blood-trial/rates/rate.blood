@@ -30,7 +30,7 @@ pub fn Rate.exact(value: decimal.Decimal) -> Rate fails { BadRate } {
 
 /// `value` as a quoted rate, rounded to `DIGITS` significant digits, half away from zero.
 pub fn Rate.nearest(value: decimal.Decimal) -> Rate fails { BadRate } {
-    if value.lt(smallest()) || value.gt(decimal.Decimal.from_i64(100_000_000)) { fail .OutOfBounds { value } }
+    if value.lt(smallest()) || value.gt(largest()) { fail .OutOfBounds { value } }
     Rate { value: significant(value) }
 }
 
@@ -40,6 +40,10 @@ pub fn Rate.parse(text: str) -> Rate fails { BadRate } {
 }
 
 pub fn Rate.value(r: Rate) -> decimal.Decimal { r.value }
+
+/// Whether it lies within the bounds of a quoted rate. An inverse or a cross that `Rates` answers
+/// with may lie outside them, by as much as a factor of 100,000,000; such a rate cannot be stored.
+pub fn Rate.is_quotable(r: Rate) -> bool { !r.value.lt(smallest()) && !r.value.gt(largest()) }
 
 /// `amount` at this rate, rounded once, half away from zero, to the four places the ledger keeps.
 pub fn Rate.convert(r: Rate, amount: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
@@ -51,6 +55,8 @@ pub fn Rate.convert(r: Rate, amount: decimal.Decimal) -> decimal.Decimal fails {
 }
 
 priv fn smallest() -> decimal.Decimal { decimal.Decimal.from_i64_scale(1, 8) ?? decimal.Decimal.ONE }
+
+priv fn largest() -> decimal.Decimal { decimal.Decimal.from_i64(100_000_000) }
 
 /// `a / b` to the 28 decimal places a `Decimal` has. Quoted rates are bounded so that the quotient
 /// of any two, or of their inverses, lies between 1e-16 and 1e16: it fits, with `DIGITS` digits.

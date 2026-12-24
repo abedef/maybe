@@ -45,6 +45,8 @@ pub service Rates {
     /// What one unit of `from` was worth in `to` on `day`.
     fn rate(from: money.Code, to: money.Code, day: i64) -> Answer fails { Refusal };
     /// The same for every day from `first` to `last`, in order; none when `last` is before `first`.
+    /// Refused with `BadDay` when a day of the range lies outside `FIRST_DAY` to `LAST_DAY`, so an
+    /// answer never has more than 300 years of days. `rate` answers for any single day.
     fn daily(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> fails { Refusal };
     /// Records a rate someone typed. It replaces what was known about the two currencies on that
     /// day, in both directions, and importing leaves it alone.
@@ -61,7 +63,11 @@ pub service Rates {
 /// never looked at.
 pub layer Rates.Over(pivot: money.Code): Rates needs { Quotes } {
     fn rate(from: money.Code, to: money.Code, day: i64) -> Answer fails { Refusal } { answers(pivot, from, to, day, day)?[0] }
-    fn daily(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> fails { Refusal } { answers(pivot, from, to, first, last)? }
+    fn daily(from: money.Code, to: money.Code, first: i64, last: i64) -> Vec<Answer> fails { Refusal } {
+        if first <= last && first < FIRST_DAY { fail .BadDay { day: first } }
+        if first <= last && last > LAST_DAY { fail .BadDay { day: last } }
+        answers(pivot, from, to, first, last)?
+    }
     fn enter(from: money.Code, to: money.Code, day: i64, rate: Rate) fails { Refusal } {
         let _ = Quotes.put([Quote { from, to, day, rate, origin: .Manual }])?
     }

@@ -29,6 +29,9 @@ pub enum Refusal {
     SameCurrency { code: money.Code }
     /// Outside the years 1900 to 2199, which are the days the ledger accepts.
     BadDay { day: i64 }
+    /// A rate that was worked out, not quoted, and lies outside the bounds of a quote (see
+    /// `Rate.is_quotable`). Stored, it could not be crossed with another without losing digits.
+    Unquotable { rate: Rate }
     Unavailable { detail: str }
 }
 
@@ -40,6 +43,7 @@ priv fn check(quotes: [Quote]) fails { Refusal } {
     for q in quotes {
         if q.from == q.to { fail .SameCurrency { code: q.from } }
         if q.day < FIRST_DAY || q.day > LAST_DAY { fail .BadDay { day: q.day } }
+        if !q.rate.is_quotable() { fail .Unquotable { rate: q.rate } }
     }
 }
 

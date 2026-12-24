@@ -33,7 +33,8 @@ pub struct ConvertedSeries {
     pub oldest: i64
 }
 
-/// Each point at the rate of its own day. The points may be in any order.
+/// Each point at the rate of its own day. The points may be in any order. Refused with `BadDay` when
+/// a point lies outside `FIRST_DAY` to `LAST_DAY`.
 pub fn convert_series(points: [Point], from: money.Code, to: money.Code) -> ConvertedSeries needs { Rates } fails { Refusal, std.Overflow } {
     let done = ConvertedSeries { points: [], missing: [], oldest: 0 }
     if points.is_empty() { return done }

@@ -37,6 +37,8 @@ pub fn main() -> u8 {
             money.InvalidTable { reason } => say("currency table: $reason", 1)
             rates.Refusal.Unavailable { detail } => say(detail, 1)
             rates.Refusal.BadDay { .. } | rates.Refusal.SameCurrency { .. } => say(USAGE, 2)
+            // Only a rate that was worked out is refused so; a fetched one is checked when it is read.
+            rates.Refusal.Unquotable { .. } => say("a rate out of bounds", 1)
             other => say(std.text.show(other), 1)
         }
     }
