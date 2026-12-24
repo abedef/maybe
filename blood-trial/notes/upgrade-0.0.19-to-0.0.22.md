@@ -12,14 +12,15 @@ Merging first would make every open branch fail until it is adapted.
 
 | Check | 0.0.22 |
 |---|---|
-| `bin/dx linux` (arm64 container) | GATE_LINUX |
-| `ci.sh --timeout 60` on macOS, with a private Postgres 14 | 568 passed, 0 failed; `app.main` builds |
-| `bin/dx test` on macOS as it is | 566 passed; `store.fixture: edge cases...` and `transfer.fixture: all 525 cases...` hit the 30 s limit |
+| `bin/dx linux` (arm64 container) | 568 passed, 0 failed, twice |
+| `bin/dx test --timeout 60` on macOS | 568 passed, 0 failed; `app.main` builds |
+| `bin/dx test` on macOS as it is | **Fails on this busy machine**: 566, 566 and 567 passed in three runs. Every failure is a `store.fixture` or `transfer.fixture` test over the 30 s default limit |
 | `bin/dx app-shoot` | `light.png`, `dark.png` and `form.png` are byte for byte those of 0.0.19 |
 
-The two time-outs come from the machine, whose load average was 200 to 400. The unchanged branch on
-0.0.19 also failed two tests that way (both `store.fixture`), and both pass with 60 s. Docker Desktop was
-quit during the work, hence the private Postgres; the project uses 16.
+The time-outs are not caused by the upgrade. The unchanged branch on 0.0.19 failed two `store.fixture` tests the
+same way. Run in turns at a load average of 55 to 105, the slowest one (`store.fixture: edge cases, generated ledgers
+with up to four syncs`) took 34 and 47 s on 0.0.19, 37 and 38 s on 0.0.22. Split it, or give `ci.sh` a longer
+limit, whether or not this is merged.
 
 Not run: GitHub's runner, a real x86-64 machine, opening the window, `bin/dx mutate`, the crash and load
 tests of `serverproof`. The workspaces under `spikes/` still have 0.0.19 locks and were not tried; a
@@ -27,7 +28,8 @@ tests of `serverproof`. The workspaces under `spikes/` still have 0.0.19 locks a
 
 ## What touched us
 
-Three things, about an hour in all, most of it waiting for a busy machine.
+Three things. The rehearsal took about an hour and a half in all, most of it re-testing the problems below and
+waiting for a busy machine; the edits themselves are 18 lines.
 
 1. **Every package lock is refused** until `blood pkg update` rewrites it: 26 packages, no manifest change.
 2. **`sql.sqlite.Memory`, `MemoryWith` and `Open` need `std.sys.Clock`** (since 0.0.20). SQLite's own idea of
@@ -107,7 +109,7 @@ two-character index expression (`search` 5).
 - The clock is one more thing to provide in every SQLite test.
 - The app grew from 6.37 to 6.77 MB.
 
-Compile and test times were not compared: the load on the machine changed too much.
+Compile times were not compared: the load on the machine changed too much.
 
 ## Merging later
 
