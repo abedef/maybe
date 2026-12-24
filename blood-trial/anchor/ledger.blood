@@ -1,0 +1,104 @@
+namespace anchor
+
+/// One account.
+@derive(Eq, Show)
+pub struct Account {
+    pub kind: balance.AccountKind,
+    /// Not blank: the Ruby app refuses such an account.
+    pub currency: str,
+    /// The cached balance (`accounts.balance`), which can lag behind the entries.
+    pub balance: decimal.Decimal,
+    /// Whether a provider such as Plaid supplies the data.
+    pub is_linked: bool = false,
+}
+
+/// A ledger entry as it is stored: at most 4 decimal places.
+@derive(Eq, Show)
+pub struct Entry {
+    pub id: str,
+    pub kind: balance.EntryKind,
+    pub date: series.Day,
+    /// Can be blank only in data not saved by the Ruby app's model, like `currency`. Such an entry
+    /// is refused when it is changed.
+    pub name: str,
+    pub amount: decimal.Decimal,
+    pub currency: str,
+}
+
+/// What an account was worth at the end of a day (`balances.end_balance`, `end_cash_balance`).
+@derive(Eq, Show)
+pub struct DayBalance {
+    pub date: series.Day,
+    pub currency: str,
+    pub balance: decimal.Decimal,
+    pub cash_balance: decimal.Decimal,
+}
+
+/// An account with its entries and calculated balances.
+///
+/// Entry ids are unique, no two valuations share a day, and no two balances share a day and a
+/// currency. An account should have one opening and one current anchor at most; of several, the
+/// first in `entries` counts. Rails takes the one with the lowest id, so list them in id order to
+/// agree with it.
+@derive(Eq, Show)
+pub struct Ledger {
+    pub account: Account,
+    pub entries: Vec<Entry> = [],
+    /// Only the days a reconciliation reads are needed: the new day, and that of the entry it changes.
+    pub balances: Vec<DayBalance> = [],
+}
+
+priv fn first_of(l: Ledger, kind: balance.EntryKind) -> Option<u64> { l.entries.find_index { e => e.kind == kind } }
+
+/// Where the valuation on `date` is.
+priv fn valuation_on(l: Ledger, date: series.Day) -> Option<u64> {
+    l.entries.find_index { e => e.kind.is_valuation() && e.date == date }
+}
+
+/// The earlier of two days, of which the first may not be known yet.
+priv fn earliest(a: Option<series.Day>, b: series.Day) -> series.Day { if a is .Some(x) { std.num.min(x, b) } else { b } }
+
+/// The date of the oldest entry of any kind.
+pub fn Ledger.oldest_entry(l: Ledger) -> Option<series.Day> {
+    let oldest: Option<series.Day> = .None
+    for e in l.entries { oldest = .Some(earliest(oldest, e.date)) }
+    oldest
+}
+
+/// The day before the oldest entry, or yesterday without entries (`Account#start_date`).
+pub fn Ledger.start_date(l: Ledger) -> series.Day needs { balance.Calendar } {
+    (l.oldest_entry() ?? today()).plus(-1)
+}
+
+pub fn Ledger.has_opening_anchor(l: Ledger) -> bool { first_of(l, .OpeningAnchor).is_some() }
+
+/// When the account opened: the day of its opening anchor. Without one, the day of the oldest
+/// valuation or the day before the oldest other entry, whichever is earlier, or today.
+pub fn Ledger.opening_date(l: Ledger) -> series.Day needs { balance.Calendar } {
+    if first_of(l, .OpeningAnchor) is .Some(at) { return l.entries[at].date }
+    let oldest: Option<series.Day> = .None
+    for e in l.entries {
+        let opened = if e.kind.is_valuation() { e.date } else { e.date.plus(-1) }
+        oldest = .Some(earliest(oldest, opened))
+    }
+    oldest ?? today()
+}
+
+/// The amount of the opening anchor, or 0.
+pub fn Ledger.opening_balance(l: Ledger) -> decimal.Decimal {
+    if first_of(l, .OpeningAnchor) is .Some(at) { l.entries[at].amount } else { decimal.Decimal.ZERO }
+}
+
+pub fn Ledger.has_current_anchor(l: Ledger) -> bool { first_of(l, .CurrentAnchor).is_some() }
+
+/// The amount of the current anchor, or the cached balance.
+pub fn Ledger.current_balance(l: Ledger) -> decimal.Decimal {
+    if first_of(l, .CurrentAnchor) is .Some(at) { l.entries[at].amount } else { l.account.balance }
+}
+
+/// The day of the current anchor, or today.
+pub fn Ledger.current_date(l: Ledger) -> series.Day needs { balance.Calendar } {
+    if first_of(l, .CurrentAnchor) is .Some(at) { l.entries[at].date } else { today() }
+}
+
+priv fn today() -> series.Day needs { balance.Calendar } { series.Day.from_days(balance.Calendar.today()) }

@@ -1,0 +1,96 @@
+namespace anchor
+
+/// A balance someone says the account had. What is `.None` was left empty in the form.
+@derive(Show)
+pub struct Reconciliation {
+    pub balance: Option<decimal.Decimal>,
+    pub date: Option<series.Day>,
+    /// The entry to change. `.None` changes the valuation that is on `date`, whatever its kind,
+    /// or creates one.
+    pub entry: Option<str> = .None,
+}
+
+/// The ledger has no entry with this id.
+@derive(Eq, Show)
+pub struct EntryNotFound { pub id: str }
+
+/// The calculated balance before, and what it becomes.
+@derive(Eq, Show)
+pub struct Preview {
+    /// `.None` when no balance has been calculated for the day. When an entry is moved this is the
+    /// day it was on.
+    pub old_balance: Option<decimal.Decimal>,
+    pub old_cash_balance: Option<decimal.Decimal>,
+    /// The amount asked for, rounded. `.None` only in a preview without an amount.
+    pub new_balance: Option<decimal.Decimal>,
+    /// The new balance less what the account held besides cash on the new day. `.None` when no
+    /// balance has been calculated for that day.
+    pub new_cash_balance: Option<decimal.Decimal>,
+}
+
+/// A reconciliation that went through.
+@derive(Eq, Show)
+pub struct Reconciled {
+    pub changes: Vec<Change>,
+    pub preview: Preview,
+}
+
+priv fn balance_on(l: Ledger, date: Option<series.Day>) -> Option<DayBalance> {
+    let .Some(day) = date else { return .None }
+    for b in l.balances {
+        if b.date == day && b.currency == l.account.currency { return .Some(b.clone()) }
+    }
+    .None
+}
+
+/// Where the entry a reconciliation names is.
+priv fn named(l: Ledger, r: Reconciliation) -> Option<u64> fails { EntryNotFound } {
+    let .Some(id) = r.entry else { return .None }
+    let .Some(at) = (l.entries.find_index { e => e.id == id }) else { fail EntryNotFound { id: id.clone() } }
+    .Some(at)
+}
+
+/// What a reconciliation would do (`dry_run: true`). As in the Ruby app nothing is validated: a
+/// date that is taken, too old or missing, and an amount that is too large or missing, are
+/// previewed like any other. Only a missing amount on a day with a calculated balance is refused.
+pub fn Ledger.preview(l: Ledger, r: Reconciliation) -> Preview fails { Refused, EntryNotFound } {
+    let old = balance_on(l, if named(l, r)? is .Some(at) { Option.Some(l.entries[at].date) } else { r.date })
+    let new_balance: Option<decimal.Decimal> = if r.balance is .Some(b) { .Some(rounded(b)?) } else { .None }
+    let new_cash_balance: Option<decimal.Decimal> = if balance_on(l, r.date) is .Some(day) {
+        let .Some(total) = new_balance else { fail Refused { problem: .NothingToPreview } }
+        .Some(minus(total, minus(day.balance, day.cash_balance)?)?)
+    } else {
+        .None
+    }
+    Preview {
+        old_balance: if old is .Some(b) { .Some(b.balance) } else { .None },
+        old_cash_balance: if old is .Some(b) { .Some(b.cash_balance) } else { .None },
+        new_balance,
+        new_cash_balance,
+    }
+}
+
+/// Gives the entry at `at`, or a new valuation, the values of a reconciliation.
+priv fn change_valuation(l: Ledger, at: Option<u64>, d: Draft, today: series.Day) -> Vec<Change> fails { Refused }
+    ensures { changes => changes.len() <= 1 }
+{
+    let .Some(i) = at else { return [new_valuation(l, .Reconciliation, d, today)?] }
+    let e = l.entries[i]
+    // Validated even when nothing changes, unlike an anchor.
+    let (date, amount) = checked(l, d, at, today)?
+    if e.date == date && e.amount == amount && e.currency == d.currency { return [] }
+    [.UpdateEntry { id: e.id.clone(), date, amount, currency: d.currency.clone() }]
+}
+
+/// Records what the account was worth on a day (`Account#create_reconciliation`, or
+/// `#update_reconciliation` when `r.entry` is set), and requests a sync.
+///
+/// The Ruby app does not look at the kind of an entry it changes: this can move an opening anchor
+/// past older entries, and change a transaction.
+pub fn Ledger.reconcile(l: Ledger, r: Reconciliation) -> Reconciled needs { balance.Calendar } fails { Refused, EntryNotFound } {
+    let named = named(l, r)?
+    let at = if named.is_none() && r.date is .Some(date) { valuation_on(l, date) } else { named }
+    let changes = change_valuation(l, at, Draft { date: r.date, amount: r.balance, currency: l.account.currency.clone() }, today())?
+    changes.push(.RequestSync)
+    Reconciled { changes, preview: l.preview(r)? }
+}

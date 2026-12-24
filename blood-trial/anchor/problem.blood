@@ -1,0 +1,94 @@
+namespace anchor
+
+/// A rule that a record to be saved breaks.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    NameMissing,
+    BalanceMissing,
+    CurrencyMissing,
+    DateMissing,
+    AmountMissing,
+    /// The account has another valuation on that day.
+    DateTaken,
+    /// Only days after `limit` are allowed: 30 years before today.
+    DateTooOld { limit: series.Day },
+}
+
+/// The message Rails gives for the rule.
+pub fn Rule.message(r: Rule) -> str {
+    match r {
+        .NameMissing => "Name can't be blank",
+        .BalanceMissing => "Balance can't be blank",
+        .CurrencyMissing => "Currency can't be blank",
+        .DateMissing => "Date can't be blank",
+        .AmountMissing => "Amount can't be blank",
+        .DateTaken => "Date has already been taken",
+        .DateTooOld(limit) => "Date must be greater than ${limit.to_str()}",
+    }
+}
+
+/// Why a change was refused.
+@derive(Eq, Show)
+pub enum Problem {
+    /// The date asked for an opening balance is not before the oldest entry. An opening anchor
+    /// that exists counts as an entry, so it can only be moved to an earlier day.
+    NotBeforeOldestEntry,
+    /// Every broken rule, in the order Rails reports them. A missing date is reported twice.
+    Invalid { rules: Vec<Rule> },
+    /// An amount does not fit the `decimal(19,4)` column.
+    TooLarge,
+    /// The effect of a reconciliation without an amount cannot be worked out. The Ruby app fails
+    /// with this message by accident; it checks nothing in a preview.
+    NothingToPreview,
+}
+
+/// The error text the Ruby app returns or raises, PostgreSQL's wording included.
+pub fn Problem.message(p: Problem) -> str {
+    match p {
+        .NotBeforeOldestEntry => "Opening balance date must be before the oldest entry date",
+        .Invalid(rules) => {
+            let messages = [r.message() for r in rules]
+            "Validation failed: ${std.text.join(messages, ", ")}"
+        },
+        .TooLarge => "PG::NumericValueOutOfRange: ERROR:  numeric field overflow\nDETAIL:  A field with precision 19, scale 4 must round to an absolute value less than 10^15.\n",
+        .NothingToPreview => "undefined method '-' for nil",
+    }
+}
+
+/// The operation did not go through.
+@derive(Eq, Show)
+pub struct Refused {
+    pub problem: Problem,
+    /// What the Ruby app saves although it fails. Empty except for two cases, in
+    /// `set_current_balance`. Leave these out to change nothing at all.
+    pub changes: Vec<Change> = [],
+}
+
+/// Whether there is nothing but white space, Unicode's included, as Rails' `blank?` has it.
+priv fn is_blank(s: str) -> bool {
+    for c: u32 in s.chars() {
+        if !std.text.is_whitespace(std.text.Char(c)) { return false }
+    }
+    true
+}
+
+/// The first amount too large for the `decimal(19,4)` columns.
+priv const AMOUNT_LIMIT: i64 = 1_000_000_000_000_000
+
+/// An amount as the column holds it, rounded half away from zero.
+priv fn rounded(amount: decimal.Decimal) -> decimal.Decimal fails { Refused } {
+    amount.round_dp_with(balance.SCALE, .HalfAwayFromZero) catch { std.Overflow {} => fail Refused { problem: .TooLarge } }
+}
+
+/// `rounded`, refusing what the column refuses.
+priv fn storable(amount: decimal.Decimal) -> decimal.Decimal fails { Refused } {
+    let kept = rounded(amount)?
+    if kept.abs() >= decimal.Decimal.from_i64(AMOUNT_LIMIT) { fail Refused { problem: .TooLarge } }
+    kept
+}
+
+priv fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Refused } {
+    a.checked_add(b) catch { std.Overflow {} => fail Refused { problem: .TooLarge } }
+}
+
+priv fn minus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal fails { Refused } { plus(a, b.neg())? }

@@ -1,0 +1,60 @@
+namespace anchor
+
+/// How the balance of an account is brought to a given amount.
+@derive(Copy, Eq, Show)
+pub enum Strategy {
+    /// A linked account keeps one current anchor, on today.
+    CurrentAnchor,
+    /// The opening balance moves by the difference, for a cash account tracked by transactions.
+    OpeningAdjustment,
+    /// A valuation today, for every other account.
+    Reconciliation,
+}
+
+/// How `set_current_balance` will go about it.
+pub fn Ledger.strategy(l: Ledger) -> Strategy {
+    if l.account.is_linked { return .CurrentAnchor }
+    if l.account.kind.composition() is .Cash && first_of(l, .Reconciliation).is_none() { .OpeningAdjustment } else { .Reconciliation }
+}
+
+priv fn Ledger.set_current_anchor(l: Ledger, target: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
+    if first_of(l, .CurrentAnchor) is .Some(at) { return move_anchor(l, at, today, target, today)? }
+    let made = new_valuation(l, .CurrentAnchor, Draft { date: .Some(today), amount: .Some(target), currency: l.account.currency.clone() }, today)?
+    Applied { changes: [move made], changes_made: true }
+}
+
+/// The difference is taken from the cached balance, so it is right only when that is up to date.
+priv fn Ledger.adjust_opening(l: Ledger, target: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
+    let moved = plus(l.opening_balance(), minus(target, l.account.balance)?)?
+    let done = change_opening(l, OpeningRequest { balance: moved }, today)?
+    Applied { changes: done.changes.clone(), changes_made: true }
+}
+
+/// When the valuation is refused, Rails sets the cached balance all the same.
+priv fn Ledger.reconcile_today(l: Ledger, target: decimal.Decimal, today: series.Day) -> Applied fails { Refused } {
+    let d = Draft { date: .Some(today), amount: .Some(target), currency: l.account.currency.clone() }
+    let changes = change_valuation(l, valuation_on(l, today), d, today) catch {
+        Refused { problem, .. } => fail Refused { problem: problem.clone(), changes: [.SetCachedBalance(storable(target)?)] },
+    }
+    Applied { changes, changes_made: true }
+}
+
+/// Brings the account to `target` as of today (`Account#set_current_balance`), sets the cached
+/// balance and requests a sync.
+///
+/// Fails when the entry or an amount is refused. In two cases the Ruby app has saved something all
+/// the same, and `Refused.changes` holds it. With `.OpeningAdjustment`, the opening anchor can fit
+/// its column while the cached balance does not. With `.Reconciliation`, a valuation on today
+/// without a name is refused, and the cached balance is set (`changes_made?` is then true).
+pub fn Ledger.set_current_balance(l: Ledger, target: decimal.Decimal) -> Applied needs { balance.Calendar } fails { Refused } {
+    let day = today()
+    let done = match l.strategy() {
+        .CurrentAnchor => l.set_current_anchor(target, day)?,
+        .OpeningAdjustment => l.adjust_opening(target, day)?,
+        .Reconciliation => l.reconcile_today(target, day)?,
+    }
+    let cached = storable(target) catch { Refused { problem, .. } => fail Refused { problem: problem.clone(), changes: done.changes.clone() } }
+    done.changes.push(.SetCachedBalance(cached))
+    done.changes.push(.RequestSync)
+    done
+}

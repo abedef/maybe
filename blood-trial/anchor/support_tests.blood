@@ -1,0 +1,76 @@
+namespace anchor
+
+// Builders and a ledger generator the test files share.
+
+/// 2025-06-15.
+priv const TODAY: i64 = 20254
+
+priv fn dec(s: str) -> decimal.Decimal fails { Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+/// The day `n` days from `TODAY`.
+priv fn at_day(n: i64) -> series.Day { series.Day.from_days(TODAY + n) }
+
+priv fn usd_account(kind: balance.AccountKind, balance: i64) -> Account {
+    Account { kind, currency: "USD", balance: decimal.Decimal.from_i64(balance) }
+}
+
+priv fn usd_entry(id: str, kind: balance.EntryKind, day: i64, amount: i64) -> Entry {
+    Entry { id: id.clone(), kind, date: at_day(day), name: "Entry $id", amount: decimal.Decimal.from_i64(amount), currency: "USD" }
+}
+
+/// An amount with at most 4 decimal places, below 10,000.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    decimal.Decimal.from_i64_scale(t.int_span(-99_999_999, 99_999_999), 4) ?? decimal.Decimal.ZERO
+}
+
+/// Any day from a few days ahead to a few weeks back, crowded around today, or two years back.
+priv fn draw_day(mut t: std.Tape) -> series.Day {
+    match t.pick(4) {
+        0 => at_day(-731 + t.int_span(-2, 2)),
+        1 => at_day(t.int_span(-20, 3)),
+        _ => at_day(t.int_span(-1, 0)),
+    }
+}
+
+/// A ledger that keeps the rules `Ledger` states: at most one anchor of each kind, one valuation
+/// a day, and one balance a day and currency.
+priv fn draw_ledger(mut t: std.Tape) -> Ledger {
+    let l = Ledger {
+        account: Account { kind: t.draw<balance.AccountKind>(), currency: "USD", balance: draw_amount(mut t), is_linked: t.pick(3) == 2 },
+    }
+    for i in 0..t.pick(8) {
+        let kind = t.draw<balance.EntryKind>()
+        let date = draw_day(mut t)
+        if kind.is_valuation() && valuation_on(l, date).is_some() { continue }
+        if kind is .OpeningAnchor | .CurrentAnchor && first_of(l, kind).is_some() { continue }
+        l.entries.push(Entry { id: "e$i", kind, date, name: "Entry $i", amount: draw_amount(mut t), currency: if t.pick(5) == 4 { "EUR" } else { "USD" } })
+    }
+    for _ in 0..t.pick(6) {
+        let date = draw_day(mut t)
+        let currency = if t.pick(4) == 3 { "EUR" } else { "USD" }
+        if (l.balances.any { b => b.date == date && b.currency == currency }) { continue }
+        l.balances.push(DayBalance { date, currency, balance: draw_amount(mut t), cash_balance: draw_amount(mut t) })
+    }
+    l
+}
+
+priv fn draw_reconciliation(mut t: std.Tape, l: Ledger) -> Reconciliation {
+    let n = l.entries.len()
+    Reconciliation {
+        balance: .Some(draw_amount(mut t)),
+        date: .Some(draw_day(mut t)),
+        entry: if n > 0 && t.bool() { .Some(l.entries[t.pick(n)].id.clone()) } else { .None },
+    }
+}
+
+/// The preview, or `.None` when it is refused.
+priv fn previewed(l: Ledger, r: Reconciliation) -> Option<Preview> {
+    let shown: Option<Preview> = try l.preview(r)
+    shown
+}
+
+/// The reconciliation, or `.None` when it is refused.
+priv fn reconciled(l: Ledger, r: Reconciliation) -> Option<Reconciled> needs { balance.Calendar } {
+    let done: Option<Reconciled> = try l.reconcile(r)
+    done
+}

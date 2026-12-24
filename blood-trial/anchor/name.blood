@@ -1,0 +1,37 @@
+namespace anchor
+
+/// What a new valuation of this kind is called on an account of this type (`Valuation::Name`).
+/// As in the Ruby app, a kind that is no valuation is named like a reconciliation.
+pub fn valuation_name(kind: balance.EntryKind, account: balance.AccountKind) -> str {
+    match kind {
+        .OpeningAnchor => opening_name(account),
+        .CurrentAnchor => current_name(account),
+        .Reconciliation | .Transaction | .Trade => reconciliation_name(account),
+    }
+}
+
+priv fn opening_name(account: balance.AccountKind) -> str {
+    match account {
+        .Property | .Vehicle => "Original purchase price",
+        .Loan => "Original principal",
+        .Investment | .Crypto | .OtherAsset => "Opening account value",
+        .Depository | .CreditCard | .OtherLiability => "Opening balance",
+    }
+}
+
+priv fn current_name(account: balance.AccountKind) -> str {
+    match account {
+        .Property | .Vehicle => "Current market value",
+        .Loan => "Current loan balance",
+        .Investment | .Crypto | .OtherAsset => "Current account value",
+        .Depository | .CreditCard | .OtherLiability => "Current balance",
+    }
+}
+
+priv fn reconciliation_name(account: balance.AccountKind) -> str {
+    match account {
+        .Property | .Vehicle | .Investment | .Crypto | .OtherAsset => "Manual value update",
+        .Loan => "Manual principal update",
+        .Depository | .CreditCard | .OtherLiability => "Manual balance update",
+    }
+}

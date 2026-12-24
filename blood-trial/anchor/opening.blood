@@ -1,0 +1,81 @@
+namespace anchor
+
+/// An opening balance to set.
+@derive(Copy, Show)
+pub struct OpeningRequest {
+    pub balance: decimal.Decimal,
+    /// Must be before the oldest entry. `.None` leaves an anchor on its day; a new one goes to the
+    /// day before the oldest entry or to two years ago, whichever is earlier.
+    pub date: Option<series.Day> = .None,
+    /// The oldest entry's date if it was read before, to be used in place of the ledger's. A Ruby
+    /// manager reads it once, so a second call on one manager does not see the anchor the first made.
+    pub oldest_seen: Option<series.Day> = .None,
+}
+
+/// How long before today an account opens when its entries do not say.
+priv const DEFAULT_YEARS: i64 = 2
+
+priv fn default_date(oldest: Option<series.Day>, today: series.Day) -> series.Day
+    ensures { r => r < today && !(oldest is .Some(o) && r >= o) }
+{
+    let usual = today.years_before(DEFAULT_YEARS)
+    if oldest is .Some(o) { std.num.min(o.plus(-1), usual) } else { usual }
+}
+
+priv fn change_opening(l: Ledger, r: OpeningRequest, today: series.Day) -> Applied fails { Refused }
+    ensures { a => a.changes.len() <= 1 }
+{
+    let oldest = if r.oldest_seen.is_some() { r.oldest_seen } else { l.oldest_entry() }
+    if r.date is .Some(date) && oldest is .Some(o) && date >= o { fail Refused { problem: .NotBeforeOldestEntry } }
+    if first_of(l, .OpeningAnchor) is .Some(at) {
+        return move_anchor(l, at, r.date ?? l.entries[at].date, r.balance, today)?
+    }
+    let date = r.date ?? default_date(oldest, today)
+    let made = new_valuation(l, .OpeningAnchor, Draft { date: .Some(date), amount: .Some(r.balance), currency: l.account.currency.clone() }, today)?
+    Applied { changes: [move made], changes_made: true }
+}
+
+/// Creates or changes the opening anchor (`Account#set_opening_anchor_balance`). On success a sync
+/// is always requested, even when nothing changed.
+///
+/// The Ruby app returns `.NotBeforeOldestEntry` in its result and raises every other problem.
+pub fn Ledger.set_opening_balance(l: Ledger, r: OpeningRequest) -> Applied needs { balance.Calendar } fails { Refused } {
+    let done = change_opening(l, r, today())?
+    done.changes.push(.RequestSync)
+    done
+}
+
+/// The form for a new account. What is `.None` was left empty.
+@derive(Show)
+pub struct NewAccount {
+    pub name: str,
+    pub kind: balance.AccountKind,
+    pub currency: str,
+    pub balance: Option<decimal.Decimal>,
+    /// What the account opened with, if that is not its balance now. The Ruby app has this for loans.
+    pub initial_balance: Option<decimal.Decimal> = .None,
+}
+
+/// A new manual account to be saved, and what to do once it is.
+@derive(Eq, Show)
+pub struct Opened {
+    pub account: Account,
+    pub cash_balance: decimal.Decimal,
+    pub changes: Vec<Change>,
+}
+
+/// Opens an account with an opening anchor two years back (`Account.create_and_sync`). All of its
+/// balance starts out as cash, whatever its type.
+pub fn NewAccount.open(a: NewAccount) -> Opened needs { balance.Calendar } fails { Refused } {
+    let broken: Vec<Rule> = []
+    if is_blank(a.name) { broken.push(.NameMissing) }
+    if a.balance is .None { broken.push(.BalanceMissing) }
+    if is_blank(a.currency) { broken.push(.CurrencyMissing) }
+    let .Some(asked) = a.balance else { fail Refused { problem: .Invalid(broken) } }
+    if !broken.is_empty() { fail Refused { problem: .Invalid(broken) } }
+
+    let kept = storable(asked)?
+    let l = Ledger { account: Account { kind: a.kind, currency: a.currency.clone(), balance: kept } }
+    let done = l.set_opening_balance(OpeningRequest { balance: a.initial_balance ?? kept })?
+    Opened { account: l.account.clone(), cash_balance: kept, changes: done.changes.clone() }
+}

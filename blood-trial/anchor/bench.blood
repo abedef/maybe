@@ -1,0 +1,25 @@
+namespace anchor
+
+/// A checking account with an opening anchor and `count` transactions, one a day.
+priv fn bench_ledger(count: i64) -> Ledger {
+    let first = series.Day.from_days(20_254 - count)
+    let l = Ledger { account: Account { kind: .Depository, currency: "USD", balance: decimal.Decimal.ONE_THOUSAND } }
+    l.entries.push(Entry { id: "opening", kind: .OpeningAnchor, date: first.plus(-1), name: "Opening balance", amount: decimal.Decimal.ONE_HUNDRED, currency: "USD" })
+    for i in 0..count {
+        l.entries.push(Entry { id: "entry-$i", kind: .Transaction, date: first.plus(i), name: "Groceries", amount: decimal.Decimal.ONE, currency: "USD" })
+    }
+    l
+}
+
+/// Setting the balance of an account with ten years of daily transactions. The whole ledger is
+/// scanned a few times.
+pub fn bench_set_current_balance(mut b: std.perf.Bencher) -> u64 {
+    let l = bench_ledger(3650)
+    let changes: u64 = 0
+    provide { balance.Calendar.Fixed(20_254) } {
+        while b.step() {
+            changes += if (try l.set_current_balance(decimal.Decimal.ONE)) is .Ok(done) { done.changes.len() } else { 0 }
+        }
+    }
+    changes
+}

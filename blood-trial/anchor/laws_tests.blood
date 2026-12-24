@@ -1,0 +1,190 @@
+namespace anchor
+
+// Laws of the three managers, checked with `verify.property`: it draws ledgers, shrinks one that
+// breaks a law and prints a replay token.
+
+priv const TRIALS: u64 = 600
+
+/// Whether `after` is `before` with at most one entry changed or added.
+priv fn touches_one(before: Ledger, after: Ledger) -> bool {
+    let n = before.entries.len()
+    let grown = after.entries.len() - n
+    let edited: u64 = 0
+    for i in 0..n {
+        if before.entries[i] != after.entries[i] { edited += 1 }
+        if before.entries[i].id != after.entries[i].id || before.entries[i].kind != after.entries[i].kind { return false }
+    }
+    grown + edited <= 1
+}
+
+priv fn has_one_valuation_a_day(l: Ledger) -> bool {
+    for i in 0..l.entries.len() {
+        for j in 0..i {
+            if l.entries[i].kind.is_valuation() && l.entries[j].kind.is_valuation() && l.entries[i].date == l.entries[j].date { return false }
+        }
+    }
+    true
+}
+
+/// `a - b`; the generated amounts are far too small to overflow.
+priv fn gap(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_sub(b) }
+
+priv fn after(l: Ledger, changes: [Change]) -> Ledger {
+    let next = l.clone()
+    next.apply(changes, "new")
+    next
+}
+
+test "law: setting the current balance does what its strategy says" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "strategy", seed: 1, trials: TRIALS }) { mut t =>
+            let l = draw_ledger(mut t)
+            let target = draw_amount(mut t)
+            let result = try l.set_current_balance(target)
+            if result is .Ok(done) {
+                let next = after(l, done.changes)
+                let reached = match l.strategy() {
+                    .CurrentAnchor => next.current_balance() == target && next.current_date() == at_day(0),
+                    .OpeningAdjustment => gap(next.opening_balance(), l.opening_balance()) == gap(target, l.account.balance),
+                    .Reconciliation => valuation_on(next, at_day(0)) is .Some(at) && next.entries[at].amount == target,
+                }
+                reached && next.account.balance == target && touches_one(l, next) && has_one_valuation_a_day(next)
+            } else {
+                // Only a linked account, whose anchor finds another valuation on today.
+                l.strategy() is .CurrentAnchor && valuation_on(l, at_day(0)).is_some()
+            }
+        }
+    }
+}
+
+test "law: setting the same balance again changes no entry" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "again", seed: 2, trials: TRIALS }) { mut t =>
+            let l = draw_ledger(mut t)
+            let target = draw_amount(mut t)
+            let first = try l.set_current_balance(target)
+            if first is .Ok(done) {
+                let next = after(l, done.changes)
+                let second = try next.set_current_balance(target)
+                second is .Ok(more) && after(next, more.changes) == next && more.changes == [Change.SetCachedBalance(target), Change.RequestSync]
+            } else {
+                t.reject()
+                true
+            }
+        }
+    }
+}
+
+test "law: a new or dated opening anchor comes before every other entry" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "opening", seed: 3, trials: TRIALS }) { mut t =>
+            let l = draw_ledger(mut t)
+            let date: Option<series.Day> = if t.bool() { .Some(draw_day(mut t)) } else { .None }
+            let target = draw_amount(mut t)
+            let result = try l.set_opening_balance(OpeningRequest { balance: target, date })
+            if result is .Ok(done) {
+                let next = after(l, done.changes)
+                let placed = if l.has_opening_anchor() && date.is_none() {
+                    next.opening_date() == l.opening_date()
+                } else {
+                    let opened = next.opening_date()
+                    next.entries.all { e => e.kind is .OpeningAnchor || e.date > opened }
+                }
+                placed && next.opening_balance() == target && touches_one(l, next) && has_one_valuation_a_day(next)
+            } else {
+                // Refused exactly when the date is not before the oldest entry.
+                date is .Some(d) && l.oldest_entry() is .Some(o) && d >= o
+            }
+        }
+    }
+}
+
+test "law: a preview tells what the reconciliation then does" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "preview", seed: 4, trials: TRIALS }) { mut t =>
+            let l = draw_ledger(mut t)
+            let r = draw_reconciliation(mut t, l)
+            let shown = previewed(l, r)
+            let result = reconciled(l, r)
+            if result is .Some(done) && shown is .Some(preview) {
+                let next = after(l, done.changes)
+                // On the new day, the part that is not cash stays what it was.
+                let split = if balance_on(l, r.date) is .Some(b) {
+                    let held = gap(b.balance, b.cash_balance)
+                    preview.new_cash_balance is .Some(cash) && r.balance is .Some(total) && gap(total, cash) == held
+                } else {
+                    preview.new_cash_balance.is_none()
+                }
+                split && preview == done.preview && preview.new_balance == r.balance && touches_one(l, next) && has_one_valuation_a_day(next)
+            } else {
+                // Refused only for moving a valuation onto another one's day; the preview does not see that.
+                shown.is_some() && r.entry.is_some() && r.date is .Some(d) && valuation_on(l, d).is_some()
+            }
+        }
+    }
+}
+
+test "law: the order of the entries does not matter while each anchor is alone" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "order", seed: 5, trials: TRIALS }) { mut t =>
+            let l = draw_ledger(mut t)
+            let target = draw_amount(mut t)
+            let r = draw_reconciliation(mut t, l)
+            let backwards = l.clone()
+            backwards.entries.reverse()
+            (try l.set_current_balance(target)) == (try backwards.set_current_balance(target))
+                && (try l.set_opening_balance(OpeningRequest { balance: target })) == (try backwards.set_opening_balance(OpeningRequest { balance: target }))
+                && reconciled(l, r) == reconciled(backwards, r)
+                && l.opening_date() == backwards.opening_date()
+                && l.start_date() == backwards.start_date()
+        }
+    }
+}
+
+test "law: what is stored has at most 4 decimal places and is within half a unit of what was asked" {
+    provide { balance.Calendar.Fixed(TODAY) } {
+        verify.property(.{ name: "rounding", seed: 6, trials: TRIALS }) { mut t =>
+            let asked = decimal.Decimal.from_i64_scale(t.int_span(-99_999_999_999, 99_999_999_999), t.pick(9).to_u8()) ?? decimal.Decimal.ONE
+            let half = decimal.Decimal.from_i64_scale(5, 5) ?? decimal.Decimal.ZERO
+            let form = NewAccount { name: "New", kind: t.draw<balance.AccountKind>(), currency: "USD", balance: .Some(asked) }
+            let result = try form.open()
+            if result is .Ok(opened) {
+                let kept = opened.account.balance
+                let l = after(Ledger { account: opened.account.clone() }, opened.changes)
+                kept == (kept.round_dp(4) ?? asked) && gap(kept, asked).abs() <= half && l.opening_balance() == kept && opened.cash_balance == kept
+            } else {
+                false
+            }
+        }
+    }
+}
+
+test "the generated ledgers exercise the laws" {
+    // Counts over ledgers drawn like those above, so that a generator that stopped producing one
+    // of the interesting situations would be noticed.
+    let anchors: u64 = 0
+    let adjusted: u64 = 0
+    let refused: u64 = 0
+    let moved: u64 = 0
+    let valued: u64 = 0
+    provide { balance.Calendar.Fixed(TODAY) } {
+        for seed in 0u64..600 {
+            let t = std.tape.fresh(seed)
+            let l = draw_ledger(mut t)
+            let r = draw_reconciliation(mut t, l)
+            match l.strategy() {
+                .CurrentAnchor => anchors += 1,
+                .OpeningAdjustment => adjusted += 1,
+                .Reconciliation => {},
+            }
+            if (try l.set_current_balance(decimal.Decimal.ONE)).is_err() { refused += 1 }
+            if reconciled(l, r).is_none() { refused += 1 } else if r.entry.is_some() { moved += 1 }
+            if balance_on(l, r.date).is_some() { valued += 1 }
+        }
+    }
+    assert anchors > 100
+    assert adjusted > 30
+    assert refused > 60
+    assert moved > 100
+    assert valued > 60
+}
