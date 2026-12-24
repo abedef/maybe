@@ -98,6 +98,8 @@ private struct Conversation: View {
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(chat.selected == nil ? .top : .bottom)
+        // A short chat starts at the top; only a long one opens at its end.
+        .defaultScrollAnchor(.top, for: .alignment)
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
         .onAppear { isTyping = true }
         .onChange(of: chat.selectedID) { isTyping = true }
