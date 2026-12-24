@@ -135,6 +135,24 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(a.book.budgets[id]?.allocations, ["food": 15, "rent": 50])
     }
 
+    func testDownloadedPricesStayOnTheirMac() throws {
+        var f = Fixture()
+        let security = try f.book.security(ticker: "VTI")
+        f.book.prices.put(SecurityPrice(securityID: security.id, date: today, price: 100, currency: "USD"))
+        let (a, b) = try pair(f.book)
+        let downloaded = SecurityPrice(securityID: security.id, date: today - 1, price: 99, currency: "USD", isDownloaded: true)
+        a.book.prices.put(downloaded)
+        XCTAssertTrue(a.file.pending(in: a.book).isEmpty)
+        try a.send()
+        try b.fetch()
+        XCTAssertNil(b.book.prices[downloaded.id])
+        XCTAssertEqual(b.book.prices.count, 1)
+        // Typing over a downloaded price makes it one to sync.
+        a.book.prices.put(SecurityPrice(securityID: security.id, date: today - 1, price: 98, currency: "USD"))
+        try settle(a, b)
+        XCTAssertEqual(b.book.prices[downloaded.id]?.price, 98)
+    }
+
     func testDeletingWinsOverEditing() throws {
         let (f, _, entry) = ledger()
         let (a, b) = try pair(f.book)

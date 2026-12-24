@@ -95,7 +95,7 @@ struct Sidebar: View {
                 Button { model.sheet = .newAccount } label: { Label("New Account", systemImage: "plus") }
                     .buttonStyle(.borderless)
                 Spacer()
-                if model.isUpdatingRates { ProgressView().controlSize(.small).help("Updating exchange rates") }
+                if model.isUpdatingRates { ProgressView().controlSize(.small).help("Updating prices and exchange rates") }
             }
             .padding(10)
         }

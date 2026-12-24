@@ -178,8 +178,8 @@ private struct HoldingsList: View {
             }
             TableColumn("Weight") { Text(String(format: "%.1f%%", $0.weight)).monospacedDigit() }.width(60)
             TableColumn("Shares") { Text(AmountField.display($0.quantity)).monospacedDigit() }.width(min: 60, ideal: 80)
-            TableColumn("Price") { Text(money($0.price, account.currency)).monospacedDigit() }.width(min: 80, ideal: 100)
-            TableColumn("Avg. cost") { Text($0.cost.map { money($0, account.currency) } ?? "").monospacedDigit() }.width(min: 80, ideal: 100)
+            TableColumn("Price") { Text(unitPrice($0.price, account.currency)).monospacedDigit() }.width(min: 80, ideal: 100)
+            TableColumn("Avg. cost") { Text($0.cost.map { unitPrice($0, account.currency) } ?? "").monospacedDigit() }.width(min: 80, ideal: 100)
             TableColumn("Value") { Text(money($0.value, account.currency)).monospacedDigit() }.width(min: 90, ideal: 110)
             TableColumn("Return") { line in
                 if let cost = line.cost { TrendLabel(trend: Trend(current: line.value, previous: cost * line.quantity), currency: account.currency) }

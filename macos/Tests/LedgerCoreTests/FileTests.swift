@@ -22,6 +22,10 @@ final class ValueTests: XCTestCase {
         XCTAssertEqual(MoneyFormat.string(d("-0.5"), "USD"), "-$0.50")
         XCTAssertEqual(MoneyFormat.string(d("-0.001"), "USD"), "$0.00")
         XCTAssertEqual(MoneyFormat.string(1000, "CAD"), "CA$1,000.00")
+        XCTAssertEqual(MoneyFormat.price(d("59858.494"), "USD"), "$59,858.49")
+        XCTAssertEqual(MoneyFormat.price(d("0.5"), "USD"), "$0.50")
+        XCTAssertEqual(MoneyFormat.price(d("0.00000319"), "USD"), "$0.00000319")
+        XCTAssertEqual(MoneyFormat.price(d("0.0000027123456"), "USD"), "$0.000002712")
         XCTAssertEqual(MoneyFormat.string(d("1234.5"), "JPY"), "¥1,235")
         XCTAssertEqual(MoneyFormat.string(1234, "EUR"), "€1,234.00")
         XCTAssertEqual(MoneyFormat.string(1234, "USD", precision: 0), "$1,234")
@@ -67,6 +71,38 @@ final class ValueTests: XCTestCase {
         XCTAssertEqual(RateService.needed(f.snapshot), [])
         let json = Data(#"[{"date":"2025-01-02","base":"EUR","quote":"USD","rate":1.0321}]"#.utf8)
         XCTAssertEqual(try RateService.parse(json, from: "EUR", to: "USD"), [ExchangeRate(from: "EUR", to: "USD", date: Day(2025, 1, 2), rate: d("1.0321"))])
+    }
+
+    func testPriceRequests() throws {
+        var f = Fixture()
+        let wallet = f.account(.crypto, currency: "EUR"), broker = f.account(.investment)
+        f.trade(wallet, today - 9, "BTC", 1, 50_000)
+        f.trade(broker, today - 9, "VTI", 1, 200)
+        // Sold again, so only the days it was held need a price.
+        f.trade(wallet, today - 8, "SOL", 2, 100)
+        f.trade(wallet, today - 6, "SOL", -2, 100)
+        // Also held at a broker, where the ticker is a fund.
+        f.trade(wallet, today - 5, "ETH", 1, 3_000)
+        f.trade(broker, today - 5, "ETH", 1, 30)
+        let btc = try f.book.security(ticker: "BTC").id, sol = try f.book.security(ticker: "SOL").id
+        XCTAssertEqual(PriceService.needed(f.snapshot), [.init(securityID: btc, ticker: "BTC", start: today - 9, end: today - 1),
+                                                         .init(securityID: sol, ticker: "SOL", start: today - 8, end: today - 6)])
+        f.price("BTC", today - 9, 50_000)
+        f.price("BTC", today - 1, 50_000)
+        XCTAssertEqual(PriceService.needed(f.snapshot).first, .init(securityID: btc, ticker: "BTC", start: today - 8, end: today - 2))
+        // The dollar prices of a euro account need a dollar rate.
+        XCTAssertTrue(RateService.needed(f.snapshot).contains(.init(from: "USD", to: "EUR", start: today - 9, end: today)))
+        XCTAssertTrue(f.snapshot.missingRates.contains { $0 == ("USD", "EUR") })
+    }
+
+    func testPriceParsing() throws {
+        let day = Day(2025, 1, 2), start = day.number * 86_400
+        let request = PriceService.Request(securityID: "x", ticker: "BTC", start: day, end: day + 1)
+        let json = Data("[[\(start + 86_400),1,2,1,1.5,9],[\(start),0.1,0.3,0.2,0.0000123,9],[\(start - 86_400),1,2,1,1.5,9]]".utf8)
+        // The second day is not over and the last row is outside the range.
+        XCTAssertEqual(try PriceService.parse(json, for: request, now: Date(timeIntervalSince1970: Double(start + 90_000))),
+                       [SecurityPrice(securityID: "x", date: day, price: d("0.0000123"), currency: "USD", isDownloaded: true)])
+        XCTAssertThrowsError(try PriceService.parse(Data(#"{"message":"NotFound"}"#.utf8), for: request))
     }
 }
 
@@ -204,6 +240,14 @@ final class StoreTests: XCTestCase {
         try Store(path: path).save(book, replacing: nil)
         let loaded = try XCTUnwrap(Store(path: path).load())
         XCTAssertEqual(loaded, book)
+    }
+
+    func testUpgradesAFirstVersionFile() throws {
+        var f = Fixture()
+        f.price("BTC", today, 50_000)
+        try Store(path: path).save(f.book, replacing: nil)
+        try Database(path: path).execute("ALTER TABLE security_prices DROP COLUMN is_downloaded; PRAGMA user_version = 1;")
+        XCTAssertEqual(try Store(path: path).load(), f.book)
     }
 
     func testSavingAnEditWritesTheDifference() throws {

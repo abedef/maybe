@@ -65,13 +65,18 @@ private protocol SyncTable {
 
 private struct TableSync<T: Stored>: SyncTable {
     let path: WritableKeyPath<Book, Table<T>>
+    /// Rows this turns down stay on this Mac.
+    let isSynced: (T) -> Bool
 
-    init(_ path: WritableKeyPath<Book, Table<T>>) { self.path = path }
+    init(_ path: WritableKeyPath<Book, Table<T>>, where isSynced: @escaping (T) -> Bool = { _ in true }) {
+        self.path = path
+        self.isSynced = isSynced
+    }
 
     var name: String { T.table }
-    func ids(_ book: Book) -> [String] { Array(book[keyPath: path].rows.keys) }
+    func ids(_ book: Book) -> [String] { book[keyPath: path].all.filter(isSynced).map(\.id) }
     func fields(_ id: String, _ book: Book) -> SyncFields? {
-        book[keyPath: path][id].map { Dictionary(uniqueKeysWithValues: zip(T.columns, $0.values)) }
+        book[keyPath: path][id].flatMap { isSynced($0) ? $0 : nil }.map { Dictionary(uniqueKeysWithValues: zip(T.columns, $0.values)) }
     }
     func put(_ id: String, _ fields: SyncFields, _ book: inout Book) throws {
         var cells = fields
@@ -102,11 +107,11 @@ private struct CurrencySync: SyncTable {
     func changed(_ old: Book, _ new: Book) -> [String] { old.currency == new.currency ? [] : ["currency"] }
 }
 
-/// Rows come after the rows they need. Exchange rates are left out: every Mac downloads its own.
+/// Rows come after the rows they need. Exchange rates and downloaded prices are left out: every Mac gets its own.
 private let syncTables: [any SyncTable] = [
     CurrencySync(), TableSync(\Book.accounts), TableSync(\Book.securities), TableSync(\Book.categories), TableSync(\Book.tags),
     TableSync(\Book.merchants), TableSync(\Book.imports), TableSync(\Book.entries), TableSync(\Book.transfers),
-    TableSync(\Book.rejectedTransfers), TableSync(\Book.rules), TableSync(\Book.budgets), TableSync(\Book.prices),
+    TableSync(\Book.rejectedTransfers), TableSync(\Book.rules), TableSync(\Book.budgets), TableSync(\Book.prices, where: { !$0.isDownloaded }),
 ]
 private let syncTableOrder = Dictionary(uniqueKeysWithValues: syncTables.enumerated().map { ($1.name, $0) })
 
@@ -250,6 +255,8 @@ public final class SyncFile {
 
     private let database: Database
     private var rows: [SyncKey: Known] = [:]
+    /// Stored for `base` when it equals `server`, as it nearly always does, so large ledgers open faster.
+    private static let sameAsServer = "="
 
     public init(path: String) throws {
         database = try Database(path: path)
@@ -261,8 +268,9 @@ public final class SyncFile {
             let row = Row(table: "rows", cells: cells)
             guard let key = SyncKey(name: try row.text("name")) else { continue }
             rows[key] = Known(server: row.optionalText("server") == nil ? nil : try row.json("server"),
-                              base: row.optionalText("base") == nil ? nil : try row.json("base"),
+                              base: row.optionalText("base") == nil || row.optionalText("base") == SyncFile.sameAsServer ? nil : try row.json("base"),
                               system: row.optionalText("system").flatMap { Data(base64Encoded: $0) })
+            if row.optionalText("base") == SyncFile.sameAsServer { rows[key]?.base = rows[key]?.server }
         }
     }
 
@@ -296,7 +304,7 @@ public final class SyncFile {
                 INSERT INTO rows (name, server, base, system) VALUES (?, ?, ?, ?)
                 ON CONFLICT (name) DO UPDATE SET server = excluded.server, base = excluded.base, system = excluded.system
                 """, changes.filter { gone[$0.key] == nil }.map { key, row in
-                    [.text(key.name), row.server.map { SQLValue.json($0) } ?? .null, row.base.map { SQLValue.json($0) } ?? .null,
+                    [.text(key.name), row.server.map { SQLValue.json($0) } ?? .null, row.base.map { $0 == row.server ? .text(SyncFile.sameAsServer) : SQLValue.json($0) } ?? .null,
                      .optional(row.system?.base64EncodedString())]
                 })
         }

@@ -84,6 +84,14 @@ public enum MoneyFormat {
             .replacingOccurrences(of: "%n", with: number)
         return rounded < 0 ? "-" + text : text
     }
+
+    /// The price of one share or coin. Prices below 1 keep four significant digits, since some coins cost a tiny fraction of a cent.
+    public static func price(_ price: Decimal, _ code: String) -> String {
+        var digits = Currency.find(code)?.precision ?? 2
+        guard price != 0, abs(price) < 1 else { return string(price, code) }
+        while digits < 12, abs(price).rounded(digits) != abs(price), abs(price) * pow(10, digits) < 1000 { digits += 1 }
+        return string(price, code, precision: digits)
+    }
 }
 
 public struct Trend: Equatable, Sendable {

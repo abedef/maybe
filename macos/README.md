@@ -36,8 +36,9 @@ Two environment variables help while developing:
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-The only network requests are for exchange rates, to frankfurter.dev, and only when you use more than
-one currency. They hold currency codes and dates.
+Apart from iCloud, if you turn it on, there are two kinds of network request, and only when they are needed. Exchange rates come from
+frankfurter.dev when you use more than one currency, and are asked for by currency code and date. Daily
+prices of the coins in your crypto accounts come from Coinbase, and are asked for by ticker and date.
 
 ## Shortcuts
 
@@ -54,7 +55,7 @@ build signed with the iCloud entitlement; other builds work without it.
 - iCloud holds one record per row, in one zone. A row's contents are in an encrypted field.
 - Edits merge field by field. If two people change the same field, the last one to sync wins. Deleting wins
   over editing.
-- Exchange rates are not synced, including ones entered by hand.
+- Exchange rates, including ones entered by hand, and downloaded prices are not synced.
 - Joining a ledger replaces the one on the Mac, after copying it aside as `Before iCloud ….sqlite`.
 - If the app is signed for another iCloud container, sync turns itself off and the ledger stays. Turning it on
   again uploads the ledger to the new container.
@@ -76,8 +77,9 @@ As in the Rails app, a negative amount is money coming into an account.
 
 Bank connections through Plaid, the AI chat, and billing. There is no sign-in: the Mac's iCloud account is
 all that sync and sharing need.
-Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
-prices you enter.
+Maybe's price and rate provider, Synth, has closed. Exchange rates and crypto prices have new sources (see
+above). Stock prices come from your trades and from prices you enter, as does a coin whose ticker you
+also trade in an investment account, because some funds share a coin's ticker.
 
 ## Differences from the Rails app
 

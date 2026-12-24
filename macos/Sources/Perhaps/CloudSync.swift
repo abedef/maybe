@@ -33,12 +33,14 @@ final class CloudSync: CKSyncEngineDelegate {
     @ObservationIgnored private let file: SyncFile
     @ObservationIgnored private unowned let model: AppModel
     @ObservationIgnored private var engine: CKSyncEngine?
-    @ObservationIgnored private var zoneID = CloudSync.ownZone
+    @ObservationIgnored private var zoneID = CKRecordZone.ID(zoneName: CloudSync.zonePrefix)
     /// Rows that came in could not be stored. The engine's state would skip them from now on, so it is no
     /// longer saved, and the next launch downloads them again.
     @ObservationIgnored private var lostRows = false
 
-    private static let ownZone = CKRecordZone.ID(zoneName: "Ledger")
+    /// Every ledger gets a zone name of its own. When one replaces another, Macs that still have the old
+    /// one see their zone go, and stop, instead of mixing the two.
+    private static let zonePrefix = "Ledger-"
     private static let recordType = "Row"
     private static let fieldsKey = "fields"
 
@@ -94,8 +96,9 @@ final class CloudSync: CKSyncEngineDelegate {
                 problem = "Perhaps now uses a different place in iCloud. Your ledger is still on this Mac. Turn iCloud on again to keep syncing."
                 return
             }
+            guard let zone = try file.value("zone"), let owner = try file.value("zoneOwner") else { throw LedgerError("The iCloud settings are damaged. Turn iCloud on again.") }
             self.role = role
-            zoneID = CKRecordZone.ID(zoneName: try file.value("zone") ?? CloudSync.ownZone.zoneName, ownerName: try file.value("zoneOwner") ?? CKCurrentUserDefaultName)
+            zoneID = CKRecordZone.ID(zoneName: zone, ownerName: owner)
             isJoining = try file.value("joining") != nil
             canEdit = try file.value("readOnly") == nil
             start()
@@ -143,43 +146,42 @@ final class CloudSync: CKSyncEngineDelegate {
         return container
     }
 
-    private func ledgerIsInCloud(_ container: CKContainer) async throws -> Bool {
-        do {
-            _ = try await container.privateCloudDatabase.recordZone(for: CloudSync.ownZone)
-            return true
-        } catch let error as CKError where error.code == .zoneNotFound || error.code == .userDeletedZone {
-            return false
-        }
+    /// The user's own ledgers in iCloud. More than one only if two Macs turned iCloud on at the same moment.
+    private func ledgersInCloud(_ container: CKContainer) async throws -> [CKRecordZone.ID] {
+        try await container.privateCloudDatabase.allRecordZones().map(\.zoneID)
+            .filter { $0.zoneName.hasPrefix(CloudSync.zonePrefix) }.sorted { $0.zoneName < $1.zoneName }
+    }
+
+    private func upload() async throws {
+        try begin(.owner, zone: CKRecordZone.ID(zoneName: CloudSync.zonePrefix + newID()), joining: false)
+        try await engine?.sendChanges()
     }
 
     func turnOn() async throws {
         let container = try await checkAccount()
-        if try await ledgerIsInCloud(container) {
-            mustChoose = true
-        } else {
-            try begin(.owner, zone: CloudSync.ownZone, joining: false)
-            try await engine?.sendChanges()
-        }
+        if try await ledgersInCloud(container).isEmpty { try await upload() } else { mustChoose = true }
     }
 
     /// Takes the ledger that is in iCloud. This Mac's own is copied aside first.
     func join() async throws {
         let container = try await checkAccount()
-        guard try await ledgerIsInCloud(container) else { throw LedgerError("There is no ledger in your iCloud yet. Turn on iCloud on the Mac that has it.") }
-        try begin(.owner, zone: CloudSync.ownZone, joining: true)
+        guard let zone = try await ledgersInCloud(container).first else {
+            throw LedgerError("There is no ledger in your iCloud yet. Turn on iCloud on the Mac that has it.")
+        }
+        try begin(.owner, zone: zone, joining: true)
         try await engine?.fetchChanges()
     }
 
     /// Puts this Mac's ledger in place of the one in iCloud. Other Macs keep theirs, but stop syncing.
     func replaceCloud() async throws {
         let container = try await checkAccount()
-        _ = try await container.privateCloudDatabase.deleteRecordZone(withID: CloudSync.ownZone)
-        try begin(.owner, zone: CloudSync.ownZone, joining: false)
-        try await engine?.sendChanges()
+        for zone in try await ledgersInCloud(container) { _ = try await container.privateCloudDatabase.deleteRecordZone(withID: zone) }
+        try await upload()
     }
 
     func acceptInvitation(_ metadata: CKShare.Metadata) async throws {
         let container = try await checkAccount()
+        guard metadata.participantRole != .owner else { throw LedgerError("This is your own ledger. Turn on iCloud in Settings to use it on this Mac.") }
         if metadata.participantStatus != .accepted { _ = try await container.accept(metadata) }
         try begin(.guest, zone: metadata.share.recordID.zoneID, joining: true, readOnly: metadata.participantPermission != .readWrite)
         try await engine?.fetchChanges()
