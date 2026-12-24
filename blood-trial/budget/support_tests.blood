@@ -1,0 +1,94 @@
+namespace budget
+
+// Builders and generators the test files share.
+
+priv fn dec(s: str) -> decimal.Decimal fails { std.Malformed, std.Overflow } { decimal.Decimal.parse(s)? }
+
+priv fn day(s: str) -> series.Day fails { std.Malformed } { series.Day.parse(s)? }
+
+priv fn month(s: str) -> Month fails { InvalidMonth } { Month.parse(s)? }
+
+priv const USD: money.Code = money.DEFAULT_CURRENCY
+
+priv fn usd(s: str) -> money.Money fails { std.Malformed, std.Overflow } { money.Money.new(dec(s)?, USD) }
+
+// Knows every well-formed code, so that a test can name a currency without the table.
+priv layer Currencies.Any: money.Currencies {
+    fn get(code: money.Code) -> money.Currency fails { money.UnknownCurrency } { fail money.UnknownCurrency { code: code.to_str() } }
+    fn contains(_code: money.Code) -> bool { true }
+    fn len() -> u64 { 0 }
+    fn all() -> Vec<money.Currency> { [] }
+}
+
+priv fn code(text: str) -> money.Code fails { money.UnknownCurrency } { provide { Currencies.Any } { money.Code.of(text)? } }
+
+priv fn category(id: str, parent: Option<str>) -> Category {
+    Category { id: .Some(id.clone()), name: "Name of $id", color: "color-$id", parent: parent.clone() }
+}
+
+priv fn row(id: str, parent: Option<str>, budgeted: money.Money) -> BudgetCategory {
+    BudgetCategory { id: "row-$id", category: category(id, parent), budgeted }
+}
+
+priv fn total_of(c: Category, total: decimal.Decimal, weight: i64) -> CategoryTotal {
+    CategoryTotal { category: c.clone(), total, weight: decimal.Decimal.from_i64(weight) }
+}
+
+priv fn sum(amounts: Vec<decimal.Decimal>) -> decimal.Decimal fails { std.Overflow } { decimal.Decimal.sum(amounts)? }
+
+// --- generators -------------------------------------------------------------------------------
+
+/// A family with a budget: its categories, what is budgeted for them and what happened.
+@derive(std.Show)
+priv struct World { categories: Vec<Category>, budget: Budget, actuals: Actuals }
+
+priv const LIMITS: [i64; 4] = [3, 999, 99_999, 999_999_999_999]
+
+// Never negative, with up to four decimal places. Zero and equal amounts are common.
+priv fn draw_amount(mut t: std.Tape) -> decimal.Decimal {
+    let limit = LIMITS[t.pick(LIMITS.len())]
+    decimal.Decimal.from_i64_scale(t.int_span(0, limit), t.uint_span(0, 4).to_u8()) ?? decimal.Decimal.ZERO
+}
+
+// From 1900 to 2200.
+priv fn draw_day(mut t: std.Tape) -> series.Day { series.Day.from_days(t.int_span(-25_567, 84_006)) }
+
+priv fn draw_categories(mut t: std.Tape) -> Vec<Category> {
+    let list: Vec<Category> = []
+    for r in 0..t.uint_span(0, 4) {
+        let classification: Classification = if t.pick(4) == 0 { .Income } else { .Expense }
+        list.push(Category { classification, name: "N${t.pick(9)}-$r", ..category("r$r", .None) })
+        for s in 0..t.uint_span(0, 3) {
+            list.push(Category { classification, name: "n${t.pick(9)}-$s", ..category("s$r$s", .Some("r$r")) })
+        }
+    }
+    list
+}
+
+priv fn draw_world(mut t: std.Tape) -> World fails { std.Overflow } {
+    let categories = draw_categories(mut t)
+    let rows: Vec<BudgetCategory> = []
+    let totals: Vec<CategoryTotal> = []
+    let whole = draw_amount(mut t)
+    for c in categories {
+        let spent = if t.pick(3) == 0 { decimal.Decimal.ZERO } else { draw_amount(mut t) }
+        if !c.is_subcategory() { whole = whole.checked_add(spent)? }
+        totals.push(CategoryTotal { category: c.clone(), total: spent, weight: spent })
+        // Now and then a category has no row yet.
+        if c.classification is .Expense && t.pick(5) != 0 {
+            rows.push(BudgetCategory { id: "row-${c.id ?? ""}", category: c.clone(), budgeted: money.Money.new(draw_amount(mut t), USD) })
+        }
+    }
+    let actuals = Actuals {
+        expense: PeriodTotal { total: whole, categories: totals },
+        income: PeriodTotal { total: draw_amount(mut t) },
+    }
+    let budget = Budget {
+        month: Month.of(draw_day(mut t)),
+        currency: USD,
+        budgeted_spending: if t.pick(6) == 0 { .None } else { .Some(draw_amount(mut t)) },
+        expected_income: if t.pick(6) == 0 { .None } else { .Some(draw_amount(mut t)) },
+        categories: rows,
+    }
+    World { categories, budget, actuals }
+}

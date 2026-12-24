@@ -1,0 +1,166 @@
+namespace budget
+
+/// One family's budget for one month. All its amounts are in `currency`. Both plans are `.None`
+/// until someone fills them in; zero counts as filled in. The order of `categories` decides
+/// the order of the donut's segments.
+@derive(std.Eq, std.Show)
+pub struct Budget {
+    pub month: Month,
+    pub currency: money.Code,
+    pub budgeted_spending: Option<decimal.Decimal> = .None,
+    pub expected_income: Option<decimal.Decimal> = .None,
+    pub categories: Vec<BudgetCategory> = [],
+}
+
+/// A figure of a budget that someone has to fill in.
+@derive(Copy, std.Eq, std.Show)
+pub enum Plan { BudgetedSpending, ExpectedIncome }
+
+/// The question has no answer before `plan` is filled in. Ruby stops with a NoMethodError here.
+@derive(Copy, std.Eq, std.Show)
+pub struct NotPlanned { pub plan: Plan }
+
+/// A subcategory is budgeted and its parent is not.
+@derive(std.Eq, std.Show)
+pub struct ParentNotBudgeted { pub parent: str }
+
+priv fn amount_in(b: Budget, number: decimal.Decimal) -> money.Money { money.Money.new(number, b.currency) }
+
+priv fn planned_spending(b: Budget) -> decimal.Decimal fails { NotPlanned } {
+    let .Some(number) = b.budgeted_spending else { fail NotPlanned { plan: .BudgetedSpending } }
+    number
+}
+
+priv fn planned_income(b: Budget) -> decimal.Decimal fails { NotPlanned } {
+    let .Some(number) = b.expected_income else { fail NotPlanned { plan: .ExpectedIncome } }
+    number
+}
+
+/// Whether the budgeted spending is filled in.
+pub fn Budget.is_initialized(b: Budget) -> bool { b.budgeted_spending.is_some() }
+
+// --- allocations: what is planned for all top-level categories together -----------------------
+
+/// The sum over the top-level categories. What subcategories get is part of their parent's.
+pub fn Budget.allocated_spending(b: Budget) -> money.Money fails { std.Overflow }
+    ensures { r => r.currency == b.currency }
+{
+    let sum = amount_in(b, decimal.Decimal.ZERO)
+    for bc in b.categories {
+        if !bc.is_subcategory() { sum = sum.add(bc.budgeted)? }
+    }
+    sum
+}
+
+/// What is budgeted but not yet given to a category; negative when more was given out.
+pub fn Budget.available_to_allocate(b: Budget) -> money.Money fails { std.Overflow } {
+    amount_in(b, b.budgeted_spending ?? decimal.Decimal.ZERO).sub(b.allocated_spending()?)?
+}
+
+/// How much of the budgeted spending is allocated. Zero when nothing is budgeted.
+pub fn Budget.allocated_percent(b: Budget) -> Percent fails { std.Overflow } {
+    let planned = b.budgeted_spending ?? decimal.Decimal.ZERO
+    if !planned.is_positive() { return NO_PERCENT }
+    percent_of(b.allocated_spending()?.amount, planned)?
+}
+
+/// Whether setting up is finished: something is allocated, and no more than is budgeted.
+pub fn Budget.allocations_valid(b: Budget) -> bool fails { std.Overflow } {
+    b.is_initialized() && !b.available_to_allocate()?.is_negative() && b.allocated_spending()?.is_positive()
+}
+
+// --- spending ---------------------------------------------------------------------------------
+
+pub fn Budget.actual_spending(b: Budget, actuals: Actuals) -> money.Money { amount_in(b, actuals.expense.total) }
+
+/// What is left to spend; negative when more was spent than budgeted.
+pub fn Budget.available_to_spend(b: Budget, actuals: Actuals) -> money.Money fails { std.Overflow } {
+    amount_in(b, b.budgeted_spending ?? decimal.Decimal.ZERO).sub(b.actual_spending(actuals))?
+}
+
+/// How much of the budgeted spending is spent. Zero when nothing, or less, is budgeted.
+pub fn Budget.percent_spent(b: Budget, actuals: Actuals) -> Percent fails { NotPlanned, std.Overflow } {
+    let planned = planned_spending(b)?
+    if !planned.is_positive() { return NO_PERCENT }
+    percent_of(actuals.expense.total, planned)?
+}
+
+/// How much of what was spent is over the budget. Zero when nothing is.
+pub fn Budget.overage_percent(b: Budget, actuals: Actuals) -> Percent fails { std.Overflow } {
+    let left = b.available_to_spend(actuals)?
+    if !left.is_negative() { return NO_PERCENT }
+    percent_of(left.abs().amount, actuals.expense.total)?
+}
+
+/// The spending to suggest for a new budget: the family's median month.
+pub fn Budget.estimated_spending(b: Budget, history: History) -> money.Money {
+    amount_in(b, history.median_expense ?? decimal.Decimal.ZERO)
+}
+
+// --- income -----------------------------------------------------------------------------------
+
+pub fn Budget.actual_income(b: Budget, actuals: Actuals) -> money.Money { amount_in(b, actuals.income.total) }
+
+/// How much of the expected income was earned. Zero when nothing, or less, is expected.
+pub fn Budget.actual_income_percent(b: Budget, actuals: Actuals) -> Percent fails { NotPlanned, std.Overflow } {
+    let expected = planned_income(b)?
+    if !expected.is_positive() { return NO_PERCENT }
+    percent_of(actuals.income.total, expected)?
+}
+
+/// What is still to be earned; negative when more was earned than expected.
+pub fn Budget.remaining_expected_income(b: Budget, actuals: Actuals) -> money.Money fails { NotPlanned, std.Overflow } {
+    amount_in(b, planned_income(b)?).sub(b.actual_income(actuals))?
+}
+
+/// By how much of the expected income it was exceeded. Zero when it was not, `.Infinite` when
+/// none was expected.
+pub fn Budget.surplus_percent(b: Budget, actuals: Actuals) -> Percent fails { NotPlanned, std.Overflow } {
+    let left = b.remaining_expected_income(actuals)?
+    if !left.is_negative() { return NO_PERCENT }
+    percent_of(left.abs().amount, planned_income(b)?)?
+}
+
+/// The income to suggest for a new budget: the family's median month.
+pub fn Budget.estimated_income(b: Budget, history: History) -> money.Money {
+    amount_in(b, history.median_income ?? decimal.Decimal.ZERO)
+}
+
+// --- budget categories --------------------------------------------------------------------------
+
+pub fn Budget.groups(b: Budget) -> Vec<Group> { Group.of(b.categories) }
+
+/// The budget category for spending without a category. It gets what is not allocated, but not
+/// less than zero, and is in the currency the family has now.
+pub fn Budget.uncategorized(b: Budget, family_currency: money.Code) -> BudgetCategory fails { std.Overflow } {
+    let left = b.available_to_allocate()?.amount.max(decimal.Decimal.ZERO)
+    BudgetCategory { id: UNCATEGORIZED_ID.clone(), category: Category.uncategorized(), budgeted: money.Money.new(left, family_currency) }
+}
+
+/// The other budget categories with the same parent. Those of a top-level category are the other
+/// top-level ones.
+pub fn Budget.siblings(b: Budget, bc: BudgetCategory) -> Vec<BudgetCategory> {
+    [other.clone() for other in b.categories if other.category.parent == bc.category.parent && other.id != bc.id]
+}
+
+/// The budget categories under a top-level one; none for a subcategory. As in Ruby the
+/// uncategorized one answers every top-level budget category.
+pub fn Budget.subcategories(b: Budget, bc: BudgetCategory) -> Vec<BudgetCategory> {
+    if bc.is_subcategory() { return [] }
+    children_of(b.categories, bc.category.id)
+}
+
+/// The most a subcategory can be given: what its parent has and its siblings leave, but not less
+/// than zero. A top-level category has no such limit. This is the bound the entry form shows;
+/// nothing refuses a stored amount above it.
+pub fn Budget.max_allocation(b: Budget, bc: BudgetCategory) -> Option<money.Money> fails { ParentNotBudgeted, std.Overflow } {
+    let .Some(parent) = bc.category.parent else { return .None }
+    for candidate in b.categories {
+        if candidate.category.id == bc.category.parent {
+            let left = candidate.budgeted.amount
+            for sibling in b.siblings(bc) { left = left.checked_sub(sibling.budgeted.amount)? }
+            return .Some(in_currency(bc, left.max(decimal.Decimal.ZERO)))
+        }
+    }
+    fail ParentNotBudgeted { parent: parent.clone() }
+}

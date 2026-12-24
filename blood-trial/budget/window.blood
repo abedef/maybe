@@ -1,0 +1,61 @@
+namespace budget
+
+/// The moment a page is shown, as the Ruby application reads it. It asks two clocks: most rules
+/// use the date in the family's time zone, but whether a budget is the current one is decided by
+/// the server's own date.
+@derive(Copy, std.Eq)
+pub struct Now {
+    /// `Date.current`: the date in the family's time zone.
+    pub today: series.Day,
+    /// `Date.today`: the date where the server runs.
+    pub host_today: series.Day,
+    /// Whether the family's zone was behind UTC when the month two years before `today` began.
+    pub west_of_utc: bool = false,
+}
+
+/// A family and a server that both keep UTC.
+pub fn Now.utc(today: series.Day) -> Now { Now { today, host_today: today } }
+
+/// `Now.utc` for the calendar's today.
+pub fn Now.read() -> Now needs { balance.Calendar } { Now.utc(series.Day.from_days(balance.Calendar.today())) }
+
+/// The months a family can have a budget for, both ends included. Never empty.
+@derive(Copy, std.Eq)
+pub struct Window { priv oldest: Month, priv newest: Month }
+
+/// How far back a budget may go without entries that old.
+pub const MONTHS_BACK: i64 = 24
+
+/// From two years ago, or from the month of the family's oldest entry when that is earlier, to
+/// this month. For a family west of UTC with no entry that old the first of those months is
+/// missing: Ruby compares its first day, taken as midnight UTC, with midnight in the family's
+/// zone, which comes later.
+pub fn Window.of(now: Now, oldest_entry: Option<series.Day>) -> Window
+    ensures { r => r.oldest <= r.newest }
+{
+    let newest = Month.of(now.today)
+    let two_years_ago = newest.plus(-MONTHS_BACK)
+    if oldest_entry is .Some(day) && Month.of(day) <= two_years_ago { return Window { oldest: Month.of(day), newest } }
+    Window { oldest: if now.west_of_utc { two_years_ago.plus(1) } else { two_years_ago }, newest }
+}
+
+pub fn Window.oldest(w: Window) -> Month { w.oldest }
+pub fn Window.newest(w: Window) -> Month { w.newest }
+
+/// Whether the family can have a budget for `month`.
+pub fn Window.contains(w: Window, month: Month) -> bool { w.oldest <= month && month <= w.newest }
+
+/// Whether `m` is the month it is now, by the server's date.
+pub fn Month.is_current(m: Month, now: Now) -> bool { m == Month.of(now.host_today) }
+
+/// The month before `m`, when there can be a budget for it.
+pub fn Month.previous(m: Month, window: Window) -> Option<Month> {
+    let before = m.plus(-1)
+    if window.contains(before) { .Some(before) } else { .None }
+}
+
+/// The month after `m`, when there can be a budget for it. Nothing follows the current month.
+pub fn Month.next(m: Month, now: Now, window: Window) -> Option<Month> {
+    let after = m.plus(1)
+    if !m.is_current(now) && window.contains(after) { .Some(after) } else { .None }
+}
