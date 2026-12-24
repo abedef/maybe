@@ -104,6 +104,26 @@ extension Book {
         link(inflowID: inflow.id, outflowID: outflow.id, status: .confirmed, notes: notes)
     }
 
+    /// Makes a lone transaction into a transfer by adding its other side to `accountID`. The new side is
+    /// converted to its account's currency, or keeps the transaction's when no rate is known.
+    public mutating func addOtherSide(of entryID: String, in accountID: String, rates: RateTable, today: Day = .today) throws {
+        guard let entry = entries[entryID], entry.transaction != nil, let own = accounts[entry.accountID] else {
+            throw LedgerError("That transaction no longer exists.")
+        }
+        guard let other = accounts[accountID] else { throw LedgerError("Choose an account.") }
+        guard own.id != other.id else { throw LedgerError("Choose two different accounts.") }
+        guard entry.amount != 0 else { throw LedgerError("A transfer needs an amount above zero.") }
+        guard transfer(for: entryID) == nil else { throw LedgerError("This transaction already belongs to a transfer.") }
+        let destination = entry.isInflow ? own : other
+        let word = destination.isAsset ? "Transfer" : "Payment"
+        let hasRate = rates.rate(from: entry.currency, to: other.currency, on: entry.date) != nil
+        let currency = hasRate ? other.currency : entry.currency
+        let added = Entry(accountID: other.id, date: entry.date, name: "\(word) \(entry.isInflow ? "to" : "from") \(own.name)",
+                          amount: -rates.convert(entry.amount, from: entry.currency, to: currency, on: entry.date), currency: currency)
+        try saveEntry(added, today: today)
+        link(inflowID: entry.isInflow ? entry.id : added.id, outflowID: entry.isInflow ? added.id : entry.id, status: .confirmed)
+    }
+
     public mutating func confirmTransfer(_ id: String) { transfers.update(id) { $0.status = .confirmed } }
 
     /// Unlinks the pair and makes sure the matcher does not link it again.

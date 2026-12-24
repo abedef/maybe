@@ -169,6 +169,7 @@ final class BalanceTests: XCTestCase {
                 XCTAssertEqual(b.startCash + (b.cashInflows - b.cashOutflows) * sign + b.cashAdjustment, b.endCash, "\(account.name) \(b.date)")
                 let nonCash = b.startNonCash + (b.nonCashInflows - b.nonCashOutflows) * sign + b.marketChange + b.nonCashAdjustment
                 XCTAssertEqual(nonCash, b.endNonCash, "\(account.name) \(b.date)")
+                XCTAssertEqual(b.steps(account.kind).reduce(b.start) { $0 + $1.amount }, b.end, "\(account.name) \(b.date)")
                 if let previous {
                     XCTAssertEqual(previous.end, b.start)
                     XCTAssertEqual(previous.date + 1, b.date)

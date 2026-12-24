@@ -79,6 +79,8 @@ struct TransactionsView: View {
             NewTransactionButton(accountID: nil)
             Button { showsInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }.help("Show or hide details")
         }
+        // Otherwise the bulk editor could change entries that are no longer shown.
+        .onChange(of: model.filter) { selection.formIntersection(snapshot.search(model.filter).entries.map(\.id)) }
         .onChange(of: snapshot.book.entries.count) { selection = selection.filter { snapshot.book.entries[$0] != nil } }
     }
 
@@ -109,6 +111,8 @@ private struct BulkEditor: View {
     @Environment(AppModel.self) private var model
     let snapshot: Snapshot
     let ids: Set<String>
+    @State private var date = Day.today
+    @State private var notes = ""
 
     private func edit(_ name: String, _ change: @escaping (inout TransactionInfo) -> Void) {
         model.perform(name) { book in
@@ -139,6 +143,17 @@ private struct BulkEditor: View {
                     ForEach(book.sortedTags) { tag in Button(tag.name) { edit("Add Tag") { if !$0.tagIDs.contains(tag.id) { $0.tagIDs.append(tag.id) } } } }
                 }
                 .disabled(book.tags.isEmpty)
+            }
+            Section {
+                DayPicker("Date", day: $date)
+                Button("Set Date") { model.perform("Set Date") { try $0.setDate(date, of: ids) } }
+            }
+            Section {
+                TextField("Notes", text: $notes, axis: .vertical)
+                Button("Replace Notes") {
+                    model.perform("Replace Notes") { book in for id in ids { book.entries.update(id) { $0.notes = notes } } }
+                }
+                .disabled(notes.isEmpty)
             }
             Section {
                 Button("Delete \(ids.count) Entries", role: .destructive) {

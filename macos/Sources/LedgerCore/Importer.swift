@@ -350,24 +350,24 @@ public struct ImportDraft: Equatable, Sendable {
         duplicates = [:]
         if kind == .transactions || kind == .mint {
             var open: [String: [Entry]] = [:]
-            var incoming: [(row: Row, accountID: String, key: MatchKey)] = []
+            var incoming: [(row: Row, bucket: String, date: Day)] = []
             for row in rows where !pending.contains(row.id) && !empty.contains(row.id) {
-                guard let id = accountID ?? existingAccount(row[.account]), let account = book.accounts[id], let key = matchKey(row),
-                      row[.currency].isEmpty || row[.currency].uppercased() == account.currency else { continue }
-                incoming.append((row, id, key))
+                guard let id = accountID ?? existingAccount(row[.account]), let account = book.accounts[id], let key = matchKey(row) else { continue }
+                let currency = row[.currency].isEmpty ? account.currency : row[.currency].uppercased()
+                incoming.append((row, ImportDraft.bucket(id, currency, key.amount), key.date))
             }
-            let accountIDs = Set(incoming.map(\.accountID))
+            let wanted = Set(incoming.map(\.bucket))
             for entry in book.entries.all.sorted(by: { ($0.date, $0.createdAt, $0.id) < ($1.date, $1.createdAt, $1.id) })
-            where entry.transaction != nil && accountIDs.contains(entry.accountID) && entry.currency == book.accounts[entry.accountID]?.currency {
-                open[ImportDraft.bucket(entry.accountID, entry.amount), default: []].append(entry)
+            where entry.transaction != nil {
+                let bucket = ImportDraft.bucket(entry.accountID, entry.currency, entry.amount)
+                if wanted.contains(bucket) { open[bucket, default: []].append(entry) }
             }
             let isPDF = ImportDraft.isPDF(fileName)
             /// Pairs what is still unpaired, nearest dates first.
             func pair(within days: ClosedRange<Int>, isCertain: Bool, _ matches: (Row, Entry) -> Bool) {
                 for distance in days {
-                    for (row, accountID, key) in incoming where duplicates[row.id] == nil {
-                        let bucket = ImportDraft.bucket(accountID, key.amount)
-                        guard let index = open[bucket]?.firstIndex(where: { abs($0.date.number - key.date.number) == distance && matches(row, $0) }),
+                    for (row, bucket, date) in incoming where duplicates[row.id] == nil {
+                        guard let index = open[bucket]?.firstIndex(where: { abs($0.date.number - date.number) == distance && matches(row, $0) }),
                               let entry = open[bucket]?.remove(at: index) else { continue }
                         duplicates[row.id] = Duplicate(entryID: entry.id, isCertain: isCertain)
                     }
@@ -380,6 +380,9 @@ public struct ImportDraft: Equatable, Sendable {
                 // A PDF and a CSV word the same transaction differently.
                 return book.imports[entry.importID].map { ImportDraft.isPDF($0.fileName) != isPDF } ?? false
             }
+            // A transfer side added by hand has the date of the other account and a name of the app's own.
+            let linked = Set(book.transfers.all.flatMap { [$0.inflowID, $0.outflowID] })
+            pair(within: 1...Book.transferWindow, isCertain: true) { _, entry in entry.importID == nil && linked.contains(entry.id) }
             pair(within: 1...ImportDraft.duplicateWindow, isCertain: false) { _, _ in true }
         }
         let certain = Set(duplicates.filter { $0.value.isCertain }.keys)
@@ -392,7 +395,9 @@ public struct ImportDraft: Equatable, Sendable {
         if case .existing(let id)? = accountTargets[key] { return id } else { return nil }
     }
 
-    private static func bucket(_ accountID: String, _ amount: Decimal) -> String { "\(accountID)|\(amount.plain)" }
+    private static func bucket(_ accountID: String, _ currency: String, _ amount: Decimal) -> String {
+        "\(accountID)|\(currency)|\(amount.plain)"
+    }
 
     private static func isPDF(_ fileName: String) -> Bool { fileName.lowercased().hasSuffix(".pdf") }
 

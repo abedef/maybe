@@ -29,7 +29,7 @@ enum Screenshots {
         let known = book.entries.all.filter { $0.accountID == account?.id && $0.transaction != nil }.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(3)
         func line(_ day: Day, _ name: String, _ amount: Decimal) -> String {
             let c = day.components
-            return "Chequing,00000-0001234,\(c.month)/\(c.day)/\(c.year),,\"\(name)\",,\(amount.plain),,"
+            return "Chequing,00000-0001234,\(c.month)/\(c.day)/\(c.year),,\"\(name)\",,,\(amount.plain),"
         }
         let lines = ["Account Type,Account Number,Transaction Date,Cheque Number,Description 1,Description 2,CAD$,USD$"]
             + known.map { line($0.date, $0.name, -$0.amount) } + [line(.today - 1, "CORNER CAFE", -4), line(.today, "BOOK SHOP", -28)]
@@ -97,6 +97,28 @@ enum Screenshots {
         importing.makeKeyAndOrderFront(nil)
         try await snap("import-rows", importing)
         importing.close()
+        if let account = book.sortedAccounts.first(where: { $0.kind == .investment }), let snapshot = model.snapshot,
+           let holding = snapshot.currentHoldings(account.id).first, let security = book.securities[holding.securityID],
+           let trade = snapshot.trades(accountID: account.id, securityID: security.id).first,
+           let balance = snapshot.balance(accountID: account.id, on: trade.date),
+           let spending = snapshot.search(TransactionFilter()).entries.first(where: { $0.transaction?.kind == .standard }) {
+            let several = Set(snapshot.search(TransactionFilter()).entries.prefix(3).map(\.id))
+            let pieces: [(String, NSSize, AnyView)] = [
+                ("holding-trades", NSSize(width: 600, height: 440), AnyView(HoldingTrades(snapshot: snapshot, account: account, security: security) { _ in })),
+                ("day-balance", NSSize(width: 300, height: 200), AnyView(DayBalanceDetail(balance: balance, account: account))),
+                ("inspector-trade", NSSize(width: 320, height: 640), AnyView(SelectionInspector(snapshot: snapshot, ids: [trade.id]))),
+                ("inspector-transaction", NSSize(width: 320, height: 860), AnyView(SelectionInspector(snapshot: snapshot, ids: [spending.id]))),
+                ("inspector-bulk", NSSize(width: 320, height: 640), AnyView(SelectionInspector(snapshot: snapshot, ids: several))),
+            ]
+            for (name, size, view) in pieces {
+                let piece = NSWindow(contentViewController: NSHostingController(rootView: view.environment(model).frame(width: size.width, height: size.height)))
+                piece.title = name
+                piece.isReleasedWhenClosed = false
+                piece.makeKeyAndOrderFront(nil)
+                try await snap(name, piece)
+                piece.close()
+            }
+        }
         for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-icloud", .cloud), ("settings-data", .data)] {
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
