@@ -52,8 +52,32 @@ says that changes will be lost, and what was stored is left alone. The ledger st
 on one computer, and clearing site data deletes it: the file from **Download ledger** is the only copy that
 survives that.
 
+**The stored text** is one JSON object, version 2 of the format:
+
+```json
+{"version":2,"last_account":2,"last_transaction":3,
+ "accounts":[{"id":2,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],
+ "transactions":[{"id":3,"account":2,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"}]}
+```
+
+`last_account` and `last_transaction` are the highest ids the ledger ever gave out. An account or transaction
+that was deleted may have had them, so the lists cannot say, and without them a reload would give a deleted
+id out again. Accounts and transactions are each in the order of their ids, and deleting leaves gaps.
+
+Version 1, which pages wrote before there was editing and deleting, had neither field and no gaps: its ids
+ran from 1. It is still read, from storage and from a file, with the largest id of each kind as the last
+one, and refused as it was before (a gap in its ids included). The next change stores it as version 2. A
+page built before this change refuses version 2 and says the stored ledger cannot be read; it leaves the
+text as it is.
+
 - Reading checks everything a `Book` would have refused, because anyone can edit what a browser stores:
-  ids, names, kinds, days, amounts, and that the balance fits on every day, not only the last.
+  ids, names, kinds, days, amounts, and that the balance fits on every day, not only the last. An id that
+  repeats, is out of order, or is higher than the stored last id is refused, as is a version 2 text without
+  the last ids, or with a last id of 9223372036854775807, after which there is no next one.
+  That guard is one step short, and only a text edited by hand gets there: with a last id of
+  9223372036854775806 the text is read, the next account or transaction takes the final id, and the page
+  then stores a text it refuses on the next load; one more and `ledger.Book` traps on overflow. Not fixed
+  here: the addition is in `ledger/`.
 - A file is read by the same `read_book` as a stored ledger, so a file that is no ledger changes nothing and
   says so. A loaded ledger replaces a stored one that could not be read, and the page stores again.
 - A change in one tab appears in the others. Two tabs that change the ledger within about 20 ms of each
@@ -94,6 +118,31 @@ painting, and access to `send` and to the exports. It stops if they no longer ap
 - Enter submits a form from one of its fields, here as on the desktop. With the focus on "Money in" it adds
   nothing in either: `screen` binds Enter to the fields only (`screen_tests.blood`, "Enter submits from a
   field only"). So this is not a difference, and nothing was changed.
+- Editing and deleting go through the same `screen` and the same `ledger.Book` as on the desktop; only where
+  the ledger is kept differs.
+- Here a whole ledger can arrive from outside: another tab stored one (`begin_ledger`), or the user loaded a
+  file (`load_ledger`). The desktop window has one ledger for as long as it is open, so `screen` has no rule
+  for this and `Page.make_way` supplies it, when the ledger that arrives is not equal to the one on screen
+  (the page's own changes never come this way):
+  1. A form or question about a thing that exists is closed: a transaction or an account being edited, and
+     a question about deleting either. One line above the window says "The ledger was changed somewhere
+     else. What you were editing was closed and not saved." It stays until the user turns to something
+     else. The same id in the new ledger may be another thing, so a Save or Delete that was on screen
+     must not reach it; an account edit the user had cancelled is forgotten too, without the line.
+  2. A form for a new thing stays exactly as typed. The form for a first account, which `screen` opens on a
+     ledger with no accounts and leaves to the user to close, goes when accounts arrive and nothing was
+     typed in it; a name, an opening balance or a changed date each count as typed, a chosen kind does not.
+     A form the user opened over a ledger that had accounts stays, typed in or not.
+  3. A new transaction's fields stay while the account on screen is in the new ledger. When it is not, they
+     are emptied, because `screen` would show them under whichever account comes next; the line above is
+     shown only if a name, an amount or a date had been typed.
+  4. A ledger equal to the one on screen changes nothing in the window. A file is still stored, since what
+     was stored before may not have been readable.
+
+  "Is in the new ledger" goes by id, as everything in `screen` does: an account with the same id and
+  another name keeps the fields typed for it. After midnight a date that `screen` filled in is yesterday's
+  and counts as typed. All of this is done by writing to `screen.State`, whose fields are public; `screen`
+  has no message that closes every form at once.
 - The two file buttons are HTML under the window, not part of `screen`: the desktop app keeps its ledger in
   a file already.
 - A screen reader gets the buttons and fields only. Balances, transactions and the chart are not
@@ -172,15 +221,27 @@ shader are 164 KB, 45 KB with gzip. `tools/serve.py` compresses nothing.
 
 ## Tests
 
-19 tests in Blood, run natively by `bin/dx test`. `page_tests.blood` drives a `Page` with the same events and
-edits the JavaScript sends, and calls the exports themselves, the two for a file among them.
-`file_tests.blood` compares `Kept` with `Ledger.Memory` on 120 generated sessions, reads every resulting
-ledger back, breaks a stored ledger in 24 ways, and holds the demo ledger to figures recounted outside Blood.
+34 tests in Blood, run natively by `bin/dx test`. `page_tests.blood` drives a `Page` with the same events and
+edits the JavaScript sends, and calls the exports themselves, the two for a file among them; one session
+edits and deletes a transaction and an account by pointer, reloads, and finds the next ids new.
+`file_tests.blood` compares `Kept` with `Ledger.Memory` on 120 generated sessions of creating, adding,
+editing and deleting (each ends by asking for every account in full and making one more account and
+transaction, so the replies show the whole book and its last ids), and reads every resulting ledger back.
+Six tests replace the ledger under a form, from another tab and from a file each time: a transaction or
+an account being edited and a question about deleting are closed with the line, and every Save and Delete
+sent afterwards leaves the new ledger as it arrived; new-account and new-transaction forms keep what was
+typed, field by field; and the same ledger arriving again closes nothing.
+It makes each of the four new changes through `Kept` beside a `Book` of its own, reads a version 1 text,
+reads a ledger with gaps, breaks a version 1 ledger in 30 ways and a version 2 ledger in more than 50, and holds the
+demo ledger to figures recounted outside Blood.
 
 **In a browser.** `smoke.sh` builds the page into a temporary folder and `tools/smoke.js` serves it on a free
 port and drives it in headless Chromium with Playwright: ten checks, each in a browser context of its own.
 The window is a canvas, so balances are read from what `ui.web` gives a screen reader (each account row is a
 button described as "Name $balance"), and the pointer clicks where those buttons are.
+
+None of the ten edits or deletes anything, and none has run since editing and deleting arrived: see
+"Unproven".
 
 1. the demo ledger loads, nothing is stored, no banner
 2. money in changes the balance, twice in a row; a reload keeps it and goes on storing
@@ -198,7 +259,7 @@ one is missing it prints `web smoke test: SKIPPED:` with the reason and passes, 
 browser is never failed by it; `WEB_SMOKE=require` makes a skip a failure. Neither the Linux image nor the
 CI workflow has those tools today, so there it is skipped, and it has run only on the Linux machine above.
 
-**Fault injection** (`bin/dx mutate`). In Blood, web tests only: 127 one-line faults over three rounds. The first
+**Fault injection** (`bin/dx mutate`). In Blood, web tests only: 127 one-line faults over the first three rounds. The first
 two (76 faults, before this page had file exports) left one, "other accounts' days count" in `read_book`, which changes which days are checked
 but never the answer; that loop is now `last_day`, which has a test, and the fault is caught. In the third
 round the tests caught 41 of 51; with the tests changed or added since, all 51.
@@ -216,10 +277,46 @@ round: without `file.value = ''` the same file cannot be chosen twice in a real 
 file chooser does not show; and the storage handler without `e.key !== KEY` behaves the same, because it
 reads the ledger again and compares.
 
+A fourth round in Blood, over the lines changed for editing and deleting (`kept.blood`, `file.blood`,
+`demo.blood`, `Page.begin`): 61 faults, 56 caught at first. One survivor changed behaviour (`Page.begin`
+cleared the first-account form when one empty ledger replaced another); a line in a test now catches it.
+A reviewer's 20 further faults left one more that changed behaviour (`Page.begin` asking whether the
+ledger had no transactions, not no accounts, which closed a form opened over accounts without any); the
+same test now has that case.
+The four left change nothing that can be seen: `a.id > last + 1` for `a.id != last + 1` where `a.id <= last`
+has already been refused, `<=` for `<` in `account_at` after the equal case has returned, a transaction's
+account taken from the account found and not from the text, and the demo's transaction ids counted from
+the list and not from `last_transaction`. No fault was tried in the page for this change: nothing in
+`page/` changed, and the smoke test could not run.
+
+A fifth round in Blood, after `Page.make_way` was written (the rule for a ledger that arrives under a
+form, in "Differences from the desktop app"). A reviewer had left two faults that passed every test: the
+guard on a last id of 9223372036854775807 applied only to a ledger with something in it, and the
+first-account form closed with an opening balance typed and no name. The first is now caught by a test
+on an empty ledger. The line the second was made in is gone, because the rule now keeps that form; the
+fault that brings the old behaviour back (an opening balance not counting as typed) is caught. With those
+two, 41 faults: 39 in `Page.begin`, `make_way` and the two functions that say whether something was typed,
+one in `load_text`, one in `last_id`. All 41 were caught, after two cases were added while the faults
+were being written (a form opened before the page had a date, and a new transaction's date taken out).
+An independent check then found one more that passed every test (`make_way` clearing the first-account
+form whenever the ledger on screen had no accounts, without asking whether the next one has any); the
+first-account form test now has the case that catches it, an empty ledger replaced by a different empty
+one (`last_account` 1, as after another tab deletes its only account), stored and from a file, with the
+chosen kind kept.
+No fault was tried in the page: nothing in `page/` changed.
+
 The smoke test does not look at the canvas: the chart (`page/strokes.js`), the hints, colours and the dark
 theme's look are unchecked, as is everything drawn through WebGPU.
 
 ## Unproven
+
+- Editing and deleting in a browser. They arrived with `screen` from another branch, after every session
+  under "Checked in a browser", and where they were joined to this page there was no LLVM 23, so the page
+  was not built for WebAssembly and `tools/smoke.js` did not run. The Blood tests drive them through `Page`
+  natively. `page/*.js` and `tools/smoke.js` were not changed: neither reads inside the stored text, and
+  the two ledgers `smoke.js` stores by hand are version 1, which is still read and refused as before.
+- Reading version 2 in a browser, for the same reason, and the time and memory figures above, which were
+  measured on version 1 and on `read_book` before it looked accounts up by id.
 
 - Any browser but the one above; phones; another computer (WebGPU usually needs HTTPS or localhost, and
   the Canvas 2D path was not tried here).
@@ -244,9 +341,10 @@ theme's look are unchecked, as is everything drawn through WebGPU.
    symbol 'pthread_self' ... reachable on wasm32-unknown-unknown`. It also owns its book until its `provide`
    block ends, while here every call is a block. `Kept` stands in for it. If `ledger` ever offers a layer
    over a lent book without a `Mutex`, use that and delete `kept.blood`.
-3. **Editing and deleting (`port-edit`).** `Kept` needs the four new operations, each one line. `File` must also
-   store `last_account` and `last_transaction`, `read_book` must accept gaps in the ids, and `demo` must set
-   both. Raise `VERSION` and keep reading version 1.
+3. **Editing and deleting (`port-edit`): done.** `Kept` has the four new operations, each one line over
+   `ledger.Book`. The stored text is version 2 with `last_account` and `last_transaction`, `read_book`
+   accepts gaps and still reads version 1, and `demo` sets both (see "The stored text"). Not done: a smoke
+   check that edits and deletes in a browser.
 4. **`screen` should own the loop.** `react` repeats `carry_out` from `app/host.blood`. Moved to `screen` as
    `pub fn carry_out(mut s: State, today: ledger.Day, mut cmds: ui.Cmds<Msg>) needs { ledger.Ledger }`, both could call it.
 5. **Names of fields.** `labelled` in `screen/view.blood` passes the hint as the field's label, so a screen reader

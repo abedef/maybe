@@ -1,9 +1,12 @@
 /// A whole ledger as text, for the browser to store: JSON, with amounts and dates written out.
 namespace web
 
-priv const VERSION: u64 = 1
+/// Version 1 had no editing or deleting: its ids ran from 1 without gaps, and it stored no last ids.
+priv const VERSION: u64 = 2
 
-@derive(std.Json) priv struct File { version: u64, accounts: Vec<FileAccount>, transactions: Vec<FileTransaction> }
+/// `last_account` and `last_transaction` are the highest ids ever given out, which a deleted account or
+/// transaction may have had; a version 1 text has neither.
+@derive(std.Json) priv struct File { version: u64, last_account: Option<i64>, last_transaction: Option<i64>, accounts: Vec<FileAccount>, transactions: Vec<FileTransaction> }
 @derive(std.Json) priv struct FileAccount { id: i64, name: str, kind: str, currency: str, opening: str, opened: str }
 @derive(std.Json) priv struct FileTransaction { id: i64, account: i64, day: str, name: str, amount: str }
 
@@ -14,21 +17,26 @@ pub struct Unreadable { pub why: str }
 pub fn write_book(b: ledger.Book) -> str {
     std.json.encode(File {
         version: VERSION
+        last_account: .Some(b.last_account)
+        last_transaction: .Some(b.last_transaction)
         accounts: [FileAccount { id: a.id.n, name: a.name.clone(), kind: kind_name(a.kind), currency: a.currency.clone(), opening: a.opening.to_decimal().to_str(), opened: a.opened.to_text() } for a in b.accounts]
         transactions: [FileTransaction { id: t.id, account: t.account.n, day: t.day.to_text(), name: t.name.clone(), amount: t.amount.to_decimal().to_str() } for t in b.transactions]
     })
 }
 
-/// Reads what `write_book` wrote. The user, or another program, can change what a browser stores, so
-/// everything a `Book` would have refused is refused here.
+/// Reads what `write_book` wrote, now or as version 1. The user, or another program, can change what a
+/// browser stores, so everything a `Book` would have refused is refused here, and so are ids a `Book`
+/// could not have given out: one that repeats, is out of order, or is after the stored last id.
 pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
     let file = try { std.json.decode<File>(text)? } catch { std.json.Bad { at, .. } => fail Unreadable { why: "not a ledger, at byte $at" } }
-    if file.version != VERSION { fail Unreadable { why: "version ${file.version} of the format" } }
+    let old = file.version == 1
+    if !old && file.version != VERSION { fail Unreadable { why: "version ${file.version} of the format" } }
     let b = ledger.Book {}
     for a in file.accounts {
         let where = "account ${a.id}"
-        // A `Book` numbers what it keeps from 1 without gaps, and numbers the next one by counting.
-        if a.id != b.accounts.len().to_i64() + 1 { fail Unreadable { why: "$where is out of order" } }
+        // A `Book` keeps accounts in the order of their ids, which start at 1. Deleting leaves gaps, but
+        // version 1 could not delete. `last_account` is the highest id so far.
+        if a.id <= b.last_account || (old && a.id != b.last_account + 1) { fail Unreadable { why: "$where is out of order" } }
         if a.name.is_empty() || a.name.trim() != a.name || a.currency != ledger.CURRENCY { fail Unreadable { why: where } }
         b.accounts.push(ledger.Account {
             id: ledger.AccountId { n: a.id }
@@ -38,18 +46,21 @@ pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
             opening: amount_in(a.opening, where)?
             opened: day_in(a.opened, where)?
         })
+        b.last_account = a.id
     }
+    if !old { b.last_account = last_id(file.last_account, b.last_account, "account")? }
     for t in file.transactions {
         let where = "transaction ${t.id}"
-        if t.id != b.transactions.len().to_i64() + 1 { fail Unreadable { why: "$where is out of order" } }
-        if t.account < 1 || t.account > b.accounts.len().to_i64() { fail Unreadable { why: where } }
-        let account: view ledger.Account = b.accounts[(t.account - 1).to_u64()]
+        if t.id <= b.last_transaction || (old && t.id != b.last_transaction + 1) { fail Unreadable { why: "$where is out of order" } }
+        let account: view ledger.Account = b.accounts[account_at(b.accounts, t.account) ?? fail Unreadable { why: where }]
         let day = day_in(t.day, where)?
         let amount = amount_in(t.amount, where)?
         let fits = account.kind.takes_transactions() && day >= account.opened && amount != ledger.Amount.ZERO
         if !fits || t.name.is_empty() || t.name.trim() != t.name { fail Unreadable { why: where } }
         b.transactions.push(ledger.Transaction { id: t.id, account: ledger.AccountId { n: t.account }, day, name: t.name.clone(), amount })
+        b.last_transaction = t.id
     }
+    if !old { b.last_transaction = last_id(file.last_transaction, b.last_transaction, "transaction")? }
     let _ = b.overview() catch { _ => fail Unreadable { why: "its balances do not fit" } }
     // A `Book` also refuses a change that leaves any earlier day with a balance that does not fit.
     for a in b.accounts {
@@ -58,6 +69,28 @@ pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
         let _ = b.statement(a.id, last, days) catch { _ => fail Unreadable { why: "its balances do not fit" } }
     }
     b
+}
+
+/// The highest id ever given out, as stored: no lower than the `highest` still there, and with room for
+/// a next one, which a `Book` numbers by adding one.
+priv fn last_id(stored: Option<i64>, highest: i64, what: str) -> i64 fails { Unreadable } {
+    let .Some(last) = stored else { fail Unreadable { why: "no last $what id" } }
+    if last < highest { fail Unreadable { why: "$what $highest is after the last id, $last" } }
+    if last == std.i64.MAX { fail Unreadable { why: "the last $what id leaves no room for another" } }
+    last
+}
+
+/// Where the account with this id is. `accounts` are in the order of their ids, and there can be many
+/// transactions to place, so this halves the list instead of walking it.
+priv fn account_at(accounts: [ledger.Account], id: i64) -> Option<u64> {
+    let low: u64 = 0
+    let high = accounts.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if accounts[mid].id.n == id { return .Some(mid) }
+        if accounts[mid].id.n < id { low = mid + 1 } else { high = mid }
+    }
+    .None
 }
 
 /// The last day on which the balance of `a` changes: after it, every day has the latest balance, which

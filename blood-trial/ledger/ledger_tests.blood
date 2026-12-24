@@ -56,6 +56,155 @@ test "a change is refused when a day between the first and the last would not fi
     assert b.transactions.len() == 1
 }
 
+priv fn owned(name: str, kind: Kind, opening: str, opened: str) -> NewAccount {
+    NewAccount { name: name.clone(), kind, opening: Amount.parse(opening) ?? Amount.ZERO, opened: day(opened) }
+}
+
+priv fn moved(account: i64, on: str, name: str, flow: Flow, size: str) -> NewTransaction {
+    NewTransaction { account: AccountId { n: account }, day: day(on), name: name.clone(), flow, amount: Amount.parse(size) ?? Amount.ZERO }
+}
+
+/// Checking with two transactions, a card with one, and a property.
+priv fn stocked() -> Book fails { Refusal } {
+    let b = Book {}
+    let _ = b.create_account(owned("Checking", .Checking, "100", "2026-12-01"))?
+    let _ = b.create_account(owned("Card", .CreditCard, "30", "2026-12-05"))?
+    let _ = b.create_account(owned("House", .Property, "500", "2026-12-01"))?
+    let _ = b.add_transaction(moved(1, "2026-12-10", "Pay", .Inflow, "50"))?
+    let _ = b.add_transaction(moved(2, "2026-12-11", "Shoes", .Outflow, "20"))?
+    let _ = b.add_transaction(moved(1, "2026-12-08", "Rent", .Outflow, "70"))?
+    b
+}
+
+priv fn as_edit(a: Account) -> EditedAccount {
+    EditedAccount { id: a.id, name: a.name.clone(), kind: a.kind, opening: a.opening, opened: a.opened }
+}
+
+priv const RENT: i64 = 3
+
+priv fn rent() -> EditedTransaction {
+    EditedTransaction { id: RENT, day: day("2026-12-08"), name: "Rent", flow: .Outflow, amount: Amount.parse("70") ?? Amount.ZERO }
+}
+
+test "editing a transaction replaces its day, name, size and direction, and nothing else" {
+    let b = stocked()?
+    let now = b.edit_transaction(EditedTransaction { id: RENT, day: day("2026-12-12"), name: " Refund ", flow: .Inflow, amount: Amount.parse("5.5")? })?
+    assert now == Transaction { id: RENT, account: AccountId { n: 1 }, day: day("2026-12-12"), name: "Refund", amount: Amount.parse("5.5")? }
+    assert [t.id for t in b.transactions] == [1, 2, 3] && b.transactions[2] == now
+    let s = b.statement(AccountId { n: 1 }, day("2026-12-12"), 5)?
+    assert [h.balance.to_units() / 10_000 for h in s.history] == [100, 100, 150, 150, 155]
+    assert [t.name.clone() for t in s.transactions] == ["Refund", "Pay"]
+    assert b.overview()?.accounts[1].balance == Amount.parse("50")?
+}
+
+test "deleting a transaction takes it out of the balance and gives its id to nobody" {
+    let b = stocked()?
+    assert b.delete_transaction(RENT)?.name == "Rent"
+    assert b.statement(AccountId { n: 1 }, day("2026-12-12"), 5)?.standing.balance == Amount.parse("150")?
+    assert (try b.delete_transaction(RENT)).err() == .Some(Refusal.UnknownTransaction { transaction: RENT })
+    assert b.add_transaction(moved(1, "2026-12-08", "Rent again", .Outflow, "70"))?.id == 4
+    let _ = b.delete_transaction(1)?
+    assert b.add_transaction(moved(1, "2026-12-08", "x", .Outflow, "1"))?.id == 5
+    assert [t.id for t in b.transactions] == [2, 4, 5]
+}
+
+test "editing an account keeps its id and transactions, and a new kind counts them its own way" {
+    let b = stocked()?
+    // The first transaction's own day is the latest the account can open.
+    let now = b.edit_account(EditedAccount { id: AccountId { n: 1 }, name: " Visa ", kind: .CreditCard, opening: Amount.parse("200")?, opened: day("2026-12-08") })?
+    assert now == Account { id: AccountId { n: 1 }, name: "Visa", kind: .CreditCard, currency: "USD", opening: Amount.parse("200")?, opened: day("2026-12-08") }
+    let s = b.statement(AccountId { n: 1 }, day("2026-12-10"), 90)?
+    assert [h.balance.to_units() / 10_000 for h in s.history] == [270, 270, 220]
+    assert b.overview()?.net_worth == Amount.parse("230")?
+    // Without transactions any kind will do, and a property's value is what it opened with.
+    let house = b.edit_account(EditedAccount { opening: Amount.parse("900")?, ..as_edit(b.accounts[2]) })?
+    assert b.overview()?.accounts[2].balance == house.opening
+    let savings = b.edit_account(EditedAccount { kind: .Savings, ..as_edit(b.accounts[2]) })?
+    assert savings.kind == .Savings && b.add_transaction(moved(3, "2026-12-08", "x", .Inflow, "1"))?.id == 4
+}
+
+test "deleting an account takes its transactions and no others, and its id is not used again" {
+    let b = stocked()?
+    assert b.delete_account(AccountId { n: 1 })? == 2
+    assert [a.id.n for a in b.accounts] == [2, 3] && [t.id for t in b.transactions] == [2]
+    assert b.overview()?.net_worth == Amount.parse("450")?
+    assert (try b.delete_account(AccountId { n: 1 })).err() == .Some(Refusal.UnknownAccount { account: AccountId { n: 1 } })
+    assert b.delete_account(AccountId { n: 3 })? == 0
+    assert b.create_account(owned("Next", .Savings, "0", "2026-12-01"))?.id == AccountId { n: 4 }
+    // The rows of a deleted account had the highest ids.
+    assert b.delete_account(AccountId { n: 2 })? == 1
+    assert b.add_transaction(moved(4, "2026-12-08", "x", .Inflow, "1"))?.id == 4
+}
+
+test "an edit that breaks a rule is refused and changes nothing" {
+    let b = stocked()?
+    let before = b.clone()
+    for (edited, why) in [
+        (EditedTransaction { id: 9, ..rent() }, Refusal.UnknownTransaction { transaction: 9 }),
+        (EditedTransaction { name: " ", ..rent() }, .BlankName),
+        (EditedTransaction { amount: Amount.ZERO, ..rent() }, .NoAmount),
+        (EditedTransaction { amount: Amount.parse("-1")?, ..rent() }, .NoAmount),
+        (EditedTransaction { day: day("2026-11-30"), ..rent() }, .BeforeOpening { opened: day("2026-12-01") }),
+        (EditedTransaction { flow: .Inflow, amount: Amount.from_units(std.i64.MAX)?, ..rent() }, .TooLarge),
+    ] {
+        assert (try b.edit_transaction(edited)).err() == .Some(why.clone())
+        assert b == before
+    }
+    let checking = as_edit(b.accounts[0])
+    for (edited, why) in [
+        (EditedAccount { id: AccountId { n: 9 }, ..checking.clone() }, Refusal.UnknownAccount { account: AccountId { n: 9 } }),
+        (EditedAccount { name: "", ..checking.clone() }, .BlankName),
+        (EditedAccount { kind: .Property, ..checking.clone() }, .HasTransactions { kind: .Property, count: 2 }),
+        (EditedAccount { opened: day("2026-12-09"), ..checking.clone() }, .OpenedTooLate { first: day("2026-12-08") }),
+        (EditedAccount { opening: Amount.from_units(std.i64.MAX)?, ..checking.clone() }, .TooLarge),
+    ] {
+        assert (try b.edit_account(edited)).err() == .Some(why.clone())
+        assert b == before
+    }
+}
+
+test "a delete is refused when what is left would not fit" {
+    let most = Amount.from_units(std.i64.MAX)?
+    let b = Book {}
+    let _ = b.create_account(NewAccount { name: "Full", kind: .Checking, opening: most, opened: day("2026-12-01") })?
+    let _ = b.add_transaction(moved(1, "2026-12-10", "Out", .Outflow, "5"))?
+    let _ = b.add_transaction(moved(1, "2026-12-11", "In", .Inflow, "5"))?
+    let _ = b.add_transaction(moved(1, "2026-12-12", "Out again", .Outflow, "5"))?
+    // The last balance would fit, the one on the 11th would not.
+    let before = b.clone()
+    assert (try b.delete_transaction(1)).err() == .Some(Refusal.TooLarge)
+    assert b == before
+
+    let c = Book {}
+    let _ = c.create_account(NewAccount { name: "Debt", kind: .Loan, opening: most, opened: day("2026-12-01") })?
+    let _ = c.create_account(NewAccount { name: "Half", kind: .Checking, opening: Amount.from_units(std.i64.MAX / 2 + 2)?, opened: day("2026-12-01") })?
+    let _ = c.create_account(NewAccount { name: "Owed to me", kind: .Loan, opening: Amount.from_units(-(std.i64.MAX / 2))?, opened: day("2026-12-01") })?
+    let _ = c.add_transaction(moved(1, "2026-12-10", "x", .Inflow, "1"))?
+    let full = c.clone()
+    assert (try c.delete_account(AccountId { n: 1 })).err() == .Some(Refusal.TooLarge)
+    assert c == full
+}
+
+test "a request to edit or delete answers with the account to show next" {
+    let today = day("2026-12-23")
+    provide { Ledger.Memory(stocked()?) } {
+        let edit = Request.EditTransaction(EditedTransaction { amount: Amount.parse("60")?, ..rent() })
+        let .Changed { request, snapshot } = answer(edit.clone(), today) else { assert false; return }
+        assert request == edit && snapshot.overview.net_worth == Amount.parse("540")?
+        assert snapshot.statement is .Some(s) && s.standing.account.id == AccountId { n: 1 } && s.standing.balance == Amount.parse("90")?
+
+        let rename = Request.EditAccount(EditedAccount { id: AccountId { n: 2 }, name: "Visa", kind: .CreditCard, opening: Amount.parse("30")?, opened: day("2026-12-05") })
+        assert answer(rename, today) is .Changed { snapshot: after, .. } && after.statement is .Some(s) && s.standing.account.name == "Visa"
+        assert answer(.DeleteTransaction { transaction: 2 }, today) is .Changed { snapshot: after, .. } && after.statement is .Some(s) && s.standing.account.id == AccountId { n: 2 } && s.transactions.is_empty()
+
+        assert answer(.DeleteAccount { account: AccountId { n: 1 }, next: .Some(AccountId { n: 3 }) }, today) is .Changed { snapshot: after, .. } && after.statement is .Some(s) && s.standing.account.id == AccountId { n: 3 }
+        assert answer(.DeleteAccount { account: AccountId { n: 3 }, next: .None }, today) is .Changed { snapshot: after, .. } && after.statement is .Some(s) && s.standing.account.id == AccountId { n: 2 }
+        assert answer(.DeleteAccount { account: AccountId { n: 2 }, next: .None }, today) is .Changed { snapshot: after, .. } && after.statement is .None && after.overview.accounts.is_empty()
+        let again = Request.DeleteAccount { account: AccountId { n: 2 }, next: .None }
+        assert answer(again.clone(), today) == .Refused { request: again, why: .UnknownAccount { account: AccountId { n: 2 } } }
+    }
+}
+
 /// A ledger that saves and then cannot be read.
 priv layer Ledger.Blind: Ledger {
     fn overview() -> Overview fails { Refusal } { fail .Unavailable { detail: "gone" } }
@@ -64,13 +213,19 @@ priv layer Ledger.Blind: Ledger {
         Account { id: AccountId { n: 1 }, name: a.name.clone(), kind: a.kind, currency: "USD", opening: a.opening, opened: a.opened }
     }
     fn add_transaction(_t: NewTransaction) -> Transaction fails { Refusal } { fail .NoAmount }
+    fn edit_account(_a: EditedAccount) -> Account fails { Refusal } { fail .BlankName }
+    fn delete_account(_a: AccountId) -> u64 { 0 }
+    fn edit_transaction(_t: EditedTransaction) -> Transaction fails { Refusal } { fail .NoAmount }
+    fn delete_transaction(t: i64) -> Transaction fails { Refusal } { fail .UnknownTransaction { transaction: t } }
 }
 
 test "a change that was saved is never reported as refused" {
     let why = Refusal.Unavailable { detail: "gone" }
     provide { Ledger.Blind } {
         let new = NewAccount { name: "A", kind: .Savings, opening: Amount.ZERO, opened: day("2026-12-01") }
-        assert answer(.CreateAccount(new), day("2026-12-23")) == .SavedUnread { why: why.clone() }
+        for request in [Request.CreateAccount(new), .DeleteAccount { account: AccountId { n: 1 }, next: .None }] {
+            assert answer(request.clone(), day("2026-12-23")) == .SavedUnread { request: request.clone(), why: why.clone() }
+        }
         assert answer(.Show { account: .None }, day("2026-12-23")) == .Refused { request: .Show { account: .None }, why }
     }
 }

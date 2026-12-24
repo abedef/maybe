@@ -8,8 +8,11 @@ pub struct Desk {
     priv shell: ui.Window
 }
 
-pub fn Desk.open(move state: State) -> Desk {
-    let d = Desk { state, scene: ui.Scene.open<Msg>(1024, 1120.0, 760.0), shell: ui.Window.headless(.Light) }
+pub fn Desk.open(move state: State) -> Desk { Desk.sized(move state, 1120.0, 760.0) }
+
+/// A window `w` points wide and `h` high.
+pub fn Desk.sized(move state: State, w: f32, h: f32) -> Desk {
+    let d = Desk { state, scene: ui.Scene.open<Msg>(1024, w, h), shell: ui.Window.headless(.Light) }
     d.scene.prefer(.Instant)
     d.step()
     d
@@ -72,6 +75,12 @@ pub fn Desk.text(d: Desk, id: ui.Id) -> Option<str> {
     .Some(std.text.from_utf8_lossy(d.scene.slab.v.decl.bytes[from..end]))
 }
 
+/// The colour a node is filled with, as its style says; none for one that is not filled or not there.
+pub fn Desk.fill(d: Desk, id: ui.Id) -> Option<ui.Color> {
+    let .Some(ix) = d.scene.slab.v.decl.find(id) else { return .None }
+    d.scene.slab.v.decl.style_of(ix.to_u64()).bg
+}
+
 /// What a screen reader says for a node.
 pub fn Desk.spoken(d: Desk, id: ui.Id) -> str { d.scene.a11y.speak(id) }
 
@@ -79,7 +88,7 @@ pub fn Desk.spoken(d: Desk, id: ui.Id) -> str { d.scene.a11y.speak(id) }
 pub fn Desk.rows(d: Desk) -> Vec<str> {
     let out: Vec<str> = []
     loop (n: u64 = 0) {
-        let row = main_id().child("list").child("row").index(n)
+        let row = row_id(n)
         let .Some(date) = d.text(row.child("date")) else { break }
         out.push("$date | ${d.text(row.child("name")) ?? ""} | ${d.text(row.child("amount")) ?? ""}")
         continue(n + 1)

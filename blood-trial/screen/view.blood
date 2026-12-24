@@ -5,6 +5,15 @@ priv const SIDEBAR: f32 = 290.0
 priv const PAD: f32 = 24.0
 priv const AXIS: f32 = 92.0
 priv const CHART_HEIGHT: f32 = 170.0
+/// The line of days under the plot, with its gap.
+priv const CHART_DAYS: f32 = 20.0
+/// The least heights of the form for a new transaction and of the one that edits, and what a line saying
+/// what is wrong adds to either, or to the top of the page.
+priv const ENTRY_HEIGHT: f32 = 54.0
+priv const EDIT_HEIGHT: f32 = 128.0
+priv const ERROR_HEIGHT: f32 = 32.0
+/// The plot is never lower than this, whatever stands above and below it.
+priv const PLOT_LEAST: f32 = 32.0
 
 /// Where things are, for focus and for tests.
 pub fn side_id() -> ui.Id { ui.key("root").child("side") }
@@ -13,44 +22,85 @@ pub fn filter_id() -> ui.Id { main_id().child("tools").child("filter") }
 /// The `n`th account in the sidebar.
 pub fn account_id(n: u64) -> ui.Id { side_id().child("accounts").child("account").index(n) }
 pub fn net_worth_id() -> ui.Id { side_id().child("worth").child("net") }
-pub fn balance_id() -> ui.Id { main_id().child("heading").child("balance") }
+pub fn heading_id() -> ui.Id { main_id().child("top").child("heading") }
+pub fn balance_id() -> ui.Id { heading_id().child("balance") }
+pub fn edit_account_id() -> ui.Id { main_id().child("top").child("edit") }
 pub fn kind_id(k: ledger.Kind) -> ui.Id { main_id().child("form").child("kind").child("choice").child("items").child(kind_text(k)) }
 pub fn flow_id(f: ledger.Flow) -> ui.Id { main_id().child("entry").child("flow").child("items").child(flow_text(f)) }
-pub fn create_id() -> ui.Id { main_id().child("form").child("buttons").child("create") }
+pub fn create_id() -> ui.Id { account_button("create") }
 pub fn add_id() -> ui.Id { main_id().child("entry").child("add") }
 /// `name`, `opening` or `opened`.
 pub fn account_field(name: str) -> ui.Id { main_id().child("form").child(name).child("field") }
+/// `create` or `save`, `cancel` and `delete`; `confirm` and `keep` while asking about a delete.
+pub fn account_button(name: str) -> ui.Id { main_id().child("form").child("buttons").child(name) }
 /// `day`, `name` or `amount`.
 pub fn entry_field(name: str) -> ui.Id { main_id().child("entry").child(name).child("field") }
+/// The `n`th transaction listed.
+pub fn row_id(n: u64) -> ui.Id { main_id().child("list").child("row").index(n) }
+/// The form on the transaction being edited; its fields are named like those of `entry_field`.
+pub fn row_form_id() -> ui.Id { main_id().child("edit") }
+pub fn row_field(name: str) -> ui.Id { row_form_id().child("entry").child(name).child("field") }
+pub fn row_flow_id(f: ledger.Flow) -> ui.Id { row_form_id().child("entry").child("flow").child("items").child(flow_text(f)) }
+/// `save`, `cancel` and `delete`; `confirm` and `keep` while asking about a delete.
+pub fn row_button(name: str) -> ui.Id { row_form_id().child("buttons").child(name) }
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let k = look(s.dark)
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style.plain().with_bg(k.bg)) }) { mut v =>
         v.key(.Char { ch: 'n' }, ui.Mods { cmd: true }, .OpenAccountForm)
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, .FindTransaction)
+        v.key(.Escape, ui.Mods {}, .Escape)
         sidebar(s, k, mut v)
         v.col("main", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(PAD) }) { mut v =>
             if !s.notice.is_empty() { v.text("notice", s.notice, v.style(ink(k.warn, 13.0))) }
+            if !s.warning.is_empty() { v.text("warning", s.warning, v.style(ink(k.warn, 13.0))) }
             if s.account_form.open {
-                account_form(s.account_form, s.overview is .Some(o) && !o.accounts.is_empty(), k, mut v)
+                if s.account_form.was is .Some(was) && s.account_form.deleting {
+                    let count = if s.statement is .Some(shown) { shown.transactions.len() } else { 0 }
+                    let going = if count == 0 { "Delete “${was.name}”? It has no transactions." } else { "Delete “${was.name}” and its ${count_text(count)}?" }
+                    confirm(mut v, "form", Question { text: going, label: "Delete account", error: s.account_form.error.clone() }, k, .DeleteAccount, .KeepAccount)
+                } else { account_form(s.account_form, s.has_accounts(), k, mut v) }
             } else if s.statement is .Some(statement) {
                 account_page(s, statement, k, mut v)
-            } else if s.overview is .Some(_) {
+            } else if s.overview is .Some(_) && !s.has_accounts() {
                 v.text("empty", "Create an account to begin.", v.style(ink(k.quiet, 14.0)))
             }
         }
     }
 }
 
-priv fn button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, k: Look, move msg: Msg) {
+@derive(Copy, Eq) priv enum Weight { Main, Plain, Danger }
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, weight: Weight, k: Look, move msg: Msg) {
     let font = ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
     let base = ui.Style.plain().with_font(font).with_radius(6.0).with_pad_xy(14.0, 8.0)
-    let style = if primary {
-        base.with_bg(k.accent).with_color(k.on_accent).with_hover_bg(k.accent.with_alpha(0.85))
-    } else {
-        base.with_bg(k.card).with_color(k.text).with_border(1.0, k.line).with_hover_bg(k.text.with_alpha(0.06))
+    let style = match weight {
+        .Main => base.with_bg(k.accent).with_color(k.on_accent).with_hover_bg(k.accent.with_alpha(0.85)),
+        .Plain => base.with_bg(k.card).with_color(k.text).with_border(1.0, k.line).with_hover_bg(k.text.with_alpha(0.06)),
+        .Danger => base.with_bg(k.warn).with_color(k.on_warn).with_hover_bg(k.warn.with_alpha(0.85)),
     }
     v.button_box(key, label, .Hug, .Fixed(34.0), v.style(style), move msg)
+}
+
+priv struct Question {
+    text: str
+    /// What the button that does it says.
+    label: str
+    /// Why it was not done last time.
+    error: str
+}
+
+/// Stands where the form was and asks before anything is deleted.
+priv fn confirm(mut v: ui.View<Msg>, key: str, q: Question, k: Look, move yes: Msg, move no: Msg) {
+    v.col(key, ui.Box { min_h: EDIT_HEIGHT, gap: 12.0 }) { mut v =>
+        v.text("question", q.text, v.style(strong(k.text, 15.0)))
+        v.text("warning", "This cannot be undone.", v.style(ink(k.quiet, 13.0)))
+        if !q.error.is_empty() { v.text("error", q.error, v.style(ink(k.warn, 13.0))) }
+        v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+            button(mut v, "confirm", q.label, .Danger, k, move yes)
+            button(mut v, "keep", "Keep it", .Plain, k, move no)
+        }
+    }
 }
 
 /// An empty field shows its hint in the field's own colour, so the colour says which it is.
@@ -95,8 +145,8 @@ priv fn sidebar(s: State, k: Look, mut v: ui.View<Msg>) {
             }
         }
         v.row("actions", ui.Box { gap: 8.0 }) { mut v =>
-            button(mut v, "new", "New account", false, k, .OpenAccountForm)
-            button(mut v, "theme", if s.dark { "Light theme" } else { "Dark theme" }, false, k, .ToggleTheme)
+            button(mut v, "new", "New account", .Plain, k, .OpenAccountForm)
+            button(mut v, "theme", if s.dark { "Light theme" } else { "Dark theme" }, .Plain, k, .ToggleTheme)
         }
     }
 }
@@ -125,36 +175,41 @@ priv fn account_form(f: AccountForm, closable: bool, k: Look, mut v: ui.View<Msg
     }
     let owed = f.kind.is_liability()
     v.col("form", ui.Box { gap: 16.0, max_w: 620.0 }) { mut v =>
-        v.text("title", "New account", v.style(strong(k.text, 22.0)))
+        let editing = f.was is .Some(_)
+        v.text("title", if editing { "Edit account" } else { "New account" }, v.style(strong(k.text, 22.0)))
         labelled(mut v, "name", Field { caption: "Name", hint: "Everyday checking", value: f.name.clone() }, k, .SubmitAccount) { move text => .AccountName(move text) }
         v.col("kind", ui.Box { gap: 5.0 }) { mut v =>
             v.text("caption", "Kind", v.style(ink(k.quiet, 11.5)))
-            ui.kit.segments(mut v, "choice", names, chosen, 600.0, k.theme) { i => .AccountKind(ledger.KINDS[i]) }
+            ui.kit.segments(mut v, "choice", names, chosen, std.f32.min(600.0, v.width() - SIDEBAR - 2.0 * PAD), k.theme) { i => .AccountKind(ledger.KINDS[i]) }
         }
         labelled(mut v, "opening", Field { caption: if owed { "Amount owed when it opened, USD" } else { "Opening balance, USD" }, hint: "0.00", value: f.opening.clone(), width: .Fixed(240.0) }, k, .SubmitAccount) { move text => .AccountOpening(move text) }
         labelled(mut v, "opened", Field { caption: "Opening date", hint: "YYYY-MM-DD", value: f.opened.clone(), width: .Fixed(240.0) }, k, .SubmitAccount) { move text => .AccountOpened(move text) }
         if !f.error.is_empty() { v.text("error", f.error, v.style(ink(k.warn, 13.0))) }
         v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
-            button(mut v, "create", "Create account", true, k, .SubmitAccount)
-            if closable { button(mut v, "cancel", "Cancel", false, k, .CloseAccountForm) }
+            if editing { button(mut v, "save", "Save", .Main, k, .SubmitAccount) } else { button(mut v, "create", "Create account", .Main, k, .SubmitAccount) }
+            if closable { button(mut v, "cancel", "Cancel", .Plain, k, .CloseAccountForm) }
+            if editing { button(mut v, "delete", "Delete account", .Plain, k, .AskDeleteAccount) }
         }
     }
 }
 
 priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.View<Msg>) {
     let account: view ledger.Account = statement.standing.account
-    v.col("heading", ui.Box { gap: 4.0 }) { mut v =>
-        v.text("account", account.name, v.style(ink(k.quiet, 13.0)))
-        v.text("balance", money_text(statement.standing.balance), v.style(strong(k.text, 30.0)))
-        let ahead = later(statement, s.today)
-        let owed = if account.kind.is_liability() { "Amount owed. " } else { "" }
-        let plan = if ahead == 0 { "" } else if ahead == 1 { " Includes 1 transaction dated after today." } else { " Includes $ahead transactions dated after today." }
-        let verb = if s.today is .Some(now) && account.opened > now { "Opens" } else { "Opened" }
-        v.text("detail", "${owed}$verb ${day_text(account.opened)} with ${money_text(account.opening)}.$plan", v.style(ink(k.quiet, 12.0)))
+    v.row("top", ui.Box { gap: 12.0 }) { mut v =>
+        v.col("heading", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.text("account", account.name, v.style(ink(k.quiet, 13.0)))
+            v.text("balance", money_text(statement.standing.balance), v.style(strong(k.text, 30.0)))
+            let ahead = later(statement, s.today)
+            let owed = if account.kind.is_liability() { "Amount owed. " } else { "" }
+            let plan = if ahead == 0 { "" } else { " Includes ${count_text(ahead)} dated after today." }
+            let verb = if s.today is .Some(now) && account.opened > now { "Opens" } else { "Opened" }
+            v.text("detail", "${owed}$verb ${day_text(account.opened)} with ${money_text(account.opening)}.$plan", v.style(ink(k.quiet, 12.0)))
+        }
+        button(mut v, "edit", "Edit account", .Plain, k, .EditAccount)
     }
-    chart(statement.history, k, mut v)
+    chart(statement.history, chart_height(s), k, mut v)
     if account.kind.takes_transactions() {
-        entry_form(s.entry_form, k, mut v)
+        if s.row_form.was is .Some(was) { row_form(s.row_form, was, k, mut v) } else { entry_form(s.entry_form, k, mut v) }
     } else {
         v.text("fixed", "A property keeps the value it was opened with: transactions do not change it.", v.style(ink(k.quiet, 13.0)))
         return
@@ -164,10 +219,22 @@ priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.V
         let box = field_style(s.filter, k, mut v)
         v.field("filter", "Filter transactions", s.filter, ui.FieldSpec { w: .Fixed(280.0), style: box }) { move text => .Filter(move text) }
         let all = statement.transactions.len()
-        let count = if matching.len() == all { if all == 1 { "1 transaction" } else { "$all transactions" } } else { "${matching.len()} of $all" }
+        let count = if matching.len() == all { count_text(all) } else { "${matching.len()} of $all" }
         v.text("count", count, v.style(ink(k.quiet, 12.0)))
+        if !matching.is_empty() { v.text("hint", "Click one to edit or delete it.", v.style(ink(k.quiet, 12.0))) }
     }
     transactions(s, statement, matching, k, mut v)
+}
+
+/// The plot gives up the room that a form, its error, or a line above the page takes. The list then never moves,
+/// and the second click of a double click cannot open a different transaction from the first, whose click took
+/// such a line away. Text long enough to wrap still moves it, and so do all four at once: the plot keeps `PLOT_LEAST`.
+priv fn chart_height(s: State) -> f32 {
+    let editing = s.row_form.was is .Some(_)
+    // The question has room for its error.
+    let wrong = if editing { !s.row_form.deleting && !s.row_form.fields.error.is_empty() } else { !s.entry_form.error.is_empty() }
+    let lines = (if wrong { 1.0 } else { 0.0 }) + (if s.notice.is_empty() { 0.0 } else { 1.0 }) + (if s.warning.is_empty() { 0.0 } else { 1.0 })
+    std.f32.max(CHART_HEIGHT - (if editing { EDIT_HEIGHT - ENTRY_HEIGHT } else { 0.0 }) - lines * ERROR_HEIGHT, PLOT_LEAST)
 }
 
 /// How many transactions are dated after today, which the balance counts and the chart does not.
@@ -181,14 +248,45 @@ priv fn later(statement: ledger.Statement, today: Option<ledger.Day>) -> u64 {
 }
 
 priv fn entry_form(f: EntryForm, k: Look, mut v: ui.View<Msg>) {
-    v.row("entry", ui.Box { gap: 10.0, align: .End }) { mut v =>
-        labelled(mut v, "day", Field { caption: "Date", hint: "YYYY-MM-DD", value: f.day.clone(), width: .Fixed(110.0) }, k, .SubmitEntry) { move text => .EntryDay(move text) }
-        labelled(mut v, "name", Field { caption: "Payee or name", hint: "Corner Coffee", value: f.name.clone() }, k, .SubmitEntry) { move text => .EntryName(move text) }
-        labelled(mut v, "amount", Field { caption: "Amount, USD", hint: "0.00", value: f.amount.clone(), width: .Fixed(110.0) }, k, .SubmitEntry) { move text => .EntryAmount(move text) }
-        ui.kit.segments(mut v, "flow", [flow_text(.Outflow), flow_text(.Inflow)], if f.flow is .Outflow { 0 } else { 1 }, 170.0, k.theme) { i => .EntryFlow(if i == 0 { .Outflow } else { .Inflow }) }
-        button(mut v, "add", "Add", true, k, .SubmitEntry)
+    v.row("entry", ui.Box { min_h: ENTRY_HEIGHT, gap: 10.0, align: .End }) { mut v =>
+        entry_fields(f, .SubmitEntry, k, mut v, { move text => .EntryDay(move text) }, { move text => .EntryName(move text) }, { move text => .EntryAmount(move text) }, { flow => .EntryFlow(flow) })
+        button(mut v, "add", "Add", .Main, k, .SubmitEntry)
     }
     if !f.error.is_empty() { v.text("entry_error", f.error, v.style(ink(k.warn, 13.0))) }
+}
+
+/// The fields of a transaction, new or not. Enter in any of them sends `enter`.
+priv fn entry_fields(
+    f: EntryForm, enter: Msg, k: Look, mut v: ui.View<Msg>,
+    day: |move str| -> Msg, name: |move str| -> Msg, amount: |move str| -> Msg, flow: |ledger.Flow| -> Msg,
+) {
+    labelled(mut v, "day", Field { caption: "Date", hint: "YYYY-MM-DD", value: f.day.clone(), width: .Fixed(110.0) }, k, enter, day)
+    labelled(mut v, "name", Field { caption: "Payee or name", hint: "Corner Coffee", value: f.name.clone() }, k, enter, name)
+    labelled(mut v, "amount", Field { caption: "Amount, USD", hint: "0.00", value: f.amount.clone(), width: .Fixed(110.0) }, k, enter, amount)
+    ui.kit.segments(mut v, "flow", [flow_text(.Outflow), flow_text(.Inflow)], if f.flow is .Outflow { 0 } else { 1 }, 170.0, k.theme) { i => flow(if i == 0 { .Outflow } else { .Inflow }) }
+}
+
+/// Takes the place of the form for new transactions, above the list, so that no filter, page or
+/// scrolling can hide it.
+priv fn row_form(r: RowForm, was: ledger.Transaction, k: Look, mut v: ui.View<Msg>) {
+    if r.deleting {
+        let text = "Delete “${was.name}”, ${money_text(was.amount)} on ${day_text(was.day)}?"
+        confirm(mut v, "edit", Question { text, label: "Delete transaction", error: r.fields.error.clone() }, k, .DeleteRow, .KeepRow)
+        return
+    }
+    let room = EDIT_HEIGHT + if r.fields.error.is_empty() { 0.0 } else { ERROR_HEIGHT }
+    v.col("edit", ui.Box { min_h: room, gap: 10.0 }) { mut v =>
+        v.text("title", "Edit transaction", v.style(strong(k.text, 15.0)))
+        v.row("entry", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            entry_fields(r.fields, .SubmitRow, k, mut v, { move text => .RowDay(move text) }, { move text => .RowName(move text) }, { move text => .RowAmount(move text) }, { flow => .RowFlow(flow) })
+        }
+        if !r.fields.error.is_empty() { v.text("error", r.fields.error, v.style(ink(k.warn, 13.0))) }
+        v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+            button(mut v, "save", "Save", .Main, k, .SubmitRow)
+            button(mut v, "cancel", "Cancel", .Plain, k, .CloseRow)
+            button(mut v, "delete", "Delete", .Plain, k, .AskDeleteRow)
+        }
+    }
 }
 
 priv fn transactions(s: State, statement: ledger.Statement, matching: [u64], k: Look, mut v: ui.View<Msg>) {
@@ -196,7 +294,9 @@ priv fn transactions(s: State, statement: ledger.Statement, matching: [u64], k: 
     let quiet = v.style(ink(k.quiet, 12.0))
     let out = v.style(figures(k.text, 12.5))
     let into = v.style(figures(k.gain, 12.5))
-    let row = v.style(ui.Style.plain().with_pad_xy(8.0, 7.0).with_radius(4.0).with_hover_bg(k.text.with_alpha(0.05)))
+    let plain = ui.Style.plain().with_pad_xy(8.0, 7.0).with_radius(4.0).with_hover_bg(k.text.with_alpha(0.05))
+    let row = v.style(plain)
+    let edited = v.style(plain.with_bg(k.accent.with_alpha(0.16)))
     v.scroll("list", ui.Box { h: .Fill }) { mut v =>
         if statement.transactions.is_empty() {
             v.text("none", "No transactions yet. Add the first one above.", quiet)
@@ -205,12 +305,15 @@ priv fn transactions(s: State, statement: ledger.Statement, matching: [u64], k: 
         }
         for n in 0..std.num.min(matching.len(), s.limit) {
             let t: view ledger.Transaction = statement.transactions[matching[n]]
-            v.row_at("row", n, ui.Box { gap: 12.0, align: .Center, style: row }) { mut v =>
+            let chosen = s.row_form.was is .Some(was) && was.id == t.id
+            v.row_at("row", n, ui.Box { gap: 12.0, align: .Center, style: if chosen { edited } else { row } }) { mut v =>
+                v.on_click(.EditRow(t.id))
+                v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${t.name} ${money_text(t.amount)} on ${day_text(t.day)}")
                 v.text_box("date", day_text(t.day), .Fixed(96.0), .Hug, quiet)
                 v.text_box("name", t.name, .Fill, .Hug, text)
                 v.text_box("amount", money_text(t.amount), .Fixed(130.0), .Hug, if t.amount.is_positive() { into } else { out })
             }
         }
-        if matching.len() > s.limit { button(mut v, "more", "Show more", false, k, .ShowMore) }
+        if matching.len() > s.limit { button(mut v, "more", "Show more", .Plain, k, .ShowMore) }
     }
 }

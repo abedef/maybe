@@ -51,6 +51,17 @@ pub fn parse_money(text: str) -> ledger.Amount fails { Mistyped } {
     amount
 }
 
+/// An amount as someone would type it: `1410.00`, or every decimal place of one finer than a cent.
+pub fn typed_money(a: ledger.Amount) -> str {
+    if a.to_units() % 100 != 0 { return a.to_decimal().to_str() }
+    money_text(a).replace("$$", "").replace(",", "")
+}
+
+/// Reads an amount typed over `was`. Left alone it is exactly `was`, even one finer than a cent.
+pub fn parse_edited(text: str, was: ledger.Amount) -> ledger.Amount fails { Mistyped } {
+    if text.trim() == typed_money(was) { was } else { parse_money(text)? }
+}
+
 /// Why digits, points and a minus made no `Amount`.
 priv fn unusable(typed: str) -> str {
     let parts = typed.split(".")
@@ -66,14 +77,24 @@ pub fn parse_day(text: str) -> ledger.Day fails { Mistyped } {
 pub fn refusal_text(r: ledger.Refusal) -> str {
     match r {
         .UnknownAccount { .. } => "That account is not in the ledger.",
+        .UnknownTransaction { .. } => "That transaction is no longer in the ledger.",
         .BlankName => "Type a name.",
         .NoAmount => "The amount has to be more than zero.",
         .BeforeOpening { opened } => "This account opened on ${opened.to_text()}. Use that date or a later one.",
         .FixedBalance { kind } => "${kind_text(kind)} accounts do not take transactions.",
+        .HasTransactions { kind, count } => "This account has ${count_text(count)}, and ${kind_text(kind)} accounts do not take any. Delete them first or choose another kind.",
+        .OpenedTooLate { first } => "This account has a transaction on ${first.to_text()}. Use that date or an earlier one.",
         .TooLarge => "That amount is too large for the ledger.",
         .Unavailable { detail } => detail.clone(),
     }
 }
+
+/// Why something was not deleted.
+pub fn undeleted_text(r: ledger.Refusal) -> str {
+    if r is .TooLarge { "Without it a balance would be too large for the ledger." } else { refusal_text(r) }
+}
+
+pub fn count_text(n: u64) -> str { if n == 1 { "1 transaction" } else { "$n transactions" } }
 
 /// Whether `text` holds `needle`, whatever the case of either.
 pub fn contains_fold(text: str, needle: str) -> bool { std.text.lower(text).contains(std.text.lower(needle)) }

@@ -2,10 +2,11 @@ namespace db
 
 /// Reads the whole file into a `ledger.Book`, which then does the deciding. Every call reloads:
 /// simple, and quick enough at the size of one person's ledger (see the README for timings).
-priv fn load() -> ledger.Book needs { sql.Db } fails { ledger.Refusal } {
+priv fn load(tx: sql.Tx) -> ledger.Book needs { sql.Db } fails { ledger.Refusal } {
     try {
-        let book = ledger.Book {}
-        for r in sql"SELECT id, name, kind, currency, opening, opened FROM accounts ORDER BY id".query_as<AccountRow>()? {
+        let last = tx.query_one<LastIdsRow>(sql"SELECT account, entry FROM last_ids")?
+        let book = ledger.Book { last_account: last.account, last_transaction: last.entry }
+        for r in tx.query_as<AccountRow>(sql"SELECT id, name, kind, currency, opening, opened FROM accounts ORDER BY id")? {
             book.accounts.push(ledger.Account {
                 id: ledger.AccountId { n: r.id }
                 name: r.name.clone()
@@ -15,7 +16,7 @@ priv fn load() -> ledger.Book needs { sql.Db } fails { ledger.Refusal } {
                 opened: r.opened.value
             })
         }
-        for r in sql"SELECT id, account_id, day, name, amount FROM entries ORDER BY id".query_as<EntryRow>()? {
+        for r in tx.query_as<EntryRow>(sql"SELECT id, account_id, day, name, amount FROM entries ORDER BY id")? {
             book.transactions.push(ledger.Transaction {
                 id: r.id
                 account: ledger.AccountId { n: r.account_id }
@@ -25,30 +26,106 @@ priv fn load() -> ledger.Book needs { sql.Db } fails { ledger.Refusal } {
             })
         }
         book
-    } catch { e => fail .Unavailable { detail: "The ledger file could not be read: ${std.text.show(e)}" } }
+    } catch { e => fail unread(e) }
+}
+
+priv fn unread(e: sql.Error) -> ledger.Refusal {
+    .Unavailable { detail: "The ledger file could not be read: ${std.text.show(e)}" }
 }
 
 priv fn unwritten(e: sql.Error) -> ledger.Refusal {
     .Unavailable { detail: "The ledger file could not be written: ${std.text.show(e)}" }
 }
 
-/// A ledger in whatever database is provided, which `prepare` must have been run on. A change is
-/// one INSERT, so it is in the file in full or not at all.
+/// The ledger as it is at one moment.
+priv fn book() -> ledger.Book needs { sql.Db } fails { ledger.Refusal } {
+    settled(sql.tx { tx => try load(tx) } catch { e => fail unread(e) })?
+}
+
+priv fn settled<T>(move r: Result<T, ledger.Refusal>) -> T fails { ledger.Refusal } {
+    match move r { .Ok(done) => done, .Err(why) => fail why }
+}
+
+/// A ledger in whatever database is provided, which `prepare` must have been run on. A change is one
+/// transaction that holds the file's write lock from before it reads: what was decided is still true
+/// when it is written, and it is in the file in full or not at all. A refusal comes out of the
+/// transaction as a value, before anything was written; only trouble with the file rolls back.
 pub layer Sqlite: ledger.Ledger needs { sql.Db } {
-    fn overview() -> ledger.Overview fails { ledger.Refusal } { load()?.overview()? }
+    fn overview() -> ledger.Overview fails { ledger.Refusal } { book()?.overview()? }
     fn statement(account: ledger.AccountId, until: ledger.Day, days: u64) -> ledger.Statement fails { ledger.Refusal } {
-        load()?.statement(account, until, days)?
+        book()?.statement(account, until, days)?
     }
     fn create_account(account: ledger.NewAccount) -> ledger.Account fails { ledger.Refusal } {
-        let book = load()?
-        let a = book.create_account(account)?
-        sql"INSERT INTO accounts (id, name, kind, currency, opening, opened) VALUES (${a.id.n}, ${a.name}, ${kind_name(a.kind)}, ${a.currency}, ${a.opening.to_units()}, ${a.opened.to_number()})".exec() catch { e => fail unwritten(e) }
-        a
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.create_account(account)?
+            }
+            if made is .Ok(a) {
+                tx.exec(sql"INSERT INTO accounts (id, name, kind, currency, opening, opened) VALUES (${a.id.n}, ${a.name}, ${kind_name(a.kind)}, ${a.currency}, ${a.opening.to_units()}, ${a.opened.to_number()})")?
+                tx.exec(sql"UPDATE last_ids SET account = ${a.id.n}")?
+            }
+            made
+        } catch { e => fail unwritten(e) })?
+    }
+    fn edit_account(account: ledger.EditedAccount) -> ledger.Account fails { ledger.Refusal } {
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.edit_account(account)?
+            }
+            if made is .Ok(a) {
+                tx.exec(sql"UPDATE accounts SET name = ${a.name}, kind = ${kind_name(a.kind)}, opening = ${a.opening.to_units()}, opened = ${a.opened.to_number()} WHERE id = ${a.id.n}")?
+            }
+            made
+        } catch { e => fail unwritten(e) })?
+    }
+    fn delete_account(account: ledger.AccountId) -> u64 fails { ledger.Refusal } {
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.delete_account(account)?
+            }
+            if made is .Ok(_) {
+                tx.exec(sql"DELETE FROM entries WHERE account_id = ${account.n}")?
+                tx.exec(sql"DELETE FROM accounts WHERE id = ${account.n}")?
+            }
+            made
+        } catch { e => fail unwritten(e) })?
     }
     fn add_transaction(transaction: ledger.NewTransaction) -> ledger.Transaction fails { ledger.Refusal } {
-        let book = load()?
-        let t = book.add_transaction(transaction)?
-        sql"INSERT INTO entries (id, account_id, day, name, amount) VALUES (${t.id}, ${t.account.n}, ${t.day.to_number()}, ${t.name}, ${t.amount.to_units()})".exec() catch { e => fail unwritten(e) }
-        t
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.add_transaction(transaction)?
+            }
+            if made is .Ok(t) {
+                tx.exec(sql"INSERT INTO entries (id, account_id, day, name, amount) VALUES (${t.id}, ${t.account.n}, ${t.day.to_number()}, ${t.name}, ${t.amount.to_units()})")?
+                tx.exec(sql"UPDATE last_ids SET entry = ${t.id}")?
+            }
+            made
+        } catch { e => fail unwritten(e) })?
+    }
+    fn edit_transaction(transaction: ledger.EditedTransaction) -> ledger.Transaction fails { ledger.Refusal } {
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.edit_transaction(transaction)?
+            }
+            if made is .Ok(t) {
+                tx.exec(sql"UPDATE entries SET day = ${t.day.to_number()}, name = ${t.name}, amount = ${t.amount.to_units()} WHERE id = ${t.id}")?
+            }
+            made
+        } catch { e => fail unwritten(e) })?
+    }
+    fn delete_transaction(transaction: i64) -> ledger.Transaction fails { ledger.Refusal } {
+        settled(sql.tx_write { tx =>
+            let made = try {
+                let book = load(tx)?
+                book.delete_transaction(transaction)?
+            }
+            if made is .Ok(t) { tx.exec(sql"DELETE FROM entries WHERE id = ${t.id}")? }
+            made
+        } catch { e => fail unwritten(e) })?
     }
 }

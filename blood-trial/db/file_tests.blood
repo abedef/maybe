@@ -8,7 +8,7 @@ test "everything is still there after the file is closed and opened again" {
         let path = "${dir.path()}/nested/ledger.db"
         let today = day("2026-12-23")
         let before = provide { sql.sqlite.Open(path, .{}), Sqlite } {
-            assert prepare()? == 1
+            assert prepare()? == migrations().len()
             assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
             ledger.Ledger.create_account(opening("Checking", .Checking, "250", "2026-11-01"))?
             ledger.Ledger.add_transaction(moving(1, "2026-12-02", "Payroll", .Inflow, "1825.5"))?
@@ -61,5 +61,95 @@ test "an unreadable ledger is refused as unavailable, not shown as empty" {
         prepare()?
         sql.exec("INSERT INTO accounts VALUES (1, 'A', 'loan', 'USD', 0, 999999999)", [])?
         assert (try ledger.Ledger.overview()).err() is .Some(ledger.Refusal.Unavailable { .. })
+    }
+}
+
+test "edits, deletes and used ids are still there after the file is closed and opened again" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/ledger.db"
+        let before = provide { sql.sqlite.Open(path, .{}), Sqlite } {
+            prepare()?
+            for name in ["Checking", "Savings", "Newest"] { ledger.Ledger.create_account(opening(name, .Checking, "100", "2026-11-01"))? }
+            for account in [1i64, 1, 2, 3] { ledger.Ledger.add_transaction(moving(account, "2026-12-02", "Pay", .Inflow, "10"))? }
+            ledger.Ledger.edit_transaction(changed(1, "2026-12-03", "Payroll", .Outflow, "25.5"))?
+            ledger.Ledger.edit_account(became(2, "Rainy day", .Savings, "300", "2026-11-15"))?
+            ledger.Ledger.delete_transaction(2)?
+            // The newest account, with the newest transaction in it.
+            assert ledger.Ledger.delete_account(ledger.AccountId { n: 3 })? == 1
+            all_of()?
+        }
+        provide { sql.sqlite.Open(path, .{}), Sqlite } {
+            assert prepare()? == 0
+            assert all_of()? == before
+            assert before.0.accounts[0].balance == amount("74.5") && before.0.accounts[1].account.name == "Rainy day"
+            assert sql.scalar<i64>("SELECT count(*) FROM entries", [])? == 2
+            assert ledger.Ledger.create_account(opening("Later", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 4 }
+            assert ledger.Ledger.add_transaction(moving(4, "2026-12-02", "x", .Inflow, "1"))?.id == 5
+        }
+    }
+}
+
+test "a file from before ids were counted keeps its data and goes on from its highest ids" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/ledger.db"
+        provide { sql.sqlite.Open(path, .{}) } {
+            assert sql.migrate(migrations().slice(0, 1))? == 1
+            for q in [
+                "INSERT INTO accounts VALUES (1, 'Checking', 'checking', 'USD', 1000000, 20000)",
+                "INSERT INTO accounts VALUES (2, 'Card', 'credit_card', 'USD', 300000, 20000)",
+                "INSERT INTO entries VALUES (1, 1, 20010, 'Pay', 500000)",
+                "INSERT INTO entries VALUES (2, 2, 20011, 'Shoes', -200000)",
+                "INSERT INTO entries VALUES (3, 1, 20012, 'Rent', -700000)",
+            ] { let _ = sql.exec(q, [])? }
+        }
+        provide { sql.sqlite.Open(path, .{}), Sqlite } {
+            assert prepare()? == migrations().len() - 1
+            let o = ledger.Ledger.overview()?
+            assert [(s.account.name.clone(), s.balance) for s in o.accounts] == [("Checking", amount("80")), ("Card", amount("50"))]
+            ledger.Ledger.delete_transaction(3)?
+            ledger.Ledger.delete_account(ledger.AccountId { n: 2 })?
+            assert ledger.Ledger.create_account(opening("New", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 3 }
+            assert ledger.Ledger.add_transaction(moving(3, "2026-12-02", "x", .Inflow, "1"))?.id == 4
+        }
+        // The highest ids count, not how many rows there are.
+        provide { sql.sqlite.Memory, Sqlite } {
+            sql.migrate(migrations().slice(0, 1))?
+            sql.exec("INSERT INTO accounts VALUES (7, 'Alone', 'checking', 'USD', 0, 20000)", [])?
+            sql.exec("INSERT INTO entries VALUES (9, 7, 20010, 'Pay', 1)", [])?
+            prepare()?
+            assert ledger.Ledger.create_account(opening("New", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 8 }
+            assert ledger.Ledger.add_transaction(moving(8, "2026-12-02", "x", .Inflow, "1"))?.id == 10
+        }
+        // An old file with nothing in it starts from one.
+        provide { sql.sqlite.Memory, Sqlite } {
+            sql.migrate(migrations().slice(0, 1))?
+            prepare()?
+            assert ledger.Ledger.create_account(opening("New", .Checking, "0", "2026-11-01"))?.id == ledger.AccountId { n: 1 }
+        }
+    }
+}
+
+test "a change that fails half-way leaves the file as it was" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        prepare()?
+        ledger.Ledger.create_account(opening("Checking", .Checking, "100", "2026-11-01"))?
+        ledger.Ledger.add_transaction(moving(1, "2026-12-02", "Pay", .Inflow, "10"))?
+        let before = all_of()?
+        // The transactions can be deleted, and then the account can not.
+        sql.exec("CREATE TABLE pins (account INTEGER REFERENCES accounts(id))", [])?
+        sql.exec("INSERT INTO pins VALUES (1)", [])?
+        assert (try ledger.Ledger.delete_account(ledger.AccountId { n: 1 })).err() is .Some(ledger.Refusal.Unavailable { .. })
+        assert all_of()? == before
+        // The row can be written, and then its id can not be counted.
+        sql.exec("DROP TABLE last_ids", [])?
+        sql.exec("CREATE TABLE last_ids (account INTEGER CHECK (account < 2), entry INTEGER CHECK (entry < 2))", [])?
+        sql.exec("INSERT INTO last_ids VALUES (1, 1)", [])?
+        assert (try ledger.Ledger.create_account(opening("Second", .Checking, "0", "2026-11-01"))).err() is .Some(ledger.Refusal.Unavailable { .. })
+        assert (try ledger.Ledger.add_transaction(moving(1, "2026-12-02", "x", .Inflow, "1"))).err() is .Some(ledger.Refusal.Unavailable { .. })
+        assert all_of()? == before
     }
 }

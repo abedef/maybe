@@ -13,7 +13,19 @@ pub layer Ledger.Memory(move start: Book): Ledger {
     fn create_account(account: NewAccount) -> Account fails { Refusal } {
         book.with_mutex { b => b.create_account(account)? }
     }
+    fn edit_account(account: EditedAccount) -> Account fails { Refusal } {
+        book.with_mutex { b => b.edit_account(account)? }
+    }
+    fn delete_account(account: AccountId) -> u64 fails { Refusal } {
+        book.with_mutex { b => b.delete_account(account)? }
+    }
     fn add_transaction(transaction: NewTransaction) -> Transaction fails { Refusal } {
         book.with_mutex { b => b.add_transaction(transaction)? }
+    }
+    fn edit_transaction(transaction: EditedTransaction) -> Transaction fails { Refusal } {
+        book.with_mutex { b => b.edit_transaction(transaction)? }
+    }
+    fn delete_transaction(transaction: i64) -> Transaction fails { Refusal } {
+        book.with_mutex { b => b.delete_transaction(transaction)? }
     }
 }

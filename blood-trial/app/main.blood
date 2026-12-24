@@ -92,7 +92,18 @@ priv fn shoot_all(dir: str, day: ledger.Day) -> u8 needs { ui.WindowHost, ledger
     act(mut s, .OpenAccountForm, day, mut cmds)
     act(mut s, .AccountKind(.CreditCard), day, mut cmds)
     let form = shoot(s, "$dir/form.png")
-    if light && dark && form { return 0 }
+    act(mut s, .CloseAccountForm, day, mut cmds)
+    act(mut s, .Filter(""), day, mut cmds)
+    act(mut s, .EditRow(RENT), day, mut cmds)
+    let edit = shoot(s, "$dir/edit.png")
+    act(mut s, .AskDeleteRow, day, mut cmds)
+    let delete = shoot(s, "$dir/delete.png")
+    act(mut s, .CloseRow, day, mut cmds)
+    act(mut s, .EditAccount, day, mut cmds)
+    let account = shoot(s, "$dir/account.png")
+    act(mut s, .AskDeleteAccount, day, mut cmds)
+    let delete_account = shoot(s, "$dir/delete-account.png")
+    if light && dark && form && edit && delete && account && delete_account { return 0 }
     std.sys.Stdio.eprintln("maybe: could not draw the window into $dir")
     1
 }

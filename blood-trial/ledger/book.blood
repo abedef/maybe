@@ -2,17 +2,30 @@ namespace ledger
 
 /// A whole ledger in memory. It makes every decision, so each place a ledger is kept gives the
 /// same answers and refusals.
+@derive(Eq, Show)
 pub struct Book {
     pub accounts: Vec<Account> = []
     /// In the order recorded, which is the order of their ids.
     pub transactions: Vec<Transaction> = []
+    /// The highest ids ever given out. What had them may be gone, so the lists cannot say.
+    pub last_account: i64 = 0
+    pub last_transaction: i64 = 0
 }
 
-pub fn Book.account(b: Book, id: AccountId) -> view Account fails { Refusal } {
+pub fn Book.account(b: Book, id: AccountId) -> view Account fails { Refusal } { b.accounts[b.account_at(id)?] }
+
+priv fn Book.account_at(b: Book, id: AccountId) -> u64 fails { Refusal } {
     for i in 0..b.accounts.len() {
-        if b.accounts[i].id == id { return b.accounts[i] }
+        if b.accounts[i].id == id { return i }
     }
     fail .UnknownAccount { account: id }
+}
+
+priv fn Book.transaction_at(b: Book, id: i64) -> u64 fails { Refusal } {
+    for i in 0..b.transactions.len() {
+        if b.transactions[i].id == id { return i }
+    }
+    fail .UnknownTransaction { transaction: id }
 }
 
 pub fn Book.overview(b: Book) -> Overview fails { Refusal } {
@@ -48,11 +61,9 @@ pub fn Book.statement(b: Book, id: AccountId, until: Day, days: u64) -> Statemen
 
 /// Opens an account, or changes nothing.
 pub fn Book.create_account(mut b: Book, new: NewAccount) -> Account fails { Refusal } {
-    let name = new.name.trim()
-    if name.is_empty() { fail .BlankName }
     let account = Account {
-        id: AccountId { n: b.accounts.len().to_i64() + 1 }
-        name
+        id: AccountId { n: b.last_account + 1 }
+        name: named(new.name)?
         kind: new.kind
         currency: CURRENCY.clone()
         opening: new.opening
@@ -63,30 +74,96 @@ pub fn Book.create_account(mut b: Book, new: NewAccount) -> Account fails { Refu
         b.accounts.truncate(b.accounts.len() - 1)
         fail r
     } }
+    b.last_account = account.id.n
     account
+}
+
+/// Changes an account, or changes nothing. Its transactions stay, so it cannot open after the first
+/// of them or become a kind that takes none.
+pub fn Book.edit_account(mut b: Book, edited: EditedAccount) -> Account fails { Refusal } {
+    let at = b.account_at(edited.id)?
+    let name = named(edited.name)?
+    let days = [t.day for t in b.transactions if t.account == edited.id]
+    if !days.is_empty() {
+        if !edited.kind.takes_transactions() { fail .HasTransactions { kind: edited.kind, count: days.len() } }
+        let first = days[0]
+        for day in days { first = std.num.min(first, day) }
+        if edited.opened > first { fail .OpenedTooLate { first } }
+    }
+    let was = b.accounts[at].clone()
+    let account = Account { id: was.id, name, kind: edited.kind, currency: was.currency.clone(), opening: edited.opening, opened: edited.opened }
+    b.accounts[at] = account.clone()
+    let _ = b.check(account) catch { r => {
+        b.accounts[at] = move was
+        fail r
+    } }
+    account
+}
+
+/// Deletes an account and its transactions, or changes nothing. Returns how many transactions went.
+pub fn Book.delete_account(mut b: Book, id: AccountId) -> u64 fails { Refusal } {
+    let _ = b.account_at(id)?
+    let after = b.clone()
+    after.accounts.retain { a => a.id != id }
+    after.transactions.retain { t => t.account != id }
+    // Without a large debt, the net worth can be more than an amount holds.
+    let _ = after.overview()?
+    let gone = b.transactions.len() - after.transactions.len()
+    b = move after
+    gone
 }
 
 /// Records a transaction, or changes nothing.
 pub fn Book.add_transaction(mut b: Book, new: NewTransaction) -> Transaction fails { Refusal } {
     let account = b.account(new.account)?.to_owned()
     if !account.kind.takes_transactions() { fail .FixedBalance { kind: account.kind } }
-    let name = new.name.trim()
-    if name.is_empty() { fail .BlankName }
-    if !new.amount.is_positive() { fail .NoAmount }
-    if new.day < account.opened { fail .BeforeOpening { opened: account.opened } }
-    let transaction = Transaction {
-        id: b.transactions.len().to_i64() + 1
-        account: new.account
-        day: new.day
-        name
-        amount: match new.flow { .Inflow => new.amount, .Outflow => new.amount.neg() }
-    }
+    let transaction = entered(account, b.last_transaction + 1, new.day, new.name, new.flow, new.amount)?
     b.transactions.push(transaction.clone())
     let _ = b.check(account) catch { r => {
         b.transactions.truncate(b.transactions.len() - 1)
         fail r
     } }
+    b.last_transaction = transaction.id
     transaction
+}
+
+/// Changes a transaction, or changes nothing.
+pub fn Book.edit_transaction(mut b: Book, edited: EditedTransaction) -> Transaction fails { Refusal } {
+    let at = b.transaction_at(edited.id)?
+    let was = b.transactions[at].clone()
+    let account = b.account(was.account)?.to_owned()
+    let transaction = entered(account, edited.id, edited.day, edited.name, edited.flow, edited.amount)?
+    b.transactions[at] = transaction.clone()
+    let _ = b.check(account) catch { r => {
+        b.transactions[at] = move was
+        fail r
+    } }
+    transaction
+}
+
+/// Deletes a transaction, or changes nothing. Returns what it was.
+pub fn Book.delete_transaction(mut b: Book, id: i64) -> Transaction fails { Refusal } {
+    let was = b.transactions[b.transaction_at(id)?].clone()
+    let after = b.clone()
+    after.transactions.retain { t => t.id != id }
+    // Without this money out, a later balance can be more than an amount holds.
+    after.check(b.account(was.account)?)?
+    b = move after
+    was
+}
+
+priv fn named(typed: str) -> str fails { Refusal } {
+    let name = typed.trim()
+    if name.is_empty() { fail .BlankName }
+    name
+}
+
+/// A transaction as it is kept, if `account` can have it: the rules adding and editing share.
+priv fn entered(account: Account, id: i64, day: Day, typed: str, flow: Flow, size: Amount) -> Transaction fails { Refusal } {
+    let name = named(typed)?
+    if !size.is_positive() { fail .NoAmount }
+    if day < account.opened { fail .BeforeOpening { opened: account.opened } }
+    Transaction { id, account: account.id, day, name, amount: match flow { .Inflow => size, .Outflow => size.neg() } }
 }
 
 /// Whether every balance the ledger can be asked for still fits.

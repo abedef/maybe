@@ -16,11 +16,13 @@ priv fn open_desk() -> screen.Desk needs { ledger.Ledger } {
     d
 }
 
-/// Replaces what a field holds, a key at a time.
+/// Replaces what a field holds: all of it selected and deleted with one key, then the new text a key at a time.
+/// Deleting a key at a time, as the tests in `screen` do, costs a redraw for every letter and reaches no state
+/// that typing the next text does not.
 priv fn retype(mut d: screen.Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
     assert d.click(field)
-    d.press(.End, ui.Mods {})
-    for _ in 0u64..12 { d.press(.Backspace, ui.Mods {}) }
+    d.press(.Char { ch: 'a' }, ui.Mods { cmd: true })
+    d.press(.Backspace, ui.Mods {})
     for i in 0..text.len() {
         let key: view str = text[i..i + 1]
         d.type_text("$key")
@@ -32,6 +34,12 @@ priv fn add(mut d: screen.Desk, on: str, name: str, size: str, flow: ledger.Flow
     retype(mut d, screen.entry_field("name"), name)
     retype(mut d, screen.entry_field("amount"), size)
     assert d.click(screen.flow_id(flow)) && d.click(screen.add_id())
+    answer_all(mut d)
+}
+
+/// A click and all that comes of it.
+priv fn press(mut d: screen.Desk, id: ui.Id) needs { ledger.Ledger, std.test.Asserts } {
+    assert d.click(id)
     answer_all(mut d)
 }
 
@@ -51,7 +59,7 @@ test "a session survives closing the program" {
         defer std.test.TempDir.close_quiet(move dir)
         let path = "${dir.path()}/ledger.db"
         let before = provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
-            assert db.prepare()? == 1
+            assert db.prepare()? == db.migrations().len()
             let d = open_desk()
             d.type_text("Checking")
             retype(mut d, screen.account_field("opening"), "1000")
@@ -97,13 +105,82 @@ test "a session survives closing the program" {
     }
 }
 
+test "edits and deletes survive closing the program" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("maybe")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/ledger.db"
+        let before = provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            db.prepare()?
+            let d = open_desk()
+            for name in ["Checking", "Card", "Mistake"] {
+                if !d.state.account_form.open { d.press(.Char { ch: 'n' }, ui.Mods { cmd: true }) }
+                retype(mut d, screen.account_field("name"), name)
+                retype(mut d, screen.account_field("opening"), "100")
+                retype(mut d, screen.account_field("opened"), "2026-12-01")
+                assert d.click(screen.create_id())
+                answer_all(mut d)
+                add(mut d, "2026-12-05", "First", "10", .Outflow)
+                add(mut d, "2026-12-06", "Second", "20", .Outflow)
+            }
+            // Mistake is on screen: it goes, with the newest ids in the file.
+            press(mut d, screen.edit_account_id())
+            press(mut d, screen.account_button("delete"))
+            press(mut d, screen.account_button("confirm"))
+            assert d.accounts().len() == 2 && d.text(screen.heading_id().child("account")) == .Some("Card")
+            press(mut d, screen.edit_account_id())
+            assert d.click(screen.kind_id(.CreditCard))
+            press(mut d, screen.account_button("save"))
+            assert d.accounts()[1] == "Card | Credit card, owed | $$130.00"
+
+            press(mut d, screen.account_id(0))
+            press(mut d, screen.row_id(0))
+            press(mut d, screen.row_button("delete"))
+            press(mut d, screen.row_button("confirm"))
+            press(mut d, screen.row_id(0))
+            retype(mut d, screen.row_field("day"), "2026-12-20")
+            retype(mut d, screen.row_field("name"), "Refund")
+            retype(mut d, screen.row_field("amount"), "12.34")
+            assert d.click(screen.row_flow_id(.Inflow))
+            press(mut d, screen.row_button("save"))
+            assert d.rows() == ["Dec 20, 2026 | Refund | $$12.34"] && d.text(screen.balance_id()) == .Some("$$112.34")
+            seen(d)
+        }
+        provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            assert db.prepare()? == 0
+            let d = open_desk()
+            assert seen(d) == before
+            d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+            retype(mut d, screen.account_field("name"), "Later")
+            assert d.click(screen.create_id())
+            answer_all(mut d)
+            add(mut d, "2026-12-23", "Newest", "1", .Inflow)
+            assert d.state.statement is .Some(s) && s.standing.account.id == ledger.AccountId { n: 4 } && s.transactions[0].id == 7
+        }
+    }
+}
+
+test "an answer that leads to another question has that answered at once" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        let s = screen.State.start()
+        for msg in move session(day()) { act(mut s, move msg, day(), mut ui.Cmds.new<screen.Msg>()) }
+        // As another program might, on the same file.
+        ledger.Ledger.delete_account(ledger.AccountId { n: 1 })?
+        ledger.Ledger.create_account(ledger.NewAccount { name: "Other", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })?
+        act(mut s, .Refresh, day(), mut ui.Cmds.new<screen.Msg>())
+        assert s.outbox.is_empty() && s.selected == .Some(ledger.AccountId { n: 2 })
+        assert s.statement is .Some(shown) && shown.standing.account.name == "Other"
+    }
+}
+
 test "the scripted session behind --shoot does what it says" {
     provide { ledger.Ledger.Memory(ledger.Book {}) } {
         let s = screen.State.start()
         for msg in move session(day()) { act(mut s, move msg, day(), mut ui.Cmds.new<screen.Msg>()) }
         let .Some(shown) = s.statement else { assert false; return }
         assert shown.transactions.len() == 3 && screen.money_text(shown.standing.balance) == "$$2,860.75"
-        assert s.outbox.is_empty() && s.entry_form.error == "" && s.account_form.error == ""
+        assert [t.id for t in shown.transactions] == [COFFEE, RENT, 1] && shown.transactions[0].name == "Corner Coffee" && shown.transactions[1].name == "Rent"
+        assert s.outbox.is_empty() && s.entry_form.error == "" && s.account_form.error == "" && s.row_form.was is .None
     }
 }
 

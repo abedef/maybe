@@ -18,8 +18,20 @@ priv layer Kept(at: u64): ledger.Ledger {
     fn create_account(account: ledger.NewAccount) -> ledger.Account fails { ledger.Refusal } {
         settled(on_shelf(at) { mut s => s.changed(try s.book.create_account(account)) })?
     }
+    fn edit_account(account: ledger.EditedAccount) -> ledger.Account fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.edit_account(account)) })?
+    }
+    fn delete_account(account: ledger.AccountId) -> u64 fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.delete_account(account)) })?
+    }
     fn add_transaction(transaction: ledger.NewTransaction) -> ledger.Transaction fails { ledger.Refusal } {
         settled(on_shelf(at) { mut s => s.changed(try s.book.add_transaction(transaction)) })?
+    }
+    fn edit_transaction(transaction: ledger.EditedTransaction) -> ledger.Transaction fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.edit_transaction(transaction)) })?
+    }
+    fn delete_transaction(transaction: i64) -> ledger.Transaction fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.delete_transaction(transaction)) })?
     }
 }
 

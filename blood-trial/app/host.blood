@@ -1,11 +1,13 @@
 /// Between the window and the ledger: carries out what `screen` asked for, and says what day it is.
 namespace app
 
-/// Answers every request `update` left behind. The ledger is in this process and answers in
+/// Answers every request `update` left behind, and those the answers led to. The ledger is in this process and answers in
 /// milliseconds, so this happens between two frames; a slower ledger would need a worker.
 pub fn carry_out(mut s: screen.State, today: ledger.Day, mut cmds: ui.Cmds<screen.Msg>) needs { ledger.Ledger } {
-    for request in move std.mem.take(mut s.outbox) {
-        screen.update(mut s, .Answered(ledger.answer(request, today)), mut cmds)
+    while !s.outbox.is_empty() {
+        for request in move std.mem.take(mut s.outbox) {
+            screen.update(mut s, .Answered(ledger.answer(request, today)), mut cmds)
+        }
     }
 }
 

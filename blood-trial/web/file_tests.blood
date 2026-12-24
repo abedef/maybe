@@ -5,28 +5,45 @@ priv fn some_day(n: i64) -> ledger.Day { ledger.Day.from_number(20_811 + n) ?? l
 /// Names with everything JSON has to escape.
 priv const NAMES: [str; 5] = ["Rent", "It's \"quoted\" \\ here", "Café ünï 日本", "line\nbreak\tand tab", "🚆 train"]
 
-/// A request that is often refused: accounts that do not exist, days before the opening, blank names.
-priv fn draw_request(mut t: std.Tape, accounts: u64) -> ledger.Request {
+/// A request that is often refused: accounts and transactions that do not exist or are gone, days before
+/// the opening, blank names. `accounts` and `transactions` are how many ids have been given out.
+priv fn draw_request(mut t: std.Tape, accounts: u64, transactions: u64) -> ledger.Request {
     let name = if t.pick(12) == 0 { "  " } else { NAMES[t.pick(5)].clone() }
     let amount = ledger.Amount.from_units(t.int_span(-20_000, 90_000_000)) ?? ledger.Amount.ZERO
-    if accounts == 0 || t.pick(5) == 0 {
-        return .CreateAccount(ledger.NewAccount { name, kind: ledger.KINDS[t.pick(6)], opening: amount, opened: some_day(-t.int_span(0, 120)) })
-    }
-    .AddTransaction(ledger.NewTransaction {
-        account: ledger.AccountId { n: t.int_span(1, accounts.to_i64() + 1) }
-        day: some_day(-t.int_span(-3, 130)), name, flow: if t.pick(2) == 0 { .Inflow } else { .Outflow }, amount
-    })
+    let kind = ledger.KINDS[t.pick(6)]
+    let opened = some_day(-t.int_span(0, 120))
+    let day = some_day(-t.int_span(-3, 130))
+    let flow: ledger.Flow = if t.pick(2) == 0 { .Inflow } else { .Outflow }
+    let account = ledger.AccountId { n: t.int_span(1, accounts.to_i64() + 1) }
+    let transaction = t.int_span(1, transactions.to_i64() + 1)
+    let what = t.pick(16)
+    if accounts == 0 || what < 3 { return .CreateAccount(ledger.NewAccount { name, kind, opening: amount, opened }) }
+    if what < 9 { return .AddTransaction(ledger.NewTransaction { account, day, name, flow, amount }) }
+    if what < 11 { return .EditAccount(ledger.EditedAccount { id: account, name, kind, opening: amount, opened }) }
+    if what < 12 { return .DeleteAccount { account, next: .None } }
+    if what < 14 { return .EditTransaction(ledger.EditedTransaction { id: transaction, day, name, flow, amount }) }
+    .DeleteTransaction { transaction }
 }
 
+/// A session of changes, then every account there ever was asked for in full, then one more account and
+/// one transaction in it, whose ids say what the last ids were. Together the replies show all of the book.
 priv fn session(seed: u64) -> Vec<ledger.Reply> needs { ledger.Ledger } {
     let t = std.tape.fresh(seed)
     let out: Vec<ledger.Reply> = []
     let accounts: u64 = 0
-    for _ in 0..t.pick(25) + 1 {
-        let reply = ledger.answer(draw_request(mut t, accounts), some_day(0))
+    let transactions: u64 = 0
+    for _ in 0..t.pick(40) + 1 {
+        let reply = ledger.answer(draw_request(mut t, accounts, transactions), some_day(0))
         if reply is .Created(_) { accounts += 1 }
+        if reply is .Added(_) { transactions += 1 }
         out.push(move reply)
     }
+    for n in 1..=accounts + 1 { out.push(ledger.answer(.Show { account: .Some(ledger.AccountId { n: n.to_i64() }) }, some_day(0))) }
+    let last = ledger.answer(.CreateAccount(ledger.NewAccount { name: "Last", kind: .Checking, opening: ledger.Amount.ZERO, opened: some_day(0) }), some_day(0))
+    if last is .Created(ledger.Snapshot { statement: .Some(s), .. }) {
+        out.push(ledger.answer(.AddTransaction(ledger.NewTransaction { account: s.standing.account.id, day: some_day(0), name: "Last", flow: .Inflow, amount: ledger.Amount.from_units(1) ?? ledger.Amount.ZERO }), some_day(0)))
+    }
+    out.push(move last)
     out
 }
 
@@ -34,6 +51,9 @@ priv fn session(seed: u64) -> Vec<ledger.Reply> needs { ledger.Ledger } {
 // these make their own tapes and name the failing seed.
 test "law: the page's ledger answers as Ledger.Memory does, counts its changes, and survives being stored" {
     let refused: u64 = 0
+    let edited: u64 = 0
+    let deleted: u64 = 0
+    let gaps: u64 = 0
     for seed in 0u64..120 {
         let memory = provide { ledger.Ledger.Memory(ledger.Book {}) } { session(seed) }
         let lent = std.hot.box_new(Shelf {})
@@ -41,13 +61,245 @@ test "law: the page's ledger answers as Ledger.Memory does, counts its changes, 
         let shelf = std.hot.box_into_inner<Shelf>(lent)
         assert (seed, kept.view_of()) == (seed, memory.view_of())
         let changes: u64 = 0
-        for r in kept { if r is .Refused { .. } { refused += 1 } else { changes += 1 } }
+        let created: i64 = 0
+        let added: i64 = 0
+        for r in kept {
+            match r {
+                .Refused { .. } => refused += 1,
+                .Shown(_) => {},
+                .Created(_) => created += 1,
+                .Added(_) => added += 1,
+                .Changed { request: .EditAccount(_) | .EditTransaction(_), .. } => edited += 1,
+                .Changed { .. } => deleted += 1,
+                .SavedUnread { .. } => assert (seed, false) == (seed, true),
+            }
+            if !(r is .Refused { .. } | .Shown(_)) { changes += 1 }
+        }
         assert (seed, shelf.revision) == (seed, changes)
+        // Every id given out is counted, whatever was deleted since.
+        assert (seed, shelf.book.last_account, shelf.book.last_transaction) == (seed, created, added)
+        if shelf.book.accounts.len().to_i64() < created || shelf.book.transactions.len().to_i64() < added { gaps += 1 }
         let back = read_book(write_book(shelf.book))?
+        assert (seed, back == shelf.book) == (seed, true)
         assert (seed, back.accounts.view_of()) == (seed, shelf.book.accounts.view_of())
         assert (seed, back.transactions.view_of()) == (seed, shelf.book.transactions.view_of())
     }
-    assert refused > 100
+    // Every kind of outcome is common, or the law says little.
+    assert refused > 100 && edited > 100 && deleted > 100 && gaps > 60
+}
+
+/// One request answered by the ledger of `shelf`, as a page answers it.
+priv fn asked(mut shelf: Shelf, move request: ledger.Request) -> ledger.Reply {
+    let lent = std.hot.box_new(std.mem.replace(mut shelf, Shelf {}))
+    let reply = provide { Kept(lent) } { ledger.answer(move request, some_day(0)) }
+    shelf = std.hot.box_into_inner<Shelf>(lent)
+    reply
+}
+
+priv fn account_of(n: i64) -> ledger.AccountId { ledger.AccountId { n } }
+
+priv fn money(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+
+/// Two accounts and three transactions, made by a `Book` alone.
+priv fn small_book() -> ledger.Book fails { ledger.Refusal } {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Current", kind: .Checking, opening: money("100"), opened: some_day(-30) })?
+    let _ = b.create_account(ledger.NewAccount { name: "Card", kind: .CreditCard, opening: money("12.5"), opened: some_day(-10) })?
+    let _ = b.add_transaction(ledger.NewTransaction { account: account_of(1), day: some_day(-20), name: "Pay", flow: .Inflow, amount: money("50") })?
+    let _ = b.add_transaction(ledger.NewTransaction { account: account_of(2), day: some_day(-9), name: "Fuel", flow: .Outflow, amount: money("3") })?
+    let _ = b.add_transaction(ledger.NewTransaction { account: account_of(1), day: some_day(-5), name: "Rent", flow: .Outflow, amount: money("70") })?
+    b
+}
+
+test "each change made through the page's ledger is the one a Book makes, and a refused one changes nothing" {
+    let book = small_book()?
+    let shelf = Shelf { book: book.clone() }
+    let edited_account = ledger.EditedAccount { id: account_of(2), name: " Travel card ", kind: .Loan, opening: money("20"), opened: some_day(-12) }
+    let edited_row = ledger.EditedTransaction { id: 2, day: some_day(-8), name: "Diesel", flow: .Inflow, amount: money("4.25") }
+
+    let reply = asked(mut shelf, .EditAccount(edited_account.clone()))
+    let _ = book.edit_account(edited_account)?
+    assert reply is .Changed { request: .EditAccount(_), .. } && shelf.book == book && shelf.revision == 1
+    assert shelf.book.accounts[1].name == "Travel card" && shelf.book.accounts[1].kind is .Loan && shelf.book.accounts[1].opened == some_day(-12)
+
+    let reply = asked(mut shelf, .EditTransaction(edited_row.clone()))
+    let _ = book.edit_transaction(edited_row)?
+    assert reply is .Changed { request: .EditTransaction(_), .. } && shelf.book == book && shelf.revision == 2
+    assert shelf.book.transactions[1] == ledger.Transaction { id: 2, account: account_of(2), day: some_day(-8), name: "Diesel", amount: money("4.25") }
+
+    // Each of the four refused: nothing changes, and there is nothing new to store.
+    for request in [
+        ledger.Request.EditAccount(ledger.EditedAccount { id: account_of(1), name: "Current", kind: .Checking, opening: money("100"), opened: some_day(-19) }),
+        .EditAccount(ledger.EditedAccount { id: account_of(1), name: "Current", kind: .Property, opening: money("100"), opened: some_day(-30) }),
+        .EditTransaction(ledger.EditedTransaction { id: 3, day: some_day(-31), name: "Rent", flow: .Outflow, amount: money("70") }),
+        .EditTransaction(ledger.EditedTransaction { id: 4, day: some_day(-5), name: "Rent", flow: .Outflow, amount: money("70") }),
+        .DeleteTransaction { transaction: 4 },
+        .DeleteAccount { account: account_of(3), next: .None },
+    ] {
+        assert asked(mut shelf, request.clone()) is .Refused { .. } && shelf.book == book && shelf.revision == 2
+    }
+
+    let reply = asked(mut shelf, .DeleteTransaction { transaction: 1 })
+    assert book.delete_transaction(1)?.name == "Pay"
+    assert reply is .Changed { request: .DeleteTransaction { .. }, .. } && shelf.book == book && shelf.revision == 3
+    assert [t.id for t in shelf.book.transactions] == [2i64, 3]
+
+    let reply = asked(mut shelf, .DeleteAccount { account: account_of(1), next: .Some(account_of(2)) })
+    assert book.delete_account(account_of(1))? == 1
+    assert reply is .Changed { request: .DeleteAccount { .. }, .. } && shelf.book == book && shelf.revision == 4
+    assert [a.id.n for a in shelf.book.accounts] == [2i64] && [t.id for t in shelf.book.transactions] == [2i64]
+    // What is gone is refused from then on, and the ids it had are still counted.
+    assert asked(mut shelf, .DeleteAccount { account: account_of(1), next: .None }) is .Refused { why: .UnknownAccount { .. }, .. }
+    assert asked(mut shelf, .DeleteTransaction { transaction: 3 }) is .Refused { why: .UnknownTransaction { .. }, .. }
+    assert shelf.revision == 4 && shelf.book.last_account == 2 && shelf.book.last_transaction == 3
+}
+
+test "an id is never given out again, after a delete, after being stored, and after both" {
+    let shelf = Shelf { book: small_book()? }
+    // The newest of each goes, so counting what is left would give their ids out again.
+    assert asked(mut shelf, .DeleteTransaction { transaction: 3 }) is .Changed { .. }
+    assert asked(mut shelf, .DeleteAccount { account: account_of(2), next: .None }) is .Changed { .. }
+    let text = write_book(shelf.book)
+    assert text.starts_with(r#"{"version":2,"last_account":2,"last_transaction":3,"accounts":[{"id":1,"#)
+    let back = Shelf { book: read_book(text)? }
+    assert back.book == shelf.book && back.book.last_account == 2 && back.book.last_transaction == 3
+    for from in [shelf.book.clone(), back.book.clone()] {
+        let s = Shelf { book: from.clone() }
+        let created = asked(mut s, .CreateAccount(ledger.NewAccount { name: "Next", kind: .Savings, opening: ledger.Amount.ZERO, opened: some_day(-1) }))
+        assert created is .Created(_) && [a.id.n for a in s.book.accounts] == [1i64, 3]
+        let added = asked(mut s, .AddTransaction(ledger.NewTransaction { account: account_of(3), day: some_day(0), name: "In", flow: .Inflow, amount: money("1") }))
+        assert added is .Added(_) && [t.id for t in s.book.transactions] == [1i64, 4]
+        // Stored and read again, the gaps are still there.
+        let again = read_book(write_book(s.book))?
+        assert again == s.book && again.last_account == 3 && again.last_transaction == 4
+    }
+    // With everything deleted the lists say nothing, and the ids still go on from the last.
+    let none = Shelf { book: small_book()? }
+    for n in [1i64, 2] { assert asked(mut none, .DeleteAccount { account: account_of(n), next: .None }) is .Changed { .. } }
+    let text = write_book(none.book)
+    assert text == r#"{"version":2,"last_account":2,"last_transaction":3,"accounts":[],"transactions":[]}"#
+    let back = Shelf { book: read_book(text)? }
+    let _ = asked(mut back, .CreateAccount(ledger.NewAccount { name: "Next", kind: .Savings, opening: ledger.Amount.ZERO, opened: some_day(-1) }))
+    let _ = asked(mut back, .AddTransaction(ledger.NewTransaction { account: account_of(3), day: some_day(0), name: "In", flow: .Inflow, amount: money("1") }))
+    assert [a.id.n for a in back.book.accounts] == [3i64] && [t.id for t in back.book.transactions] == [4i64]
+}
+
+/// What a page stored before there was editing and deleting: `small_book` as version 1 wrote it.
+priv const OLD: str = r#"{"version":1,"accounts":[{"id":1,"name":"Current","kind":"checking","currency":"USD","opening":"100.0000","opened":"2026-11-24"},{"id":2,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],"transactions":[{"id":1,"account":1,"day":"2026-12-04","name":"Pay","amount":"50.0000"},{"id":2,"account":2,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"},{"id":3,"account":1,"day":"2026-12-19","name":"Rent","amount":"-70.0000"}]}"#
+
+test "a ledger stored before there were last ids is still read, with the largest ids as the last" {
+    let book = small_book()?
+    let old = read_book(OLD)?
+    assert old == book && old.last_account == 2 && old.last_transaction == 3
+    // It is written out as the format is now, and differs from the old text only in what was added.
+    let now = write_book(old)
+    assert now.replace(r#""version":2,"last_account":2,"last_transaction":3,"#, r#""version":1,"#) == OLD
+    // With nothing in it, the last ids are 0.
+    let empty = read_book(r#"{"version":1,"accounts":[],"transactions":[]}"#)?
+    assert empty == ledger.Book {} && write_book(empty) == r#"{"version":2,"last_account":0,"last_transaction":0,"accounts":[],"transactions":[]}"#
+    // Version 1 could not delete, so a gap in its ids is still no ledger, and last ids in it count for nothing.
+    for (from, to, why) in [
+        (r#"{"id":2,"name""#, r#"{"id":3,"name""#, "account 3 is out of order"),
+        (r#"{"id":3,"account""#, r#"{"id":4,"account""#, "transaction 4 is out of order"),
+        (r#"{"id":2,"account""#, r#"{"id":1,"account""#, "transaction 1 is out of order"),
+        (r#"{"id":2,"name""#, r#"{"id":1,"name""#, "account 1 is out of order"),
+        (r#""account":2"#, r#""account":3"#, "transaction 2"),
+    ] {
+        assert OLD.contains(from)
+        assert (try read_book(OLD.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+    let odd = read_book(OLD.replace(r#""version":1,"#, r#""version":1,"last_account":9,"last_transaction":1,"#))?
+    assert odd == book
+}
+
+/// A ledger with gaps: accounts 2, 3, 5, 8 and 9 of nine, transactions 2, 4, 5, 7 and 9 of eleven.
+priv fn gapped() -> str {
+    let accounts = [(2i64, "checking"), (3, "savings"), (5, "credit_card"), (8, "loan"), (9, "investment")]
+    let a = ["{\"id\":$id,\"name\":\"A$id\",\"kind\":\"$kind\",\"currency\":\"USD\",\"opening\":\"1.0000\",\"opened\":\"2026-12-01\"}" for (id, kind) in accounts]
+    let t = ["{\"id\":$id,\"account\":$account,\"day\":\"2026-12-02\",\"name\":\"T$id\",\"amount\":\"2.0000\"}" for (id, account) in [(2i64, 9i64), (4, 2), (5, 5), (7, 8), (9, 3)]]
+    "{\"version\":2,\"last_account\":9,\"last_transaction\":11,\"accounts\":[${std.text.join(a, ",")}],\"transactions\":[${std.text.join(t, ",")}]}"
+}
+
+test "a stored ledger with gaps in its ids is read, and every transaction finds its account" {
+    let text = gapped()
+    let b = read_book(text)?
+    assert [a.id.n for a in b.accounts] == [2i64, 3, 5, 8, 9] && [(t.id, t.account.n) for t in b.transactions] == [(2i64, 9i64), (4, 2), (5, 5), (7, 8), (9, 3)]
+    assert b.last_account == 9 && b.last_transaction == 11 && write_book(b) == text
+    assert [s.balance for s in b.overview()?.accounts] == [money("3"), money("3"), money("-1"), money("-1"), money("3")]
+    // The last ids may be the largest ids there are, or anything above.
+    let tight = read_book(text.replace(r#""last_transaction":11"#, r#""last_transaction":9"#))?
+    assert tight.last_transaction == 9 && tight.transactions == b.transactions
+    let loose = read_book(text.replace(r#""last_account":9"#, r#""last_account":4000"#))?
+    assert loose.last_account == 4000 && loose.accounts == b.accounts
+    let most = read_book(text.replace(r#""last_account":9"#, r#""last_account":9223372036854775806"#).replace(r#""last_transaction":11"#, r#""last_transaction":9223372036854775806"#))?
+    assert most.last_account == std.i64.MAX - 1 && most.last_transaction == std.i64.MAX - 1
+    // An account that is not there, between, below and above the ones that are.
+    for missing in [1i64, 4, 6, 7, 10, 0, -2] {
+        let bad = text.replace(r#"{"id":5,"account":5,"#, "{\"id\":5,\"account\":$missing,")
+        assert bad != text && (try read_book(bad)).err() == .Some(Unreadable { why: "transaction 5" })
+    }
+    // And each one that is there, from every transaction.
+    for id in [2i64, 3, 5, 8, 9] {
+        let moved = read_book(text.replace(r#"{"id":5,"account":5,"#, "{\"id\":5,\"account\":$id,"))?
+        assert moved.transactions[2].account == account_of(id)
+    }
+    assert account_at(b.accounts, 2) == .Some(0) && account_at(b.accounts, 9) == .Some(4) && account_at(b.accounts, 5) == .Some(2)
+    assert account_at([], 1) is .None
+}
+
+test "a stored ledger whose ids repeat, go backwards or pass the stored last id is refused, and says where" {
+    let text = gapped()
+    for (from, to, why) in [
+        // An id used twice.
+        (r#"{"id":3,"name""#, r#"{"id":2,"name""#, "account 2 is out of order"),
+        (r#"{"id":9,"name""#, r#"{"id":8,"name""#, "account 8 is out of order"),
+        (r#"{"id":4,"account""#, r#"{"id":2,"account""#, "transaction 2 is out of order"),
+        (r#"{"id":9,"account""#, r#"{"id":7,"account""#, "transaction 7 is out of order"),
+        // Ids that go backwards, or do not start above 0.
+        (r#"{"id":5,"name""#, r#"{"id":1,"name""#, "account 1 is out of order"),
+        (r#"{"id":5,"account""#, r#"{"id":3,"account""#, "transaction 3 is out of order"),
+        (r#"{"id":2,"name""#, r#"{"id":0,"name""#, "account 0 is out of order"),
+        (r#"{"id":2,"name""#, r#"{"id":-1,"name""#, "account -1 is out of order"),
+        (r#"{"id":2,"account""#, r#"{"id":0,"account""#, "transaction 0 is out of order"),
+        (r#"{"id":2,"account""#, r#"{"id":-4,"account""#, "transaction -4 is out of order"),
+        // An id the ledger never gave out.
+        (r#""last_account":9"#, r#""last_account":8"#, "account 9 is after the last id, 8"),
+        (r#""last_account":9"#, r#""last_account":0"#, "account 9 is after the last id, 0"),
+        (r#""last_account":9"#, r#""last_account":-9"#, "account 9 is after the last id, -9"),
+        (r#"{"id":9,"name""#, r#"{"id":10,"name""#, "account 10 is after the last id, 9"),
+        (r#""last_transaction":11"#, r#""last_transaction":8"#, "transaction 9 is after the last id, 8"),
+        (r#"{"id":9,"account""#, r#"{"id":12,"account""#, "transaction 12 is after the last id, 11"),
+        // No last ids, or one that leaves no id to give out next.
+        (r#""last_account":9,"#, "", "no last account id"),
+        (r#""last_transaction":11,"#, "", "no last transaction id"),
+        (r#""last_account":9"#, r#""last_account":null"#, "no last account id"),
+        (r#""last_account":9"#, r#""last_account":9223372036854775807"#, "the last account id leaves no room for another"),
+        (r#""last_transaction":11"#, r#""last_transaction":9223372036854775807"#, "the last transaction id leaves no room for another"),
+        (r#""version":2"#, r#""version":3"#, "version 3 of the format"),
+    ] {
+        assert text.contains(from)
+        assert (try read_book(text.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+    for (from, to) in [(r#""last_account":9"#, r#""last_account":"9""#), (r#""last_transaction":11"#, r#""last_transaction":1.5"#), (r#""last_account":9"#, r#""last_account":9223372036854775808"#)] {
+        assert (try read_book(text.replace(from, to))).is_err()
+    }
+    // With nothing in it, a last id still cannot be below 0.
+    let none = r#"{"version":2,"last_account":0,"last_transaction":0,"accounts":[],"transactions":[]}"#
+    assert read_book(none)? == ledger.Book {}
+    assert (try read_book(none.replace(r#""last_account":0"#, r#""last_account":-1"#))).err() == .Some(Unreadable { why: "account 0 is after the last id, -1" })
+    assert (try read_book(none.replace(r#""last_transaction":0"#, r#""last_transaction":-1"#))).err() == .Some(Unreadable { why: "transaction 0 is after the last id, -1" })
+}
+
+test "a last id that leaves no room for another is refused in a ledger with nothing in it too" {
+    let empty = write_book(ledger.Book {})
+    assert empty == r#"{"version":2,"last_account":0,"last_transaction":0,"accounts":[],"transactions":[]}"#
+    for what in ["account", "transaction"] {
+        let full = empty.replace("\"last_$what\":0", "\"last_$what\":9223372036854775807")
+        assert full != empty && (try read_book(full)).err() == .Some(Unreadable { why: "the last $what id leaves no room for another" })
+        // One before it is read: see the README for what that leaves.
+        let most = read_book(empty.replace("\"last_$what\":0", "\"last_$what\":9223372036854775806"))?
+        assert std.num.max(most.last_account, most.last_transaction) == std.i64.MAX - 1 && most.accounts.is_empty() && most.transactions.is_empty()
+    }
 }
 
 test "the demo ledger keeps the rules a stored ledger has to keep" {
@@ -60,6 +312,13 @@ test "the demo ledger keeps the rules a stored ledger has to keep" {
         for t in b.transactions { if t.name.starts_with("Small change") && t.day < first { first = t.day } }
         assert first == if extra == 0 { some_day(0) } else { some_day(-99) }
         assert read_book(write_book(b))?.transactions == b.transactions
+        // The ids run from 1, and the next ones follow the last.
+        assert b.last_account == 4 && b.last_transaction == 52 + extra.to_i64() && read_book(write_book(b))? == b
+        assert [t.id for t in b.transactions] == [n for n in 1..=b.last_transaction]
+        let more = Shelf { book: demo(some_day(0), extra) }
+        let _ = asked(mut more, .CreateAccount(ledger.NewAccount { name: "Fifth", kind: .Savings, opening: ledger.Amount.ZERO, opened: some_day(-1) }))
+        let _ = asked(mut more, .AddTransaction(ledger.NewTransaction { account: account_of(5), day: some_day(0), name: "In", flow: .Inflow, amount: money("1") }))
+        assert more.book.accounts[4].id == account_of(5) && more.book.transactions[more.book.transactions.len() - 1].id == 53 + extra.to_i64()
     }
 }
 
@@ -69,9 +328,14 @@ test "a stored ledger that breaks a rule is refused, and says where" {
     let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(-9), name: "Fuel", flow: .Outflow, amount: ledger.Amount.parse("3")? })?
     let good = write_book(b)
     // What browsers hold today. Changing it needs a new version number.
-    assert good == r#"{"version":1,"accounts":[{"id":1,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],"transactions":[{"id":1,"account":1,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"}]}"#
+    assert good == r#"{"version":2,"last_account":1,"last_transaction":1,"accounts":[{"id":1,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],"transactions":[{"id":1,"account":1,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"}]}"#
+    // What they held before editing and deleting, which is still read and refused as it was. Version 2
+    // now exists, so the version that does not is 3.
+    let old = good.replace(r#""version":2,"last_account":1,"last_transaction":1,"#, r#""version":1,"#)
+    assert old == r#"{"version":1,"accounts":[{"id":1,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],"transactions":[{"id":1,"account":1,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"}]}"#
+    assert read_book(old)? == b
     for (from, to, why) in [
-        (r#""version":1"#, r#""version":2"#, "version 2 of the format"),
+        (r#""version":1"#, r#""version":3"#, "version 3 of the format"),
         (r#"{"id":1,"name""#, r#"{"id":2,"name""#, "account 2 is out of order"),
         (r#"{"id":1,"account""#, r#"{"id":7,"account""#, "transaction 7 is out of order"),
         (r#"{"id":1,"name""#, r#"{"id":0,"name""#, "account 0 is out of order"),
@@ -90,14 +354,27 @@ test "a stored ledger that breaks a rule is refused, and says where" {
         ("Card", "", "account 1"),
         ("12.5000", "922337203685477.5807", "its balances do not fit"),
     ] {
-        assert good.contains(from)
-        assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+        assert old.contains(from)
+        assert (try read_book(old.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+        // The same break in the format as it is now. An id that is not 1 is there refused for passing the last id.
+        if !from.contains("version") && !from.contains("\"id\"") {
+            assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+        }
     }
-    for text in ["", "null", "[]", good.replace("]}", "]")] { assert (try read_book(text)).is_err() }
+    for text in ["", "null", "[]", good.replace("]}", "]"), old.replace("]}", "]")] { assert (try read_book(text)).is_err() }
     for (from, to, why) in [
         (r#""version":1"#, r#""version":0"#, "version 0 of the format"),
         ("Card", " Card", "account 1"),
         ("Fuel", "", "transaction 1"),
+    ] {
+        assert (try read_book(old.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+    for (from, to, why) in [
+        (r#""version":2"#, r#""version":0"#, "version 0 of the format"),
+        ("Card", " Card", "account 1"),
+        ("Fuel", "", "transaction 1"),
+        (r#"{"id":1,"name""#, r#"{"id":2,"name""#, "account 2 is after the last id, 1"),
+        (r#"{"id":1,"account""#, r#"{"id":7,"account""#, "transaction 7 is after the last id, 1"),
     ] {
         assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
     }
@@ -114,7 +391,7 @@ test "a stored ledger whose balance did not fit on some earlier day is refused" 
         assert read_book(good)?.transactions == b.transactions
         let refused = ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(up), name: "up", flow: .Inflow, amount: ledger.Amount.parse("5")? }
         assert some_day(up).to_text() == on && (try b.add_transaction(refused)).err() == .Some(ledger.Refusal.TooLarge)
-        let forged = good.replace("]}", ",{\"id\":2,\"account\":1,\"day\":\"$on\",\"name\":\"up\",\"amount\":\"5.0000\"}]}")
+        let forged = good.replace("]}", ",{\"id\":2,\"account\":1,\"day\":\"$on\",\"name\":\"up\",\"amount\":\"5.0000\"}]}").replace("\"last_transaction\":1", "\"last_transaction\":2")
         assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
     }
 }
@@ -125,7 +402,7 @@ test "a stored ledger whose accounts each fit but whose total does not is refuse
     let second = ledger.NewAccount { name: "Two", kind: .Savings, opening: ledger.Amount.parse("500000000000000")?, opened: some_day(-10) }
     assert (try b.create_account(second)).err() == .Some(ledger.Refusal.TooLarge)
     let good = write_book(b)
-    let forged = good.replace("}],\"transactions\"", "},{\"id\":2,\"name\":\"Two\",\"kind\":\"savings\",\"currency\":\"USD\",\"opening\":\"500000000000000.0000\",\"opened\":\"2026-12-14\"}],\"transactions\"")
+    let forged = good.replace("}],\"transactions\"", "},{\"id\":2,\"name\":\"Two\",\"kind\":\"savings\",\"currency\":\"USD\",\"opening\":\"500000000000000.0000\",\"opened\":\"2026-12-14\"}],\"transactions\"").replace("\"last_account\":1", "\"last_account\":2")
     assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
     // The same second account owing that much is a ledger a `Book` allows: the total is what is refused.
     assert read_book(forged.replace("savings", "loan"))?.accounts.len() == 2

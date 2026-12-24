@@ -63,17 +63,61 @@ pub fn Page.send(mut p: Page, move msg: screen.Msg) {
     give_back(mut p, lent)
 }
 
-/// Shows `book` from now on, as stored under the current revision.
+/// Said when a ledger from elsewhere closes what the user was doing to the one it replaced.
+pub const REPLACED: str = "The ledger was changed somewhere else. What you were editing was closed and not saved."
+
+/// Shows `book` from now on, as stored under the current revision. The page's own changes do not come
+/// this way: `book` is from another tab, a file or the start, and what was being done to the ledger it
+/// replaces is settled by `make_way` first. The same ledger arriving again replaces nothing.
 priv fn Page.begin(mut p: Page, move book: ledger.Book, today: ledger.Day) {
+    if book != p.shelf.book { p.make_way(book) }
     p.shelf.book = move book
     p.stored = p.shelf.revision
     p.today = .Some(today)
-    // The account on screen may not be in this ledger.
-    if p.state.selected is .Some(id) && (try p.shelf.book.account(id)).is_err() {
+    p.send(.Refresh)
+}
+
+/// Readies the window for `next`, which is not the ledger on screen. A form or question about a thing
+/// that exists goes, and `REPLACED` says so: the same id in `next` may be another thing, or the same one
+/// since changed, and its Save or Delete would act on that. A form for a new thing names nothing, so it
+/// stays as typed; `screen` keeps a new transaction's fields apart from the account they are for, so
+/// they go when that account is not in `next`, and would otherwise turn up under another one.
+priv fn Page.make_way(mut p: Page, next: ledger.Book) {
+    let lost = false
+    if p.state.row_form.was is .Some(_) {
+        p.state.row_form = screen.RowForm {}
+        lost = true
+    }
+    if p.state.account_form.was is .Some(_) {
+        // "Cancel" hides the form and leaves the account in it: nothing to say, but nothing to keep either.
+        if p.state.account_form.open { lost = true }
+        p.state.account_form = screen.AccountForm {}
+    }
+    // `screen` opens the form for a first account on a ledger with none, and leaves it to the user to
+    // close. With accounts to show and nothing typed, it would only hide them.
+    let first = p.shelf.book.accounts.is_empty() && !next.accounts.is_empty()
+    if first && !account_typed(p.state) { p.state.account_form = screen.AccountForm {} }
+    if p.state.selected is .Some(id) && (try next.account(id)).is_err() {
+        if entry_typed(p.state) { lost = true }
+        p.state.entry_form = screen.EntryForm {}
         p.state.selected = .None
         p.state.statement = .None
     }
-    p.send(.Refresh)
+    // A warning, not a notice: the answer to the `Refresh` that follows clears a notice.
+    if lost { p.state.warning = REPLACED.clone() }
+}
+
+/// The date `screen` puts in a form's date field by itself.
+priv fn given_day(s: screen.State) -> str { if s.today is .Some(d) { d.to_text() } else { "" } }
+
+/// Whether anything was typed into the form for a new account. A kind is chosen, not typed.
+priv fn account_typed(s: screen.State) -> bool {
+    !s.account_form.name.is_empty() || !s.account_form.opening.is_empty() || s.account_form.opened != given_day(s)
+}
+
+/// Whether anything was typed for a new transaction. An empty date is filled in again by `screen`.
+priv fn entry_typed(s: screen.State) -> bool {
+    !s.entry_form.name.is_empty() || !s.entry_form.amount.is_empty() || (!s.entry_form.day.is_empty() && s.entry_form.day != given_day(s))
 }
 
 /// The most transactions `?rows=` adds to the demo ledger: more would only run the page out of memory.

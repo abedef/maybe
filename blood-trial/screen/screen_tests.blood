@@ -8,8 +8,10 @@ priv fn amount(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger
 /// Answers everything asked so far, as the app does.
 priv fn answer_all(mut d: Desk) needs { ledger.Ledger } {
     let cmds = ui.Cmds.new<Msg>()
-    for request in move std.mem.take(mut d.state.outbox) {
-        update(mut d.state, .Answered(ledger.answer(request, today())), mut cmds)
+    while !d.state.outbox.is_empty() {
+        for request in move std.mem.take(mut d.state.outbox) {
+            update(mut d.state, .Answered(ledger.answer(request, today())), mut cmds)
+        }
     }
     d.settle(move cmds)
 }
@@ -26,7 +28,7 @@ priv fn fill(mut d: Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
     d.type_text(text)
 }
 
-priv fn detail(d: Desk) -> str { d.text(main_id().child("heading").child("detail")) ?? "(absent)" }
+priv fn detail(d: Desk) -> str { d.text(heading_id().child("detail")) ?? "(absent)" }
 
 /// A checking account with three transactions, one of them today, and a card.
 priv fn stocked() -> ledger.Book fails { ledger.Refusal } {
@@ -77,7 +79,7 @@ test "the account kind is chosen by clicking, and a card's balance is money owed
             fill(mut d, account_field("opening"), "100")
             d.press(.Enter, ui.Mods {})
             answer_all(mut d)
-            assert d.text(main_id().child("heading").child("account")) == .Some("Account $i")
+            assert d.text(heading_id().child("account")) == .Some("Account $i")
         }
         let d = opened_desk()
         assert d.accounts() == ["Account 1 | Savings | $$100.00", "Account 2 | Credit card, owed | $$100.00", "Account 4 | Loan, owed | $$100.00", "Account 5 | Property | $$100.00"]
@@ -273,7 +275,7 @@ test "moving to another account leaves the form, the message and the long list b
         d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
         d.type_text("Third")
         click(mut d, create_id())
-        assert d.state.filter == "" && d.text(main_id().child("heading").child("account")) == .Some("Third")
+        assert d.state.filter == "" && d.text(heading_id().child("account")) == .Some("Third")
     }
 }
 
@@ -358,7 +360,8 @@ test "trouble reading the ledger is shown, and goes away when it can be read aga
         d.step()
         assert d.text(main_id().child("notice")) == .Some("The disk is gone.")
         d.state.entry_form = EntryForm { name: "Saved", amount: "1", sent: true }
-        update(mut d.state, .Answered(.SavedUnread { why }), mut ui.Cmds.new<Msg>())
+        let add = ledger.Request.AddTransaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: today(), name: "Saved", flow: .Outflow, amount: amount("1") })
+        update(mut d.state, .Answered(.SavedUnread { request: add, why }), mut ui.Cmds.new<Msg>())
         assert d.state.entry_form.name == "" && d.state.notice == "Your change was saved. The disk is gone."
         update(mut d.state, .Refresh, mut ui.Cmds.new<Msg>())
         answer_all(mut d)

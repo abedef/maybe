@@ -307,3 +307,401 @@ test "the exports for a file reach the same page" {
     assert m > 0 && read_ledger(page, mut stored) == m && std.text.from_utf8_lossy(stored) == write_book(one)
     close_surface(page)
 }
+
+test "editing and deleting by pointer are stored, and a reload goes on from the last ids" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 0, [])
+    t.frame()
+    let .Some(shown) = t.page.state.statement else { assert false; return }
+    let first = shown.transactions[0].id
+    let second = shown.transactions[1].id
+    // A transaction, edited through the form its row opens.
+    t.click(screen.row_id(0))
+    t.fill(screen.row_field("name"), "Edited by hand")
+    t.fill(screen.row_field("amount"), "1.25")
+    t.click(screen.row_flow_id(.Inflow))
+    assert t.stored() == ""
+    t.click(screen.row_button("save"))
+    let edited = t.stored()
+    assert edited.contains("\"id\":$first,\"account\":1,") && edited.contains("\"name\":\"Edited by hand\",\"amount\":\"1.2500\"")
+    assert t.seen()[5] == "Edited by hand $$1.25" && t.seen().len() == 5 + 26 && t.stored() == ""
+    // The next one, deleted after being asked.
+    t.click(screen.row_id(1))
+    t.click(screen.row_button("delete"))
+    assert t.stored() == ""
+    t.click(screen.row_button("confirm"))
+    let deleted = t.stored()
+    assert !deleted.contains("\"id\":$second,\"account\"") && deleted.contains("\"id\":$first,\"account\"")
+    assert deleted.starts_with(r#"{"version":2,"last_account":4,"last_transaction":52,"#) && t.seen().len() == 5 + 25
+    // The account, edited.
+    t.click(screen.edit_account_id())
+    t.fill(screen.account_field("name"), "Main account")
+    t.click(screen.account_button("save"))
+    assert t.stored().contains(r#"{"id":1,"name":"Main account","kind":"checking","#) && t.seen()[1].starts_with("Main account $$")
+    // A refused edit stores nothing: a property takes no transactions.
+    t.click(screen.edit_account_id())
+    t.click(screen.kind_id(.Property))
+    t.click(screen.account_button("save"))
+    assert !t.page.state.account_form.error.is_empty() && t.stored() == ""
+    t.click(screen.account_button("cancel"))
+    // The last account, deleted with nothing in it, and the first with everything in it.
+    t.click(screen.account_id(3))
+    t.click(screen.edit_account_id())
+    t.click(screen.account_button("delete"))
+    t.click(screen.account_button("confirm"))
+    assert t.stored().contains(r#""last_account":4,"last_transaction":52,"#) && t.page.shelf.book.accounts.len() == 3
+    t.click(screen.account_id(0))
+    t.click(screen.edit_account_id())
+    t.click(screen.account_button("delete"))
+    assert t.stored() == ""
+    t.click(screen.account_button("confirm"))
+    let last = t.stored()
+    assert [a.id.n for a in t.page.shelf.book.accounts] == [2i64, 3] && t.page.shelf.book.transactions.len() == 26
+    assert last.starts_with(r#"{"version":2,"last_account":4,"last_transaction":52,"accounts":[{"id":2,"#)
+    assert t.seen().len() == 3 + 6 && t.seen()[1].starts_with("Rainy day savings")
+
+    // After a reload the ledger is the same, and what is made next has an id that nothing had.
+    let again = Tab.open()
+    assert again.page.begin_text(TODAY, 0, std.bytes.of_str(last))
+    assert again.seen() == t.seen() && again.stored() == "" && again.page.shelf.book == t.page.shelf.book
+    again.fill(screen.entry_field("name"), "Interest again")
+    again.fill(screen.entry_field("amount"), "2")
+    again.click(screen.add_id())
+    again.page.send(.OpenAccountForm)
+    again.fill(screen.account_field("name"), "Fresh")
+    let _ = again.event(ui.engine.EV_KEY, 13, 0)
+    let book: view ledger.Book = again.page.shelf.book
+    assert book.transactions[book.transactions.len() - 1].id == 53 && book.transactions[book.transactions.len() - 1].name == "Interest again"
+    assert [a.id.n for a in book.accounts] == [2i64, 3, 5] && again.stored().starts_with(r#"{"version":2,"last_account":5,"last_transaction":53,"#)
+}
+
+test "a stored ledger or a file with an id that repeats or passes the last id changes nothing, and one from before the last ids is read" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 0, [])
+    t.fill(screen.entry_field("name"), "Bookshop")
+    t.fill(screen.entry_field("amount"), "5")
+    t.click(screen.add_id())
+    let good = t.stored()
+    let before = t.seen()
+    let book = t.page.shelf.book.clone()
+    assert good.starts_with(r#"{"version":2,"last_account":4,"last_transaction":53,"#)
+    for (from, to) in [
+        (r#"{"id":2,"account""#, r#"{"id":1,"account""#),
+        (r#"{"id":4,"name""#, r#"{"id":3,"name""#),
+        (r#""last_transaction":53"#, r#""last_transaction":52"#),
+        (r#""last_account":4"#, r#""last_account":3"#),
+        (r#""last_account":4,"#, ""),
+    ] {
+        let bad = good.replace(from, to)
+        assert bad != good && (try read_book(bad)).is_err()
+        assert !t.page.begin_text(TODAY, 0, std.bytes.of_str(bad)) && !t.page.load_text(std.bytes.of_str(bad))
+        assert t.seen() == before && t.stored() == "" && t.page.shelf.book == book
+    }
+    // The same ledger as a page wrote it before there were last ids: read, from storage and from a file.
+    let old = good.replace(r#""version":2,"last_account":4,"last_transaction":53,"#, r#""version":1,"#)
+    assert old.starts_with(r#"{"version":1,"accounts":[{"id":1,"#)
+    let stored = Tab.open()
+    assert stored.page.begin_text(TODAY, 0, std.bytes.of_str(old))
+    assert stored.seen() == before && stored.page.shelf.book == book && stored.stored() == ""
+    // Its next change stores it as the format is now, with the ids going on.
+    stored.fill(screen.entry_field("name"), "Stamps")
+    stored.fill(screen.entry_field("amount"), "1")
+    stored.click(screen.add_id())
+    assert stored.stored().starts_with(r#"{"version":2,"last_account":4,"last_transaction":54,"#)
+    let file = Tab.open()
+    assert file.page.begin_empty(TODAY) && file.page.load_text(std.bytes.of_str(old))
+    assert file.seen() == before && file.stored() == good
+}
+
+test "the form an empty ledger opens goes when a ledger with accounts arrives, unless a name was typed" {
+    let t = Tab.open()
+    assert t.page.begin_empty(TODAY)
+    t.frame()
+    assert t.page.state.account_form.open
+    // Another ledger with nothing in it leaves the form, and what was chosen in it.
+    t.click(screen.kind_id(.CreditCard))
+    assert t.page.begin_text(TODAY, 0, std.bytes.of_str(write_book(ledger.Book {})))
+    t.frame()
+    assert t.page.state.account_form.open && t.page.state.account_form.kind is .CreditCard
+    // So does an empty ledger that is not the same one (another tab deleted its only account), stored or from a file.
+    assert t.page.begin_text(TODAY, 0, std.bytes.of_str(r#"{"version":2,"last_account":1,"last_transaction":0,"accounts":[],"transactions":[]}"#))
+    t.frame()
+    assert t.page.shelf.book != ledger.Book {} && t.page.state.account_form.open && t.page.state.account_form.kind is .CreditCard
+    assert t.page.load_text(std.bytes.of_str(r#"{"version":2,"last_account":2,"last_transaction":0,"accounts":[],"transactions":[]}"#))
+    t.frame()
+    assert t.page.shelf.book.accounts.is_empty() && t.page.state.account_form.open && t.page.state.account_form.kind is .CreditCard
+    assert t.page.begin_text(TODAY, 0, [])
+    t.frame()
+    assert !t.page.state.account_form.open && t.seen().len() == 5 + 26
+    assert t.page.surface.win.rect_of(screen.add_id()) is .Some(_)
+
+    let typing = Tab.open()
+    assert typing.page.begin_empty(TODAY)
+    typing.fill(screen.account_field("name"), "Half a na")
+    assert typing.page.begin_text(TODAY, 0, [])
+    typing.frame()
+    assert typing.page.state.account_form.open && typing.page.state.account_form.name == "Half a na"
+
+    // A form the user opened over a ledger that had accounts stays too, typed in or not.
+    let over = Tab.open()
+    assert over.page.begin_text(TODAY, 0, [])
+    over.page.send(.OpenAccountForm)
+    over.frame()
+    let other = ledger.Book {}
+    let _ = other.create_account(ledger.NewAccount { name: "Only", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })?
+    assert over.page.load_text(std.bytes.of_str(write_book(other)))
+    over.frame()
+    assert over.page.state.account_form.open && over.seen() == ["$$0.00", "Only $$0.00"]
+    // And over a ledger with accounts and no transactions, where a kind was chosen and no name typed:
+    // it is the accounts that count, not what is in them.
+    over.click(screen.kind_id(.Loan))
+    let _ = other.create_account(ledger.NewAccount { name: "Second", kind: .Checking, opening: ledger.Amount.ZERO, opened: day() })?
+    assert over.page.load_text(std.bytes.of_str(write_book(other)))
+    over.frame()
+    assert over.page.state.account_form.open && over.page.state.account_form.kind is .Loan && over.page.state.account_form.name.is_empty()
+    assert over.seen() == ["$$0.00", "Only $$0.00", "Second $$0.00"]
+}
+
+/// The demo ledger under other names: the same ids, on accounts and transactions that are not the same.
+priv fn renamed() -> str { write_book(demo(day(), 0)).replace("Payroll", "Wages").replace("Everyday checking", "Joint account") }
+
+/// A ledger with one account, number 1, and nothing else.
+priv fn only() -> str {
+    let b = ledger.Book {}
+    let _ = try b.create_account(ledger.NewAccount { name: "Only", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })
+    write_book(b)
+}
+
+/// A ledger arrives from another tab, or from a file the user chose.
+priv fn Tab.replace(mut t: Tab, file: bool, text: str) needs { std.test.Asserts } {
+    if file { assert t.page.load_text(std.bytes.of_str(text)) } else { assert t.page.begin_text(TODAY, 0, std.bytes.of_str(text)) }
+    t.frame()
+}
+
+priv fn Tab.shows(mut t: Tab, id: ui.Id) -> bool needs { std.test.Asserts } {
+    t.frame()
+    t.page.surface.win.rect_of(id) is .Some(_)
+}
+
+/// What every Save, Delete and "yes, delete" sends, as if the buttons were still there to press.
+priv fn Tab.press_all(mut t: Tab) needs { std.test.Asserts } {
+    t.page.send(.SubmitRow)
+    t.page.send(.DeleteRow)
+    t.page.send(.SubmitAccount)
+    t.page.send(.DeleteAccount)
+    t.frame()
+}
+
+test "a ledger from another tab or a file closes the transaction being edited, and its Save cannot reach that ledger" {
+    let after = read_book(renamed())?
+    for file in [false, true] {
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        t.click(screen.row_id(0))
+        t.fill(screen.row_field("name"), "STALE")
+        let .Some(was) = t.page.state.row_form.was else { assert false; return }
+        assert was.id == 7 && was.name == "Payroll" && t.shows(screen.row_button("save"))
+        t.replace(file, renamed())
+        assert t.page.state.row_form.was is .None && t.page.state.row_form.fields.name.is_empty()
+        assert !t.shows(screen.row_button("save")) && !t.shows(screen.row_field("name"))
+        assert t.page.state.warning == REPLACED && t.page.state.selected == .Some(ledger.AccountId { n: 1 })
+        // A file is a change to store, another tab's ledger is stored already; then nothing more is.
+        assert t.stored() == (if file { renamed() } else { "" })
+        t.press_all()
+        assert t.page.shelf.book == after && t.stored() == "" && t.seen()[5] == "Wages $$1,825.50"
+        // The notice goes when the user turns to something else.
+        t.click(screen.row_id(0))
+        assert t.page.state.warning.is_empty() && t.page.state.row_form.fields.name == "Wages"
+    }
+}
+
+test "a ledger from another tab or a file closes the account being edited, and its Save cannot reach that ledger" {
+    let after = read_book(renamed())?
+    for file in [false, true] {
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        t.click(screen.edit_account_id())
+        t.fill(screen.account_field("name"), "STALE")
+        assert t.page.state.account_form.was is .Some(_) && t.shows(screen.account_button("save"))
+        t.replace(file, renamed())
+        assert !t.page.state.account_form.open && t.page.state.account_form.was is .None && t.page.state.account_form.name.is_empty()
+        assert !t.shows(screen.account_button("save")) && t.shows(screen.add_id())
+        assert t.page.state.warning == REPLACED
+        assert t.stored() == (if file { renamed() } else { "" })
+        t.press_all()
+        assert t.page.shelf.book == after && t.stored() == "" && t.seen()[1] == "Joint account $$8,791.00"
+
+        // An edit the user had cancelled is nothing to tell them about, and is as far from that ledger.
+        let left = Tab.open()
+        assert left.page.begin_text(TODAY, 0, [])
+        left.click(screen.edit_account_id())
+        left.fill(screen.account_field("name"), "STALE")
+        left.click(screen.account_button("cancel"))
+        left.replace(file, renamed())
+        assert left.page.state.warning.is_empty() && left.page.state.account_form.was is .None
+        let _ = left.stored()
+        left.press_all()
+        assert left.page.shelf.book == after && left.stored() == ""
+    }
+}
+
+test "a ledger from another tab or a file takes back a question about deleting, and its yes cannot reach that ledger" {
+    let after = read_book(renamed())?
+    for file in [false, true] {
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        t.click(screen.row_id(0))
+        t.click(screen.row_button("delete"))
+        assert t.page.state.row_form.deleting && t.shows(screen.row_button("confirm"))
+        t.replace(file, renamed())
+        assert t.page.state.row_form.was is .None && !t.page.state.row_form.deleting && !t.shows(screen.row_button("confirm"))
+        assert t.page.state.warning == REPLACED
+        let _ = t.stored()
+        t.press_all()
+        assert t.page.shelf.book == after && t.stored() == ""
+
+        let a = Tab.open()
+        assert a.page.begin_text(TODAY, 0, [])
+        a.click(screen.edit_account_id())
+        a.click(screen.account_button("delete"))
+        assert a.page.state.account_form.deleting && a.shows(screen.account_button("confirm"))
+        a.replace(file, renamed())
+        assert !a.page.state.account_form.open && !a.page.state.account_form.deleting && a.page.state.account_form.was is .None
+        assert !a.shows(screen.account_button("confirm")) && a.page.state.warning == REPLACED
+        let _ = a.stored()
+        a.press_all()
+        assert a.page.shelf.book == after && a.stored() == ""
+    }
+}
+
+test "a new account being typed stays as typed when another ledger arrives, whichever field was typed in" {
+    for file in [false, true] {
+        // Over a ledger that had accounts.
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        t.page.send(.OpenAccountForm)
+        t.fill(screen.account_field("name"), "Holiday fund")
+        t.click(screen.kind_id(.Savings))
+        t.fill(screen.account_field("opening"), "12.50")
+        t.fill(screen.account_field("opened"), "2026-12-01")
+        t.replace(file, renamed())
+        let f: view screen.AccountForm = t.page.state.account_form
+        assert f.open && f.was is .None && f.name == "Holiday fund" && f.kind is .Savings && f.opening == "12.50" && f.opened == "2026-12-01"
+        assert t.page.state.warning.is_empty() && t.shows(screen.create_id())
+        // It is made in the ledger that arrived.
+        t.click(screen.create_id())
+        let book: view ledger.Book = t.page.shelf.book
+        assert [a.name.clone() for a in book.accounts] == ["Joint account", "Rainy day savings", "Credit card", "Flat", "Holiday fund"]
+
+        // The form an empty ledger opened, with something typed in one field and no name.
+        for (field, typed) in [("opening", "250"), ("opened", "2026-12-01"), ("opened", ""), ("name", " ")] {
+            let first = Tab.open()
+            assert first.page.begin_empty(TODAY)
+            // Taking the date out is typing too; the paste these tests type with cannot put nothing in.
+            if typed.is_empty() { first.page.send(.AccountOpened("")) } else { first.fill(screen.account_field(field), typed) }
+            first.replace(file, renamed())
+            let g: view screen.AccountForm = first.page.state.account_form
+            assert g.open && g.was is .None && first.page.state.warning.is_empty() && first.seen().len() == 5 + 26
+            assert g.name == (if field == "name" { typed } else { "" }) && g.opening == (if field == "opening" { typed } else { "" })
+            assert g.opened == (if field == "opened" { typed } else { day().to_text() })
+        }
+        // With nothing typed it goes, from a file as from another tab.
+        let blank = Tab.open()
+        assert blank.page.begin_empty(TODAY)
+        blank.click(screen.kind_id(.Loan))
+        blank.replace(file, renamed())
+        assert !blank.page.state.account_form.open && blank.page.state.account_form.kind is .Checking && blank.page.state.warning.is_empty()
+        assert blank.shows(screen.add_id())
+        // So does one opened with Cmd+N before there was a ledger or a date, which has no date in it.
+        let early = Tab.open()
+        early.page.send(.OpenAccountForm)
+        early.frame()
+        assert early.page.state.account_form.open && early.page.state.account_form.opened.is_empty()
+        assert early.page.begin_text(TODAY, 0, [])
+        if file { assert early.page.load_text(std.bytes.of_str(renamed())) }
+        early.frame()
+        assert !early.page.state.account_form.open && early.page.state.warning.is_empty() && early.seen().len() == 5 + 26
+    }
+}
+
+test "a new transaction being typed stays while its account does, and goes with a notice when the account is gone" {
+    for file in [false, true] {
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        t.click(screen.account_id(2))
+        t.fill(screen.entry_field("name"), "Half typed")
+        t.fill(screen.entry_field("amount"), "9.99")
+        t.fill(screen.entry_field("day"), "2026-12-20")
+        t.click(screen.flow_id(.Inflow))
+        t.replace(file, renamed())
+        let e: view screen.EntryForm = t.page.state.entry_form
+        assert e.name == "Half typed" && e.amount == "9.99" && e.day == "2026-12-20" && e.flow is .Inflow
+        assert t.page.state.warning.is_empty() && t.page.state.selected == .Some(ledger.AccountId { n: 3 })
+        // A ledger without account 3: what was typed for it does not move to another account.
+        t.replace(file, only())
+        let gone: view screen.EntryForm = t.page.state.entry_form
+        assert gone.name.is_empty() && gone.amount.is_empty() && gone.day == day().to_text() && gone.flow is .Outflow
+        assert t.page.state.warning == REPLACED && t.page.state.selected == .Some(ledger.AccountId { n: 1 })
+        let _ = t.stored()
+        t.click(screen.add_id())
+        assert t.page.shelf.book.transactions.is_empty() && t.stored() == "" && t.seen() == ["$$0.00", "Only $$0.00"]
+
+        // Any one field typed in is something lost.
+        for (field, typed) in [("name", "x"), ("amount", "1"), ("day", "2026-12-20")] {
+            let one = Tab.open()
+            assert one.page.begin_text(TODAY, 0, [])
+            one.click(screen.account_id(2))
+            one.fill(screen.entry_field(field), typed)
+            one.replace(file, only())
+            assert one.page.state.warning == REPLACED && one.page.state.entry_form.name.is_empty() && one.page.state.entry_form.amount.is_empty()
+            assert one.page.state.entry_form.day == day().to_text()
+        }
+        // Nothing typed, nothing lost: the account is left and no more is said.
+        let plain = Tab.open()
+        assert plain.page.begin_text(TODAY, 0, [])
+        plain.click(screen.account_id(2))
+        plain.click(screen.flow_id(.Inflow))
+        plain.replace(file, only())
+        assert plain.page.state.warning.is_empty() && plain.page.state.selected == .Some(ledger.AccountId { n: 1 })
+        assert plain.page.state.entry_form.flow is .Outflow && plain.seen() == ["$$0.00", "Only $$0.00"]
+        // Nor is a date taken out and not put back: `screen` fills it in again.
+        let undated = Tab.open()
+        assert undated.page.begin_text(TODAY, 0, [])
+        undated.click(screen.account_id(2))
+        undated.page.send(.EntryDay(""))
+        undated.replace(file, only())
+        assert undated.page.state.warning.is_empty() && undated.page.state.entry_form.day == day().to_text()
+    }
+}
+
+test "the ledger on screen arriving again closes nothing and says nothing" {
+    for file in [false, true] {
+        let t = Tab.open()
+        assert t.page.begin_text(TODAY, 0, [])
+        let same = write_book(t.page.shelf.book)
+        t.click(screen.account_id(2))
+        t.fill(screen.entry_field("name"), "Half typed")
+        t.click(screen.row_id(0))
+        t.fill(screen.row_field("name"), "Kept")
+        t.replace(file, same)
+        let kept = if t.page.state.row_form.was is .Some(was) { was.id } else { 0 }
+        assert kept > 0 && t.page.state.row_form.fields.name == "Kept" && t.page.state.entry_form.name == "Half typed" && t.page.state.warning.is_empty()
+        assert t.page.state.selected == .Some(ledger.AccountId { n: 3 })
+        // A file is stored even so: what was stored before may not have been readable.
+        assert t.stored() == (if file { same } else { "" })
+        t.click(screen.row_button("save"))
+        assert t.stored().contains("\"id\":$kept,\"account\":3,") && t.seen()[5].starts_with("Kept ")
+
+        let a = Tab.open()
+        assert a.page.begin_text(TODAY, 0, [])
+        a.click(screen.edit_account_id())
+        a.fill(screen.account_field("name"), "Kept")
+        a.click(screen.account_button("delete"))
+        a.replace(file, same)
+        assert a.page.state.account_form.open && a.page.state.account_form.deleting && a.page.state.account_form.name == "Kept"
+        assert a.page.state.account_form.was is .Some(_) && a.page.state.warning.is_empty() && a.shows(screen.account_button("confirm"))
+        let _ = a.stored()
+        a.click(screen.account_button("confirm"))
+        assert [x.id.n for x in a.page.shelf.book.accounts] == [2i64, 3, 4] && !a.stored().is_empty()
+    }
+}

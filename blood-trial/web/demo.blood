@@ -18,6 +18,7 @@ pub fn demo(today: ledger.Day, extra: u64) -> ledger.Book {
             id: ledger.AccountId { n: b.accounts.len().to_i64() + 1 }, name: name.clone(), kind
             currency: ledger.CURRENCY.clone(), opening: units_of(units), opened
         })
+        b.last_account = b.accounts.len().to_i64()
     }
     for h in [
         Habit { account: 1, first: 90, every: 14, name: "Payroll", units: 18_255_000 },
@@ -46,8 +47,9 @@ pub fn demo(today: ledger.Day, extra: u64) -> ledger.Book {
 }
 
 priv fn record(mut b: ledger.Book, account: i64, day: ledger.Day, name: str, units: i64) {
+    b.last_transaction += 1
     b.transactions.push(ledger.Transaction {
-        id: b.transactions.len().to_i64() + 1, account: ledger.AccountId { n: account }, day, name: name.clone(), amount: units_of(units)
+        id: b.last_transaction, account: ledger.AccountId { n: account }, day, name: name.clone(), amount: units_of(units)
     })
 }
 
