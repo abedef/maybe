@@ -225,32 +225,60 @@ test "a day the market was shut is kept at the close before it, and the days aft
 
 test "a split that found shares in the account stops its prices there, and says so" {
     provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
-        // SPLT is held through the split of the 7th. GONE was sold before it and bought again after;
-        // LATE was first bought after it. Their shares are all in today's terms.
+        // SPLT is held through the splits of the 7th and the 9th. GONE was sold before the 7th and bought
+        // again after; LATE was first bought after it and NEWD on the day itself, in the new shares. CALM
+        // is held all along and did not split.
         for t in [buying("SPLT", "2026-12-02", "10", "100"), buying("GONE", "2026-12-02", "1", "8"), buying("GONE", "2026-12-08", "2", "4"), buying("LATE", "2026-12-08", "1", "50")] { let _ = Portfolio.add_trade(t)? }
         let _ = Portfolio.add_trade(NewTrade { side: .Sell, ..buying("GONE", "2026-12-04", "1", "8") })?
+        for t in [buying("CALM", "2026-12-02", "3", "100"), buying("NEWD", "2026-12-07", "4", "51")] { let _ = Portfolio.add_trade(t)? }
         let two_for_one = Split { day: date("2026-12-07"), numerator: number("2"), denominator: number("1") }
+        let three_for_one = Split { day: date("2026-12-09"), numerator: number("3"), denominator: number("1") }
         let week = [("2026-12-02", "100"), ("2026-12-03", "101"), ("2026-12-04", "102"), ("2026-12-07", "51"), ("2026-12-08", "52"), ("2026-12-09", "53")]
         let closes: Vec<(str, DayPrice)> = []
-        let splits: Vec<(str, Split)> = []
-        for ticker in ["SPLT", "GONE", "LATE"] {
-            closes.append_move(closes_of(ticker, week))
-            splits.push((ticker.clone(), two_for_one))
-        }
+        // The later split is listed first: the first to find shares is the one that counts.
+        let splits: Vec<(str, Split)> = [("SPLT", three_for_one)]
+        for ticker in ["SPLT", "GONE", "LATE", "NEWD"] { splits.push((ticker.clone(), two_for_one)) }
+        for ticker in ["SPLT", "GONE", "LATE", "NEWD", "CALM"] { closes.append_move(closes_of(ticker, week)) }
         let ids = [s.id for s in Portfolio.securities()?]
         provide { Prices.Memory(move closes, move splits) } {
             assert refresh(ME, date("2026-12-09"))? == [
-                Refreshed { security: ids[0], ticker: "GONE", outcome: .Kept(8) },
-                Refreshed { security: ids[1], ticker: "LATE", outcome: .Kept(2) },
+                Refreshed { security: ids[0], ticker: "CALM", outcome: .Kept(8) },
+                Refreshed { security: ids[1], ticker: "GONE", outcome: .Kept(8) },
+                Refreshed { security: ids[2], ticker: "LATE", outcome: .Kept(2) },
+                Refreshed { security: ids[3], ticker: "NEWD", outcome: .Kept(3) },
                 // The 2nd to the 4th and the weekend at Friday's close; nothing from the 7th on.
-                Refreshed { security: ids[2], ticker: "SPLT", outcome: .Split { kept: 5, split: two_for_one } },
+                Refreshed { security: ids[4], ticker: "SPLT", outcome: .Split { kept: 5, split: two_for_one } },
             ]
-            assert [p.day.to_text() for p in Portfolio.prices(ids[2])?] == ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]
+            assert [p.day.to_text() for p in Portfolio.prices(ids[4])?] == ["2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06"]
             // Asked again, it stops again: nothing has recorded the split.
-            assert refresh(ME, date("2026-12-09"))?[2].outcome == .Split { kept: 0, split: two_for_one }
+            assert refresh(ME, date("2026-12-09"))?[4].outcome == .Split { kept: 0, split: two_for_one }
         }
         // Ten shares at 102, an estimate that names the day it rests on: never ten at 53.
         let last = Portfolio.history(ME, date("2026-12-09"), 1)?.days[0].clone()
-        assert last.holdings[2].price == cash("102") && last.holdings[2].priced_on == date("2026-12-06") && last.value() is .Estimate { .. }
+        assert last.holdings[4].price == cash("102") && last.holdings[4].priced_on == date("2026-12-06") && last.value() is .Estimate { .. }
     }
+}
+
+test "a security first bought on the last day asked for is fetched for that day, and not before it is held" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let acme = Portfolio.add_trade(buying("ACME", "2026-12-09", "1", "9"))?.security
+        let closes = closes_of("ACME", [("2026-12-08", "6"), ("2026-12-09", "7")])
+        provide { Prices.Memory(move closes, []) } {
+            assert refresh(ME, date("2026-12-08"))?.is_empty()
+            assert refresh(ME, date("2026-12-09"))? == [Refreshed { security: acme, ticker: "ACME", outcome: .Kept(1) }]
+        }
+        assert [p.day for p in Portfolio.prices(acme)?] == [date("2026-12-09")]
+    }
+}
+
+test "cost: selling everything leaves none for what is bought later, and a share of it is rounded at the eighth place" {
+    let me = investment(ORACLE_TODAY - 60)
+    let b = Book {}
+    for t in [deal("A", -9, "10", "10"), deal("A", -8, "-10", "12"), deal("A", -7, "5", "20")] { let _ = b.add_trade(me, t)? }
+    // Five at 20, and nothing of the hundred the first ten cost.
+    assert costs(b)? == ["A 100"]
+    // One share at 1 and two at 0.5 cost 2. A third of that is 0.666666666..., which goes as 0.66666667.
+    let c = Book {}
+    for t in [deal("B", -9, "1", "1"), deal("B", -8, "2", "0.5"), deal("B", -7, "-1", "3")] { let _ = c.add_trade(me, t)? }
+    assert costs(c)? == ["B 1.33333333"]
 }

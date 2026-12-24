@@ -209,10 +209,41 @@ priv fn check_portfolio() needs { portfolio.Portfolio, std.test.Asserts } fails 
     assert [(s.ticker.clone(), s.exchange.clone()) for s in portfolio.Portfolio.securities()?][0] == ("ACME", "XLON")
 }
 
+/// What the first body leaves out. Each portfolio starts empty.
+priv fn check_more() needs { portfolio.Portfolio, std.test.Asserts } fails { portfolio.Refusal } {
+    // The signs in the tickers of indices, currencies and share classes are part of a ticker.
+    for ticker in ["^GSPC", "EURUSD=X", "BRK-B", "SHOP.TO"] { assert portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: ticker.clone(), currency: "USD" })?.ticker == ticker }
+    // A ticker typed with blanks around it is the security already there, not a second one.
+    let first = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "1", "10"))?
+    let again = portfolio.Portfolio.add_trade(deal(.Buy, "  acme ", "2026-12-03", "1", "10"))?
+    assert again.security == first.security && portfolio.Portfolio.securities()?.len() == 5
+
+    // A price typed over a fetched one is a typed one from then on, and is not fetched over again.
+    let close = portfolio.DayPrice { day: day("2026-12-05"), price: amount("7") }
+    assert portfolio.Portfolio.keep_fetched(first.security, [close])? == 1
+    let _ = portfolio.Portfolio.set_price(first.security, day("2026-12-05"), amount("8"))?
+    assert portfolio.Portfolio.keep_fetched(first.security, [portfolio.DayPrice { price: amount("9"), ..close }])? == 0
+    assert portfolio.Portfolio.prices(first.security)? == [portfolio.Price { security: first.security, day: day("2026-12-05"), price: amount("8"), origin: .Typed }]
+
+    // What another account paid prices none of this account's shares, so it is no part of its limit:
+    // after the other account buys at 2, this one, with 900 trillion at 1, can still trade.
+    let vast = portfolio.Portfolio.add_trade(deal(.Buy, "VAST", "2026-12-04", "900000000000000", "1"))?
+    let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account: SECOND, ..deal(.Buy, "VAST", "2026-12-04", "1", "2") })?
+    let _ = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-06", "1", "10"))?
+    // Its own trade at 2 would count, and so does a price typed for everybody.
+    assert (try portfolio.Portfolio.add_trade(deal(.Buy, "VAST", "2026-12-06", "1", "2"))).err() == .Some(portfolio.Refusal.TooLarge)
+    assert (try portfolio.Portfolio.set_price(vast.security, day("2026-12-06"), amount("1.03"))).err() == .Some(portfolio.Refusal.TooLarge)
+    assert portfolio.Portfolio.prices(vast.security)?.is_empty() && portfolio.Portfolio.trades(BROKER)?.len() == 4
+}
+
 test "contract: the portfolio in memory" {
     provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
         accounts()?
         check_portfolio()?
+    }
+    provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        accounts()?
+        check_more()?
     }
 }
 
@@ -222,6 +253,12 @@ test "contract: the portfolio in SQLite" {
         assert sql.migrate(migrations())? == 1
         accounts()?
         check_portfolio()?
+    }
+    provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        let _ = sql.migrate(migrations())?
+        accounts()?
+        check_more()?
     }
 }
 

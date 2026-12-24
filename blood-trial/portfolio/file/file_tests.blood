@@ -79,3 +79,13 @@ test "a trade that cannot be written leaves no security behind, and an unreadabl
         assert (try portfolio.Portfolio.securities()).err() is .Some(portfolio.Refusal.Unavailable { .. })
     }
 }
+
+test "the portfolio's migrations are numbered 600 to 699, in order, after the ledger's own" {
+    let steps = migrations()
+    assert steps[0].version == 600
+    for i in 0..steps.len() {
+        assert steps[i].version >= 600 && steps[i].version <= 699
+        if i > 0 { assert steps[i].version > steps[i - 1].version }
+    }
+    for step in db.migrations() { assert step.version < 600 }
+}

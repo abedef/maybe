@@ -381,3 +381,34 @@ test "a security is added with its name and exchange, listed, and can then be pr
         assert d.state.listing.name == "" && d.state.listing.currency == "" && d.state.quote.day == ""
     }
 }
+
+test "deleting one trade leaves alone what is being typed for another" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        stock()?
+        let d = opened()
+        fill(mut d, "ticker", "COG")
+        fill(mut d, "shares", "7")
+        assert d.click(trade_id(1).child("delete")) && d.click(trade_id(1).child("confirm"))
+        d.answer_all(today())
+        assert d.trades().len() == 2 && d.state.deleting is .None && d.state.sent is .None
+        assert d.state.form.ticker == "COG" && d.state.form.shares == "7" && d.focused() != field_id("ticker")
+    }
+}
+
+test "the table names a security that has a name, the button says what it will do, and an empty list says so" {
+    provide { ledger.Ledger.Memory(two_accounts()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let d = opened()
+        let none = panel_id().child("trades").child("none")
+        assert d.text(none) == .Some("No trades yet.") && d.text(button_id("save")) == .Some("Add") && d.text(button_id("cancel")) is .None
+        let named = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", name: "Acme Anvils", currency: "USD" })?
+        stock()?
+        d.tell(.Refresh)
+        d.answer_all(today())
+        assert d.text(none) is .None
+        assert d.text(holding_id(0).child("who").child("name")) == .Some(named.name.clone()) && d.text(holding_id(1).child("who").child("ticker")) == .Some("BOLT")
+        // BOLT was never given a name of its own, and its ticker is not said twice.
+        assert d.text(holding_id(1).child("who").child("name")) is .None
+        assert d.click(trade_id(0).child("edit"))
+        assert d.text(button_id("save")) == .Some("Save") && d.text(button_id("cancel")) == .Some("Cancel")
+    }
+}

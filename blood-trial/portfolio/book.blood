@@ -266,7 +266,9 @@ priv fn steps(b: Book, account: ledger.AccountId, security: Security) -> Vec<Ste
 priv fn turn(s: Side) -> u64 { match s { .Buy => 0, .Sell => 1 } }
 
 /// Whether an account never sells what it does not hold and nothing it can be worth, or have paid,
-/// outgrows `LIMIT`.
+/// outgrows `LIMIT`. Another account's trades never price this one's shares, so they are no part of
+/// its bound: a change is checked against the accounts it touches, and no other can be pushed past
+/// the limit by it. A price typed or fetched prices everybody's shares, and `put` checks every holder.
 priv fn Book.check(b: Book, account: ledger.AccountId) fails { Refusal } {
     let most = decimal.Decimal.ZERO
     let moved = decimal.Decimal.ZERO
@@ -279,7 +281,8 @@ priv fn Book.check(b: Book, account: ledger.AccountId) fails { Refusal } {
         for step in steps(b, account, s)? { held = std.num.max(held, step.shares) }
         if held == Shares.ZERO { continue }
         let price = ledger.Amount.ZERO
-        for t in b.trades { if t.security == s.id { price = std.num.max(price, t.price) } }
+        // What can price this account's shares: its own trades, and the prices typed or fetched.
+        for t in b.trades { if t.security == s.id && t.account == account { price = std.num.max(price, t.price) } }
         for p in b.prices { if p.security == s.id { price = std.num.max(price, p.price) } }
         most = plus(most, times(held, price))
     }
