@@ -15,6 +15,7 @@ What `app/models/budget.rb` and `app/models/budget_category.rb` do, in language-
 - Address form: `%b-%Y` in lower case, `dec-2026`. The year has at least four digits.
 - Reading it: an English month name, short or full, in any letter case, then `-`, then a year with an optional sign and any number of digits. No white space is allowed before the year. **Everything after the year is ignored.** Anything else raises `Date::Error` ("invalid date"). `dec-26` is the year 26.
 - Display form: `December 2026`.
+- First and last day are the calendar's. Ruby's dates turn Julian before October 15, 1582, and it ends October 1582 on November 10. An entry must be less than 30 years old when it is made, so no budget reaches that far back.
 
 ## Which months can have a budget
 
@@ -62,7 +63,7 @@ Percentages are not rounded. Money figures carry the record's own currency; **no
 ### Subcategories
 
 - Siblings: the other budget categories with the same parent. For a top-level one, the other top-level ones.
-- Largest allocation: none for a top-level category; otherwise the parent's budgeted amount less the siblings', at least 0. It is only the `max` attribute of a form field. **No validation compares a budgeted amount with the parent's**, on either side.
+- Largest allocation: none for a top-level category; otherwise the parent's budgeted amount less the siblings', at least 0. It is a bare number, compared across currencies without converting, and only the `max` attribute of a form field. **No validation compares a budgeted amount with the parent's**, on either side.
 - Groups: top-level budget categories by name, each with its children by name, in byte order. A child whose parent is not budgeted is in no group.
 
 ### Uncategorized

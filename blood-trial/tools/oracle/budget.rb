@@ -34,6 +34,7 @@ class BudgetOracle
     window_cases
     sync_cases
     budget_cases
+    edge_cases
     write
   end
 
@@ -127,7 +128,7 @@ class BudgetOracle
       family = Family.create!(name: "F", currency: given[:family_currency])
       names = {}
       given[:categories].each { |c| names[c[:id]] = category(family, c, names) }
-      month = Date.new(2026, 12, 1)
+      month = Date.iso8601(given[:existing_month] || "2026-12-01")
       if given[:existing]
         before = family.budgets.create!(start_date: month, end_date: month.end_of_month, currency: given[:currency], budgeted_spending: 1000)
         given[:existing].each do |id, amount|
@@ -458,6 +459,151 @@ class BudgetOracle
         rates: foreign.map { |date, from| [ date, from, family_currency, (BigDecimal(@random.rand(1..3_000_000)) / 1_000_000).to_s("F") ] },
         spending: spending, budgeted: budgeted, expected: [ nil, "0", amount(digits + 1), amount(digits) ][@random.rand(4)], allocations: budgeted_ones
       }
+    end
+
+    # --- edges added by the audit ----------------------------------------------------
+    # Recorded last, so that the cases above keep their ids and their random numbers.
+
+    def edge_cases
+      edge_params
+      edge_months
+      edge_windows
+      edge_syncs
+      edge_budgets
+      edge_random
+    end
+
+    def edge_params
+      [
+        "MAY-2026", "may--1", "may-2026may", "mayy-2026", "ma-2026", "june2026", "june-+2026", "june- +2026", "\tdec-2026", "dec\t-2026", "\ufeffdec-2026", "dec-2026\u0000", "dec\u0000-2026",
+        "dec-\uff12\uff10\uff12\uff16", "dec-_2026", "dec-1,000", "dec-1e3", "dec-0x10", "dec-00000000002026", "dec-+00000000000", "dec--00000000001", "\u017fep-2026", "dec\u22122026", "dec-\u22125",
+        "dec--999999", "jan--999999", "feb-1500", "feb-0000", "sep-1752", "december-26", "december", "december-", "DECEMBER--0001", "%-2026", "%b-%Y", "_ec-2026", "de%-2026", "marc-2026", "march -2026", "0dec-2026"
+      ].each { |text| oracle("param", "edge #{text.inspect}", text) }
+    end
+
+    def edge_months
+      %w[1500-02-10 1582-09-30 1582-10-01 1582-11-01 1700-02-28 1900-02-28 2000-02-01 2400-02-29 2026-04-30 2026-05-01 2026-06-30 0001-01-01 9999-02-28]
+        .each { |day| oracle("month", "edge, the month of #{day}", day) }
+    end
+
+    def edge_windows
+      at = ->(name, now, month, zone: "UTC", entries: nil) { oracle("window", "edge, #{name}", { now: now, zone: zone, month: month, entries: entries }) }
+      # The month two years ago in zones at the far ends, at an odd offset, or that changed theirs.
+      %w[Pacific/Kiritimati Pacific/Pago_Pago America/St_Johns Asia/Kathmandu America/Sao_Paulo Africa/Casablanca America/Scoresbysund Africa/Abidjan].each do |zone|
+        at.call("two years ago in #{zone}", "2026-04-15T12:00:00Z", "2024-04-01", zone: zone)
+        at.call("two years ago in #{zone}, entry on the last day before", "2026-04-15T12:00:00Z", "2024-04-01", zone: zone, entries: %w[2024-03-31])
+        at.call("25 months ago in #{zone}, entry on the last day of it", "2026-04-15T12:00:00Z", "2024-03-01", zone: zone, entries: %w[2024-03-31 2026-04-01])
+      end
+      # The last instant of a month and the first of the next, there and here.
+      %w[2026-12-31T23:59:59Z 2027-01-01T00:00:00Z 2024-02-29T23:59:59Z 2024-03-01T00:00:00Z].each do |now|
+        this_month = Date.iso8601(now[0, 10]).beginning_of_month
+        %w[UTC Pacific/Kiritimati Pacific/Pago_Pago].each do |zone|
+          [ -24, 0, 1 ].each { |n| at.call("#{n} months at #{now} in #{zone}", now, (this_month >> n).iso8601, zone: zone) }
+        end
+      end
+      noon = "2026-12-23T12:00:00Z"
+      at.call("an entry 25 years ago", noon, "2001-01-01", entries: %w[2001-01-31])
+      at.call("before an entry 25 years ago", noon, "2000-12-01", entries: %w[2001-01-01])
+      at.call("the month after an entry 25 years ago", noon, "2001-02-01", entries: %w[2001-01-31])
+      at.call("only a future entry", noon, "2027-03-01", entries: %w[2027-03-05])
+      at.call("a future entry and two years ago", noon, "2024-12-01", entries: %w[2027-03-05])
+      at.call("a hundred years ahead", noon, "2126-12-01")
+      at.call("the oldest of several entries, listed last", noon, "2020-06-01", entries: %w[2026-01-01 2023-05-05 2020-06-30])
+      at.call("February 29 two years on", "2028-02-29T12:00:00Z", "2026-02-01")
+      at.call("before February 29 two years on", "2028-02-29T12:00:00Z", "2026-01-01")
+    end
+
+    def edge_syncs
+      names = [ { id: "a", name: "Food" }, { id: "b", name: "food" }, { id: "c", name: "%" }, { id: "d", name: "_" }, { id: "e", name: "Pay", classification: "income" }, { id: "f", name: "F", parent: "a" }, { id: "g", name: "G", parent: "e", classification: "income" } ]
+      base = { family_currency: "USD", currency: "USD", categories: names }
+      oracle("sync", "edge, names that differ in case, and wildcards", base)
+      oracle("sync", "edge, some of them on record", base.merge(existing: { "b" => "1", "d" => "2" }))
+      oracle("sync", "edge, only a subcategory on record", base.merge(existing: { "f" => "9.9999" }))
+      oracle("sync", "edge, only the parent became income", base.merge(existing: { "a" => "5", "f" => "4" }, reclassified: { "a" => "income" }))
+      oracle("sync", "edge, only the child became income", base.merge(existing: { "a" => "5", "f" => "4" }, reclassified: { "f" => "income" }))
+      oracle("sync", "edge, all kinds swapped", base.merge(existing: { "f" => "4", "a" => "5", "b" => "6" }, reclassified: { "a" => "income", "b" => "income", "c" => "income", "d" => "income", "e" => "expense", "f" => "income", "g" => "expense" }))
+      oracle("sync", "edge, negative and widest amounts stay", base.merge(existing: { "a" => "-1.0001", "b" => "999999999999999.9999", "c" => "-999999999999999.9999" }))
+      oracle("sync", "edge, a budget in yen for a family in dinars", base.merge(family_currency: "KWD", currency: "JPY", existing: { "c" => "100" }, reclassified: { "a" => "income" }))
+      oracle("sync", "edge, on record but too old", base.merge(existing: { "a" => "1" }, existing_month: "2024-11-01", month: "2024-11-30"))
+      oracle("sync", "edge, on record and just young enough", base.merge(existing: { "a" => "1" }, existing_month: "2024-12-01", month: "2024-12-31"))
+      oracle("sync", "edge, on record but in the future", base.merge(existing: { "a" => "1" }, existing_month: "2027-01-01", month: "2027-01-31"))
+      oracle("sync", "edge, on record last month", base.merge(existing: { "e" => "1", "a" => "2" }, existing_month: "2026-11-01", month: "2026-11-30"))
+    end
+
+    def edge_budgets
+      day = "2026-12-10"
+      flat = ->(*ids) { ids.map { |id| { id: id, name: id.upcase } } }
+      each_one = ->(*ids, amount) { ids.map { |id| [ id, amount ] } }
+
+      # Percentages that end in a tie, or never end.
+      [ %w[3 1], %w[3 2], %w[7 5], %w[6 1], %w[800 0.0001], %w[0.0003 0.0002], %w[64 0.0001], %w[1000000 0.0005], %w[99999999.9999 33333333.3333], %w[999999999999999.9999 0.0001] ].each do |whole, part|
+        budget("edge, #{part} of #{whole}", budgeted: whole, expected: whole, allocations: [ [ "home", whole ] ], spending: [ [ day, part, "USD", "home" ], [ day, "-#{part}", "USD", "pay" ] ])
+        budget("edge, #{whole} against #{part}", budgeted: part, expected: part, allocations: [ [ "home", part ] ], spending: [ [ day, whole, "USD", "home" ], [ day, "-#{whole}", "USD", "pay" ] ])
+      end
+
+      # Signs: plans, rows and limits below zero.
+      budget("edge, negative plans and earnings", budgeted: "-0.0001", expected: "-0.0001", spending: [ [ day, "-5", "USD", "pay" ] ])
+      budget("edge, a negative plan spent and earned beyond", budgeted: "-100", expected: "-100", spending: [ [ day, "50", "USD", "home" ], [ day, "-50", "USD", "pay" ] ])
+      budget("edge, an unset plan and an overage", budgeted: nil, expected: "0", spending: [ [ day, "50", "USD", "home" ] ])
+      budget("edge, negative siblings raise the limit", allocations: [ [ "food", "10" ], [ "eat", "-5" ], [ "shop", "-7.5" ] ])
+      budget("edge, a negative parent", allocations: [ [ "food", "-10" ], [ "eat", "-20" ], [ "shop", "3" ] ], spending: [ [ day, "4", "USD", "eat" ] ])
+      budget("edge, allocations that cancel out", budgeted: "0", allocations: [ [ "home", "50" ], [ "food", "-50" ] ])
+      budget("edge, allocations below nothing", budgeted: "10", allocations: [ [ "home", "50" ], [ "food", "-50.0001" ] ])
+      budget("edge, spending on a row of zero", allocations: [ [ "home", "0" ], [ "food", "5" ] ], spending: [ [ day, "0.0001", "USD", "home" ] ])
+      budget("edge, a row spent to the last cent", budgeted: "5", allocations: [ [ "home", "5" ] ], spending: [ [ day, "5", "USD", "home" ] ])
+      budget("edge, a refund larger than the spending", spending: [ [ day, "10", "USD", "home" ], [ day, "-30", "USD", "home" ], [ day, "-1", "USD", "eat" ] ])
+
+      # Who is a child of whom.
+      budget("edge, only a subcategory spent", spending: [ [ day, "10", "USD", "eat" ] ])
+      budget("edge, only a subcategory is budgeted", allocations: [ [ "eat", "10" ] ], spending: [ [ day, "10", "USD", "food" ] ])
+      budget("edge, a subcategory became income", reclassified: { "eat" => "income" }, spending: [ [ day, "10", "USD", "eat" ] ])
+      budget("edge, an income category is budgeted", allocations: [ [ "pay", "70" ], [ "home", "10" ] ], spending: [ [ day, "-90", "USD", "pay" ], [ day, "4", "USD", "pay" ] ])
+      budget("edge, two parents with children in turn", categories: [ *flat.call("p", "q"), { id: "p1", name: "2", parent: "p" }, { id: "q1", name: "1", parent: "q" }, { id: "p2", name: "1b", parent: "p" }, { id: "q2", name: "0", parent: "q" } ],
+             allocations: [ [ "q2", "1" ], [ "p1", "2" ], [ "q", "30" ], [ "p2", "4" ], [ "p", "50" ], [ "q1", "6" ] ], spending: %w[p q p1 q1 p2 q2].each_with_index.map { |id, i| [ day, (2**i).to_s, "USD", id ] })
+      budget("edge, one child", allocations: [ [ "food", "12.3456" ], [ "eat", "1" ] ])
+
+      # Names and shares that tie, or nearly do.
+      budget("edge, names in either case and with wildcards", categories: [ %w[a food], %w[b Food], %w[c FOOD], %w[d %], %w[e _], [ "f", "O'Brien" ], [ "g", " food" ], [ "h", "fo\"od\\" ], [ "i", "\u{1f355}" ], [ "j", "e\u0301" ], [ "k", "\u00e9" ] ].map { |id, name| { id: id, name: name } },
+             allocations: each_one.call(*%w[a b c d e f g h i j k], "1"), spending: %w[a b c d e f g h i j k].each_with_index.map { |id, i| [ day, (11 - i).to_s, "USD", id ] })
+      budget("edge, a share equal to the uncategorized one", spending: [ [ day, "7", "USD", "home" ], [ day, "7", "USD", nil ], [ day, "-3", "USD", "pay" ], [ day, "-3", "USD", nil ] ])
+      budget("edge, shares a double cannot tell apart", categories: flat.call("x", "y"), allocations: each_one.call("x", "y", "1"),
+             spending: [ [ day, "999999999999999.9998", "USD", "x" ], [ day, "999999999999999.9999", "USD", "y" ] ])
+      budget("edge, shares one ten-thousandth apart", categories: flat.call("x", "y", "z"), allocations: each_one.call("x", "y", "z", "1"), spending: [ [ day, "5", "USD", "x" ], [ day, "5.0001", "USD", "y" ], [ day, "4.9999", "USD", "z" ] ])
+
+      # Days just inside and outside the month.
+      budget("edge, the days around the month", spending: [ [ "2026-11-30", "1", "USD", "home" ], [ "2026-12-01", "2", "USD", "home" ], [ "2026-12-31", "4", "USD", "home" ], [ "2027-01-01", "8", "USD", "home" ], [ "2026-11-30", "-1", "USD", "pay" ], [ "2026-12-31", "-4", "USD", "pay" ] ])
+
+      # Rates: long, tiny, large, for the wrong day, for the other direction.
+      money_abroad = [ [ day, "10.01", "EUR", "home" ], [ day, "0.0001", "JPY", "food" ], [ day, "-77.7", "EUR", "pay" ] ]
+      budget("edge, a long and a tiny rate", spending: money_abroad, rates: [ [ day, "EUR", "USD", "1.0123456789" ], [ day, "JPY", "USD", "0.00000001" ] ])
+      budget("edge, a large rate", family_currency: "IDR", currency: "IDR", spending: money_abroad, rates: [ [ day, "EUR", "IDR", "17654.321" ] ])
+      budget("edge, a rate for the day before", spending: money_abroad, rates: [ [ "2026-12-09", "EUR", "USD", "2" ] ])
+      budget("edge, only the opposite rate", spending: money_abroad, rates: [ [ day, "USD", "EUR", "2" ] ])
+      budget("edge, a rate of zero", spending: money_abroad, rates: [ [ day, "EUR", "USD", "0" ] ])
+      budget("edge, currencies without and with three decimal places", family_currency: "KWD", currency: "JPY", budgeted: "10.5555", allocations: [ [ "home", "1.2345", "KWD" ] ], spending: [ [ day, "1.2345", "KWD", "home" ], [ day, "3", "JPY", "home" ] ])
+
+      # A PostgreSQL median is a double.
+      budget("edge, a median that is not exact", spending: [ [ "2026-01-05", "0.1", "USD", "home" ], [ "2026-02-05", "0.2", "USD", "home" ], [ "2026-01-05", "-0.1", "USD", "pay" ], [ "2026-02-05", "-0.7", "USD", "pay" ] ])
+      budget("edge, medians of a single month", spending: [ [ "2026-01-31", "1234.5678", "USD", "eat" ], [ "2026-01-01", "0.0001", "USD", nil ] ])
+      budget("edge, a history of income only", spending: [ [ "2026-01-31", "-12", "USD", "home" ], [ "2026-03-01", "-13", "USD", "home" ] ])
+    end
+
+    # Random budgets with what `random_world` never draws: plans and rows below zero, equal amounts,
+    # rows in other currencies, and wide amounts beside tiny ones.
+    def edge_random
+      random = Random.new(1_582)
+      pick = ->(list) { list[random.rand(list.size)] }
+      number = -> { pick.call([ "0", "1", "1", "5", "0.0001", "0.3333", "2.5", "99.995", "1234567.8901", "99999999999.9999" ]) }
+      signed = -> { n = number.call; random.rand(4).zero? && n != "0" ? "-#{n}" : n }
+      60.times do |i|
+        roots = Array.new(random.rand(1..4)) { |n| { id: "r#{n}", name: "#{pick.call(%w[a A _ %])}#{n}", classification: pick.call(%w[expense expense expense income]) } }
+        children = Array.new(random.rand(0..5)) { |n| pick.call(roots).then { |r| { id: "s#{n}", name: "#{pick.call(%w[z Z 0])}#{n}", parent: r[:id], classification: r[:classification] } } }
+        list = roots + children
+        rows = list.reject { random.rand(6).zero? }.shuffle(random: random).map { |c| [ c[:id], signed.call, pick.call([ nil, nil, nil, "EUR", "JPY" ]) ] }
+        spending = Array.new(random.rand(0..10)) { [ format("2026-%02d-%02d", pick.call([ 10, 11, 12, 12, 12 ]), random.rand(1..30)), signed.call, pick.call(%w[USD USD EUR]), pick.call([ nil, *list.pluck(:id) ]) ] }
+        rates = spending.select { |s| s[2] == "EUR" }.map(&:first).uniq.reject { random.rand(3).zero? }.map { |date| [ date, "EUR", "USD", pick.call(%w[1.07 0.5 1.123456789]) ] }
+        budget("edge, random #{i + 1}", categories: list, allocations: rows, spending: spending, rates: rates, budgeted: pick.call([ nil, signed.call, signed.call, "10" ]), expected: pick.call([ nil, signed.call, signed.call ]))
+      end
     end
 
     # --- writing -------------------------------------------------------------------

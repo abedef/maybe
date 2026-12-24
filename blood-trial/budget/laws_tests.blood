@@ -43,7 +43,11 @@ test "law: stepping back from this month visits every month of the window once, 
             m = before
             steps += 1
         }
-        let expected = if entry is .Some(d) && Month.of(d) < window.newest().plus(-24) { m == Month.of(d) } else { steps == 24 || steps == 23 && now.west_of_utc }
+        let expected = if entry is .Some(d) && Month.of(d) <= window.newest().plus(-24) {
+            m == Month.of(d)
+        } else {
+            steps == (if now.west_of_utc { 23 } else { 24 })
+        }
         m == window.oldest() && expected && !window.contains(m.plus(-1)) && !window.contains(window.newest().plus(1))
     }
 }
@@ -55,6 +59,7 @@ test "law: what is used and what is left add up to the plan" (seed: u64) {
             let b = w.budget
             let plan = b.budgeted_spending ?? decimal.Decimal.ZERO
             let allocated = b.allocated_spending()?.amount
+            if allocated != sum([bc.budgeted.amount for bc in b.categories if bc.category.parent.is_none()])? { return false }
             if allocated.checked_add(b.available_to_allocate()?.amount)? != plan { return false }
             if w.actuals.expense.total.checked_add(b.available_to_spend(w.actuals)?.amount)? != plan { return false }
             if b.expected_income is .Some(expected) {
@@ -113,7 +118,7 @@ test "law: a subcategory given its limit fills the parent, unless the siblings a
                     if bc.is_subcategory() { return false }
                     continue
                 }
-                let siblings = sum([s.budgeted.amount for s in b.siblings(bc)])?
+                let siblings = sum([s.budgeted.amount for s in b.categories if s.category.parent == bc.category.parent && s.id != bc.id])?
                 let parents = [p.budgeted.amount for p in b.categories if p.category.id == bc.category.parent]
                 if most.amount.checked_add(siblings)? != parents[0].max(siblings) { return false }
             }

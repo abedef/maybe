@@ -9,16 +9,23 @@ priv const FIXTURE_NAME: str = "budget.json"
 
 priv const CURRENCY_TABLE: str = "currencies_full.json"
 
-priv struct Skip { id: str, reason: str }
+priv struct Skip { id: str, reason: str, answer: str }
 
-// Inputs Ruby accepts and this package refuses. `answer` still runs for each, and must fail.
+// Cases this package answers differently on purpose. `answer` still runs for each and must say
+// exactly what is written here, which must not be what Ruby says.
 priv fn skip_list() -> Vec<Skip> {
     let reason = "a year beyond Month.MAX_YEAR: Ruby's years have no limit"
+    let refused = r#"{"error":"Date::Error","message":"invalid date"}"#
     [
-        Skip { id: "budget-param-072", reason: reason.clone() },
-        Skip { id: "budget-param-073", reason: reason.clone() },
-        Skip { id: "budget-param-074", reason: reason.clone() },
-        Skip { id: "budget-param-075", reason },
+        Skip { id: "budget-param-072", reason: reason.clone(), answer: refused.clone() },
+        Skip { id: "budget-param-073", reason: reason.clone(), answer: refused.clone() },
+        Skip { id: "budget-param-074", reason: reason.clone(), answer: refused.clone() },
+        Skip { id: "budget-param-075", reason, answer: refused },
+        Skip {
+            id: "budget-month-029",
+            reason: "Ruby skips ten days in October 1582 and so ends the month on November 10",
+            answer: r#"{"start":"1582-10-01","end":"1582-10-31","days":31,"param":"oct-1582","name":"October 1582"}"#,
+        },
     ]
 }
 
@@ -513,11 +520,11 @@ priv fn check_asserted(id: str, got: std.json.Value, want: std.json.Value, mut t
     }
 }
 
-priv fn is_skipped(id: str) -> bool {
+priv fn skipped(id: str) -> Option<Skip> {
     for skip in skip_list() {
-        if skip.id == id { return true }
+        if skip.id == id { return .Some(skip.clone()) }
     }
-    false
+    .None
 }
 
 priv fn read_fixture() -> std.json.Value needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -541,8 +548,9 @@ priv fn run(root: std.json.Value, wanted: str) -> Tally
             let id = text(case, "id")?
             let got = answer(op, member(case, "input")?)?
             let want = member(case, "expected")?
-            if is_skipped(id) {
-                std.test.assert_msg(got.get_view("error").is_some() && want.get_view("error").is_none(), "$id no longer needs to be skipped")
+            if skipped(id) is .Some(skip) {
+                std.test.assert_msg(got == std.json.Value.parse(skip.answer)?, "$id: got ${got.encode()}, want ${skip.answer}")
+                std.test.assert_msg(got != want, "$id no longer needs to be skipped: ${skip.reason}")
                 tally.skipped += 1
             } else if text(case, "origin")? == "test" {
                 check_asserted(id, got, want, mut tally)?
@@ -572,7 +580,7 @@ priv const GROUPS: [str; 5] = ["param", "month", "window", "sync", "budget"]
 test "fixture: every case belongs to a group a test runs" {
     provide { std.sys.SystemFs } {
         let root = read_fixture()?
-        assert count(root, "case_count")? == 812 && count(root, "test_count")? == 6 && count(root, "oracle_count")? == 806
+        assert count(root, "case_count")? == 1_056 && count(root, "test_count")? == 6 && count(root, "oracle_count")? == 1_050
         let groups = member(root, "groups")?
         assert groups.len() == GROUPS.len()
         let cases: u64 = 0
@@ -580,13 +588,13 @@ test "fixture: every case belongs to a group a test runs" {
             assert text(element(groups, i)?, "operation")? == GROUPS[i]
             cases += member(element(groups, i)?, "cases")?.len()
         }
-        assert cases == 812
-        assert skip_list().len() == 4
+        assert cases == 1_056
+        assert skip_list().len() == 5
     }
 }
 
-test "fixture: param" { provide { std.sys.SystemFs } { check_group("param", Tally { oracles: 71, skipped: 4, values: 142 })? } }
-test "fixture: month" { provide { std.sys.SystemFs } { check_group("month", Tally { oracles: 26, values: 130 })? } }
-test "fixture: window" { provide { std.sys.SystemFs } { check_group("window", Tally { tests: 6, oracles: 378, values: 1_518 })? } }
-test "fixture: sync" { provide { std.sys.SystemFs } { check_group("sync", Tally { oracles: 40, values: 391 })? } }
-test "fixture: budget" { provide { std.sys.SystemFs } { check_group("budget", Tally { oracles: 287, values: 51_002, reordered: 4, inexact: 11 })? } }
+test "fixture: param" { provide { std.sys.SystemFs } { check_group("param", Tally { oracles: 111, skipped: 4, values: 222 })? } }
+test "fixture: month" { provide { std.sys.SystemFs } { check_group("month", Tally { oracles: 38, skipped: 1, values: 190 })? } }
+test "fixture: window" { provide { std.sys.SystemFs } { check_group("window", Tally { tests: 6, oracles: 447, values: 1_794 })? } }
+test "fixture: sync" { provide { std.sys.SystemFs } { check_group("sync", Tally { oracles: 52, values: 548 })? } }
+test "fixture: budget" { provide { std.sys.SystemFs } { check_group("budget", Tally { oracles: 397, values: 66_752, reordered: 10, inexact: 21 })? } }

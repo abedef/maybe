@@ -2,7 +2,7 @@
 
 Monthly budgets: which months can have one, what is planned, allocated, spent and earned, and the donut charts. A port of `app/models/budget.rb` and `app/models/budget_category.rb`. The behaviour and what was found in the original are in [`../spec/budget.md`](../spec/budget.md).
 
-25 tests pass: all 812 fixture cases (6 from Ruby tests, 806 from Rails; 4 of those skipped with a reason), 9 property laws and 10 hand-written tests.
+29 tests pass: all 1,056 fixture cases (6 from Ruby tests, 1,050 from Rails; 5 of those are known differences), 9 property laws and 14 hand-written tests.
 
 Nothing here reads a database or saves. The month's totals and the medians come from the income statement, which is another part of the application, as plain values.
 
@@ -63,6 +63,7 @@ Notes for callers:
 - `west_of_utc` is whether the family's zone was behind UTC when the month two years ago began. Leave it `false` to be rid of the Ruby bug it reproduces.
 - `Actuals` and `History` are in the family's currency. `PeriodTotal.categories` must have a member for every category, and a parent's total must include its children's.
 - `History.categories` holds expenses only.
+- `Budget.open` does not check that `existing` is for `month`. Look it up by family and month, as Ruby does.
 
 ## Files
 
@@ -83,14 +84,17 @@ The script writes what each Ruby test asserts and stops if Rails disagrees. Ruby
 
 ### What the fixture test compares
 
-51,002 values in the 287 budget cases, and 2,181 in the others. The counts are asserted. Two comparisons are not exact, and how often is asserted as well:
+66,752 values in the 397 budget cases, and 2,754 in the others. The counts are asserted. Two comparisons are not exact, and how often is asserted as well:
 
-- **Percentages** may differ by a relative 1e-26 (Ruby has 32 digits, a `Decimal` 28). In 11 places the difference is larger, up to 1e-15, because Ruby divided by a double.
-- **Categories with equal shares** may come in another order (4 rows).
+- **Percentages** may differ by a relative 1e-26 (Ruby has 32 digits, a `Decimal` 28). In 21 places the difference is larger, up to 1e-15, because Ruby divided by a double; all 21 divisors have 17 or more digits.
+- **Categories with equal shares** may come in another order (10 rows).
 
-### Skipped cases
+### Known differences
 
-`budget-param-072` to `-075`: years of a million and more. `Month.parse` stops at `Month.MAX_YEAR`, 999,999. The test checks that each is refused.
+Five cases have another answer here than in Ruby. The test states the exact answer for each, and fails if it changes or comes to agree with Ruby.
+
+- `budget-param-072` to `-075`: years of a million and more. `Month.parse` stops at `Month.MAX_YEAR`, 999,999, and refuses them.
+- `budget-month-029`: October 1582, which Ruby ends on November 10.
 
 ## Differences from Ruby
 
@@ -100,9 +104,9 @@ The script writes what each Ruby test asserts and stops if Rails disagrees. Ruby
 4. **An infinite percentage is `.Infinite`.** Ruby answers a BigDecimal infinity, which reaches the page as `Infinity%`.
 5. **Nothing is saved.** `open` answers the changes to make. Saving them together in one database transaction, and one budget per family and month, are the caller's job.
 6. **Orders Ruby leaves open** are defined: donut segments, siblings and additions follow the input; equal shares and equal names keep their order.
-7. **Bounded amounts.** A result beyond a 96-bit decimal fails `std.Overflow`. One that needs more than about 28 digits is rounded by the decimal package without a signal. Neither can happen to sums of `numeric(19,4)` amounts of any realistic number.
-8. **JSON amounts are always text.** Rails writes a category without transactions as the number `0` and the placeholder as `1`; the chart's JavaScript converts either.
-9. **Dates are Gregorian throughout**; Ruby's switch to the Julian calendar before October 15, 1582. Month names, starts and ends agree.
+7. **Bounded amounts.** A result beyond a 96-bit decimal fails `std.Overflow`. One that needs more than about 28 digits is rounded by the decimal package without a signal. Neither can happen to sums of `numeric(19,4)` amounts of any realistic number. Totals that the income statement converted can have more digits, as each rate adds its own: 123,456,789,012,345.6789 at a rate of 16543.123456789123 has 35 in Rails.
+8. **JSON amounts are always text**, with the digits the amount has: `100` or `100.0000` where Rails writes `100.0`. Rails writes a category without transactions as the number `0` and the placeholder as `1`. The chart's JavaScript converts either.
+9. **Dates are Gregorian throughout**; Ruby's switch to the Julian calendar before October 15, 1582. Month names, starts and ends agree, except that Ruby ends October 1582 on November 10. Rails refuses entries more than 30 years old, so no budget gets there.
 10. **Not ported:** `Budget#transactions` (a query), the uniqueness validations (the store's), and the parsing of form input.
 
 ## Ruby behaviour kept on purpose
@@ -147,11 +151,11 @@ Not used: a service for the income statement (its answers are plain inputs by de
 | `blood lint budget` | `ok: 0 lint findings` |
 | `blood lint --dead budget` | `3 dead`, the two benchmarks and their input; the rest is reached only by tests, as no application calls this package yet |
 | `blood map --smells budget` | `max_cc=12` (`year_at`); `zero_prod_callers` lists the public API |
-| `blood test budget --guard`, `--asan`, `--release` | 25 passed each |
+| `blood test budget --guard`, `--asan`, `--release` | 29 passed each |
 | `blood test budget -k law --seeds 64` | 9 passed |
 | `blood test budget --slowest 5` | slowest 183 ms, the donut law; the 287 budget cases 93 ms |
 | `blood bench budget` | 60 budget categories: donut 3.9 µs, groups 2.6 µs |
 
-**Mutation check.** 56 one-line breaks were tried on a copy; 54 fail a test. The other two change no result: dropping `is_initialized()` from `allocations_valid` (without a plan nothing can be both allocated and within it), and dropping the subcategory check in `subcategories` (a subcategory has no children).
+**Mutation check.** An audit tried 112 one-line breaks on a copy; 110 fail a test. The other two change no result: dropping `is_initialized()` from `allocations_valid` (without a plan nothing can be both allocated and within it), and answering `.Greater` for equal shares (the sort swaps only on `.Less`). Each `ensures`, the calendar service and each law was also broken on its own and failed.
 
 **Audit.** The generator was also run once with another random seed and more random cases (not kept): 900 random budgets and 150 random synchronizations, 164,107 and 1,677 values with the fixed cases. The port agreed on all of them, within the two allowances above.

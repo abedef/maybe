@@ -18,9 +18,9 @@ pub fn Changes.is_empty(c: Changes) -> bool { c.add.is_empty() && c.remove.is_em
 @derive(std.Eq, std.Show)
 pub struct Opening { pub budget: Budget, pub changes: Changes }
 
-/// The family's budget for the month: `existing`, the one on record, or else a new one that is
-/// not filled in. `.None` when the family cannot have a budget for that month, even if there is
-/// one on record. Nothing is saved.
+/// The family's budget for the month: `existing`, the one on record for that month, or else a new
+/// one that is not filled in. `.None` when the family cannot have a budget for that month, even
+/// if there is one on record. Nothing is saved.
 pub fn Budget.open(
     move existing: Option<Budget>,
     month: Month,

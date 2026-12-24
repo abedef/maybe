@@ -49,6 +49,42 @@ test "a subcategory without its parent has no limit to answer" {
     assert answer == "food"
 }
 
+test "a limit is in the subcategory's own currency" {
+    // Ruby answers a bare number and the form labels it with the currency of the page.
+    let (euro, yen) = (code("EUR")?, code("JPY")?)
+    let eat = row("eat", .Some("food"), money.Money.new(dec("4")?, euro))
+    let b = Budget {
+        month: month("dec-2026")?,
+        currency: yen,
+        categories: [row("food", .None, usd("10")?), eat.clone(), row("shop", .Some("food"), money.Money.new(dec("3")?, yen))],
+    }
+    assert b.max_allocation(eat)? == Option.Some(money.Money.new(dec("7")?, euro))
+    assert b.max_allocation(b.categories[0])?.is_none()
+}
+
+test "a subcategory has no subcategories, even when the data says otherwise" {
+    let middle = row("eat", .Some("food"), usd("2")?)
+    let b = Budget { month: month("dec-2026")?, currency: USD, categories: [row("food", .None, usd("3")?), middle.clone(), row("deep", .Some("eat"), usd("1")?)] }
+    assert b.subcategories(middle).is_empty()
+    assert b.subcategories(b.categories[0]) == [middle]
+}
+
+test "changes are empty only when nothing joins and nothing leaves" {
+    let b = Budget { month: month("dec-2026")?, currency: USD, categories: [row("food", .None, usd("3")?)] }
+    let food = category("food", .None)
+    assert b.category_changes([food.clone()], USD).is_empty()
+    let joins = b.category_changes([food, category("rent", .None)], USD)
+    assert !joins.is_empty() && joins.remove.is_empty()
+    let leaves = b.category_changes([], USD)
+    assert !leaves.is_empty() && leaves.add.is_empty() && leaves.remove == ["row-food"]
+}
+
+test "a row without a category leaves, and a category without an id gets no row" {
+    let stand_in = BudgetCategory { id: "stray", category: Category.uncategorized(), budgeted: usd("5")? }
+    let b = Budget { month: month("dec-2026")?, currency: USD, categories: [stand_in] }
+    assert b.category_changes([Category.uncategorized()], USD) == Changes { remove: ["stray"] }
+}
+
 test "equal shares keep their order" {
     let one = decimal.Decimal.ONE
     let names = ["c", "a", "d", "b"]
