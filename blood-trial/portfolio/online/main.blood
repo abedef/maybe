@@ -1,29 +1,63 @@
 namespace portfolio.online
 
 /// Prints a ticker's closes, to see by hand whether the source still works:
-/// `blood run portfolio.online.main -- AAPL USD 2026-12-10 2026-12-23`. No test runs this.
+/// `blood run portfolio.online.main -- AAPL USD 2026-12-10 2026-12-23`. `refresh AAPL 2026-12-10
+/// 2026-12-23` runs `portfolio.refresh` instead, on a portfolio in memory whose account, in the
+/// ledger's one currency, bought a share on the first day, and prints what was kept: the whole way
+/// from the network into a portfolio. `record AAPL 2026-12-10` prints Yahoo's answer as it came, which
+/// is how the tapes of the tests were made. No test runs this.
 pub fn main() -> u8 needs { std.sys.Stdio } {
     let args = provide { std.sys.Host } { std.os.args() }
-    if args.len() != 4 { return complain("usage: TICKER CURRENCY FROM TO") }
+    let refreshing = args.len() == 4 && args[0] == "refresh"
+    let recording = args.len() == 3 && args[0] == "record"
+    if args.len() != 4 && !recording { return complain("usage: TICKER CURRENCY FROM TO, or: refresh TICKER FROM TO, or: record TICKER FROM") }
     let from = ledger.Day.parse(args[2]) catch { ledger.NotADay { .. } => return complain("not a date: ${args[2]}") }
-    let to = ledger.Day.parse(args[3]) catch { ledger.NotADay { .. } => return complain("not a date: ${args[3]}") }
-    let security = portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: args[0].clone(), name: args[0].clone(), exchange: "", currency: args[1].clone() }
+    let to = if recording { from } else { ledger.Day.parse(args[3]) catch { ledger.NotADay { .. } => return complain("not a date: ${args[3]}") } }
     try {
         provide { http.Client.Host } {
             provide { http.Client.Retry(retry_policy()), http.Client.Redirects(http.RedirectConfig {}), Web.Live, Yahoo } {
-                let closes = portfolio.Prices.between(security, from, to)?
-                for p in closes.prices { std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")? }
-                for s in closes.splits { std.sys.Stdio.write_out("${s.day.to_text()} split ${s.numerator.normalize().to_str()} for ${s.denominator.normalize().to_str()}\n")? }
+                if recording {
+                    let page = Web.get(chart_url(args[1], from)) catch { why => fail Trouble { what: std.text.show(why) } }
+                    std.sys.Stdio.write_out(page.text() catch { why => fail Trouble { what: std.text.show(why) } })?
+                } else if refreshing { refreshed(args[1], from, to)? } else { listed(args[0], args[1], from, to)? }
             }
         }
         0
     } catch {
         std.sys.IoError { .. } => 1,
-        why => complain(std.text.show(why)),
+        Trouble { what } => complain(what),
     }
 }
+
+/// Whatever went wrong, as it will be printed.
+priv struct Trouble { what: str }
 
 priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(what)
     1
+}
+
+priv fn listed(ticker: str, currency: str, from: ledger.Day, to: ledger.Day) needs { portfolio.Prices, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let security = portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: ticker.clone(), name: ticker.clone(), exchange: "", currency: currency.clone() }
+    let closes = portfolio.Prices.between(security, from, to) catch { why => fail Trouble { what: std.text.show(why) } }
+    for p in closes.prices { std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")? }
+    for s in closes.splits { std.sys.Stdio.write_out("${s.day.to_text()} split ${s.numerator.normalize().to_str()} for ${s.denominator.normalize().to_str()}\n")? }
+}
+
+priv fn refreshed(ticker: str, from: ledger.Day, to: ledger.Day) needs { portfolio.Prices, std.sys.Stdio } fails { Trouble, std.sys.IoError } {
+    let book = ledger.Book {}
+    let account = book.create_account(ledger.NewAccount { name: "Trial", kind: .Investment, opening: ledger.Amount.ZERO, opened: from }) catch { why => fail Trouble { what: std.text.show(why) } }
+    let one = portfolio.NewTrade { account: account.id, security: .Ticker(ticker.clone()), day: from, side: .Buy, shares: portfolio.Shares.parse("1") ?? portfolio.Shares.ZERO, price: ledger.Amount.parse("1") ?? ledger.Amount.ZERO }
+    provide { ledger.Ledger.Memory(move book), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let lines = report(one, to) catch { why => fail Trouble { what: std.text.show(why) } }
+        for l in lines { std.sys.Stdio.write_out("$l\n")? }
+    }
+}
+
+priv fn report(one: portfolio.NewTrade, to: ledger.Day) -> Vec<str> needs { portfolio.Portfolio, portfolio.Prices } fails { portfolio.Refusal } {
+    let bought = portfolio.Portfolio.add_trade(one)?
+    let out = ["${r.ticker}: ${std.text.show(r.outcome)}" for r in portfolio.refresh(one.account, to)?]
+    for p in portfolio.Portfolio.prices(bought.security)? { out.push("${p.day.to_text()} ${p.price.to_decimal().to_str()} ${std.text.show(p.origin)}") }
+    for m in portfolio.Portfolio.history(one.account, to, 400)?.missing() { out.push("no price for ${m.day.to_text()}, last ${m.last.to_text()}") }
+    out
 }

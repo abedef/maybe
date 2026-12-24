@@ -64,11 +64,17 @@ pub fn parse_chart(text: str, currency: str) -> portfolio.Closes fails { portfol
     }
 }
 
-/// The exchange's calendar day at a moment. `gmtoffset` is the exchange's offset now, which is an hour
-/// off for the half of the year on the other side of a clock change. A bar is stamped with the opening
-/// of its session, hours from either midnight, so that hour does not move it to another day.
+/// An hour, the most a clock change moves a moment.
+priv const CLOCK_CHANGE: i64 = 3_600
+
+/// The exchange's calendar day of a bar. `gmtoffset` is the exchange's offset now, which is an hour off
+/// for the half of the year on the other side of a clock change. A share's bar is stamped with the
+/// opening of its session, hours from either midnight, but a currency's is stamped with midnight in
+/// London: in summer that is 23:00 UTC, and with winter's offset the day before. So the day is taken an
+/// hour later than the stamp, which moves no session's opening past midnight and puts a midnight stamp
+/// back on its own day in either season.
 priv fn local_day(at: i64, offset: i64) -> ledger.Day fails { ledger.NotADay } {
-    ledger.Day.from_number(std.i64.div_floor(at + offset, 86_400))?
+    ledger.Day.from_number(std.i64.div_floor(at + offset + CLOCK_CHANGE, 86_400))?
 }
 
 /// The splits Yahoo lists, in order of day. A ratio that is not two positive numbers is no chart.

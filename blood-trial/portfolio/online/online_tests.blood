@@ -140,3 +140,22 @@ test "several splits multiply, a reverse split divides, and a ratio that is none
     let thirds = chart("0.1", "11", "1798059601").replace("\"indicators\"", r#""events":{"splits":{"1":{"date":1798036200,"numerator":2.0,"denominator":3.0}}},"indicators""#)
     assert shown(parse_chart(thirds, "USD")?.prices) == ["2026-12-22 0.0667", "2026-12-23 11.0000"]
 }
+
+test "a currency's summer bars, stamped an hour before winter's midnight, keep their own days" {
+    // Asked on 2026-12-24, in winter time, for EURUSD=X from July 6: London's midnight is 23:00 UTC
+    // in July and 00:00 UTC in December, and `gmtoffset` is December's.
+    let body = provide { std.sys.Host } { tape("yahoo_eurusd_2026-07-06_2026-12-24.json")? }
+    // The one answer stands in for whatever first day is asked for; more than was asked is left out.
+    let pages: Vec<(str, Page)> = [(chart_url("EURUSD=X", date(from)), plain(200, body.clone())) for from in ["2026-07-05", "2026-12-21", "2026-10-22"]]
+    provide { Web.Recorded(move pages), Yahoo } {
+        // Monday to Friday, none on the Sunday before; the first stamp is 2026-07-05 23:00 UTC.
+        let summer = portfolio.Prices.between(aapl("EURUSD=X", "USD"), date("2026-07-05"), date("2026-07-12"))?
+        assert shown(summer.prices) == ["2026-07-06 1.1438", "2026-07-07 1.1442", "2026-07-08 1.1404", "2026-07-09 1.1422", "2026-07-10 1.1433"]
+        // Winter's stamps are midnight UTC; the 24th was still trading when this was recorded.
+        let winter = portfolio.Prices.between(aapl("EURUSD=X", "USD"), date("2026-12-21"), date("2026-12-24"))?
+        assert shown(winter.prices) == ["2026-12-21 1.0681", "2026-12-22 1.0707", "2026-12-23 1.0703"]
+        // Across the change of October 25: Thursday, Friday, then Monday and Tuesday.
+        let change = portfolio.Prices.between(aapl("EURUSD=X", "USD"), date("2026-10-22"), date("2026-10-27"))?
+        assert shown(change.prices) == ["2026-10-22 1.1235", "2026-10-23 1.1221", "2026-10-26 1.1218", "2026-10-27 1.1174"]
+    }
+}
