@@ -26,10 +26,12 @@ swift test                # run the tests
 
 The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
 
-Two environment variables help while developing:
+Three environment variables help while developing:
 
 - `PERHAPS_FOLDER` keeps the ledger in another folder, so your own data stays out of it.
 - `PERHAPS_SCREENSHOTS` fills the app with demo data, saves a picture of each screen to that folder and quits.
+- `PERHAPS_ASK` asks Claude that question, prints the answer or the whole error and quits. It works only together with
+  `PERHAPS_FOLDER`, fills an empty folder with demo data, and uses the same access as the chat, so it is billed.
 
 ## Your data
 
@@ -48,7 +50,9 @@ not change it. Chats are saved in the ledger file.
 The app calls the Claude API through [App Attest](https://platform.claude.com/docs/en/manage-claude/app-attest):
 Apple confirms that a copy is genuine, and Anthropic gives it a short-lived token. There is no key in the app.
 This works only in a build signed by the team in `identity.sh`, and all of its use is billed to that team's
-Anthropic workspace. Other builds need the user's own API key, in Settings > Claude.
+Anthropic workspace. To make one, run `./setup-signing.sh` once per Mac, then `./build-app.sh`. It also needs a Mac
+with a Secure Enclave, Full Security and System Integrity Protection. `Perhaps.entitlements` lists what the app asks
+Apple for. The chat's model, Claude Opus 5.6, needs 30-day data retention in that workspace. Other builds need the user's own API key, in Settings > Claude.
 
 ## How it is organized
 

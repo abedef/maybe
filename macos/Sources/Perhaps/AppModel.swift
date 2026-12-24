@@ -66,6 +66,7 @@ final class AppModel {
             let store = try Store(path: folder.appending(path: "Ledger.sqlite").path(percentEncoded: false))
             let model = AppModel(store: store, book: try store.load())
             model.updateRates()
+            if Ask.question != nil { Ask.model = model }
             return model
         } catch {
             // Running on without a file would lose whatever the user enters.
