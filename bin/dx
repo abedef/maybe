@@ -26,6 +26,9 @@ Services (Postgres and Redis for this checkout)
 
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
+  mutate FAULTS.json [-j N] [--keep] [-- args]
+                   fault injection: apply each one-line fault in its own fresh copy of the
+                   workspace and report which the tests catch (see blood-trial/tools/mutate.py)
   app [-- args]    build the desktop app and run it; args are a ledger file, by default
                    ~/Library/Application Support/Maybe/ledger.db
   app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the
@@ -314,6 +317,7 @@ main() {
     env) cmd_env ;;
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
     test) cmd_test "$@" ;;
+    mutate) services_up; exec python3 "$ROOT/blood-trial/tools/mutate.py" "$@" ;;
     linux) cmd_linux ;;
     linux-sh) cmd_linux_sh "$@" ;;
     linux-build) cmd_linux_build "$@" ;;
