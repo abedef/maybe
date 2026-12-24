@@ -19,7 +19,7 @@ test "an unknown family finds nothing and has version 0" {
 }
 
 test "a refused date names its text and the problem" {
-    for (text, problem) in [("2025-02-30", DateProblem.NoSuchDay), ("0000-01-01", .NoSuchDay), ("tomorrow", .Unreadable), ("2025-1-1-1", .Unreadable), ("202511", .Unreadable), ("2025111", .Unreadable)] {
+    for (text, problem) in [("2025-02-30", DateProblem.NoSuchDay), ("0000-01-01", .NoSuchDay), ("tomorrow", .Unreadable), ("2025-1-1-1", .Unreadable), ("202511", .Unreadable), ("2025111", .Unreadable), ("01-02-03", .Unreadable), ("999-01-01", .Unreadable), ("2025-01-001", .Unreadable)] {
         let failure = try { Params { end_date: text.clone() }.filters()?; Option<InvalidDate>.None } catch { e => .Some(e) }
         assert failure == .Some(InvalidDate { text: text.clone(), problem })
     }
@@ -48,6 +48,23 @@ test "a sum beyond a decimal fails, one just within does not" {
                 let beyond = one_account([euro.clone(), usd("b", "0.5", 2)?])
                 let failed = try { beyond.totals(home(), Filters {})?; false } catch { std.Overflow {} => true, _ => ? }
                 assert failed
+            }
+        }
+    }
+}
+
+test "a sum of more than 128 bits fails instead of losing its upper half" {
+    provide { std.sys.SystemFs } {
+        let table = fixture_path("currencies_full.json")
+        provide { money.Currencies.File(table) } {
+            // 2^33 at a rate of 2^95 is 2^128, whose lower 128 bits are all 0.
+            let quotes = [transfer.Quote { from: "EUR", to: "USD", date: 100, rate: dec("39614081257132168796771975168")? }]
+            provide { transfer.ExchangeRates.Memory(quotes) } {
+                for amount in ["8589934592", "-8589934592"] {
+                    let b = one_account([Entry { currency: .Some("EUR"), ..usd("a", amount, 1)? }])
+                    let failed = try { b.totals(home(), Filters {})?; false } catch { std.Overflow {} => true, _ => ? }
+                    assert failed
+                }
             }
         }
     }

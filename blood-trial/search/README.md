@@ -69,7 +69,7 @@ Dates are day numbers from 1970-01-01, as in `balance`; times are microseconds.
 
 ```sh
 bin/dx test                                  # the gate, from the repository root
-cd blood-trial && blood test search          # this package: 23 tests
+cd blood-trial && blood test search          # this package: 24 tests
 blood bench search
 ```
 
@@ -82,18 +82,19 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/search.rb
 
 ## Tests
 
-- **Fixtures.** 23 cases from the Ruby tests and 1,110 from Rails: 858 lists with their order, page, totals and cache key, 123 API searches, 71 entry searches, 57 parameter sets and one for letter case. The tests pin the number of cases per operation and of expected fields compared (33 and 6,216), and fail on an expected field they do not know.
+- **Fixtures.** 23 cases from the Ruby tests and 1,512 from Rails: 1,174 lists with their order, page, totals and cache key, 183 API searches, 97 entry searches, 57 parameter sets and one for letter case. The tests pin the number of cases per operation and of expected fields compared (33 and 8,390), and fail on an expected field they do not know.
 - **Skipped**, 11 of the oracle cases: start dates PostgreSQL reads and this package does not, such as `today`, `01/01/2025` and `2025-01-01 10:30`. Each is checked to work in Rails and to be refused here as `Unreadable`.
 - **Laws** (`laws_tests.blood`, with `verify`): a search agrees with the SQL query written as nested loops (2,500 books); filters together keep what each keeps alone; newest first is oldest first backwards, whatever the order of the book; the pages put together are the list; negating every amount swaps income and expense; totals are the plain sums rounded once; a pattern matches as the definition of `ILIKE` says; an escaped text finds what the plain search finds; numbers up to 15 digits and dates read back; cleaning changes no result. One more test checks that the generated searches find, drop and repeat rows.
-- **By hand** (`search_tests.blood`): ties in `created_at`, failures with their contents, sums at the edge of a decimal, numbers no column holds.
+- **By hand** (`search_tests.blood`): ties in `created_at`, failures with their contents, sums at and beyond the edge of a decimal, numbers no column holds.
 - **Case folding**: `lower()` of all 1,112,063 characters is compared with PostgreSQL's (difference 3).
 - **Fuzzing against Rails** (not kept): 7,600 further generated inputs (books with filters, number, date, id and page texts, patterns, cache keys) went through Rails and this package. 7,310 gave the same result. The other 290 are dates refused here as `Unreadable`; PostgreSQL reads 12 of them, such as `210205` and `2/2//2-01`.
-- **Mutation check.** 92 one-line breaks of the code were tried. 14 passed at first. Oracle cases were added for five of them, and three were in code that did nothing and is gone. The remaining six change no result for a stored amount: where a failed pattern goes on inside a character, a lower limit for large numbers, a page size of 0, one more decimal in the sum, a bit more before an overflow the decimal package also reports, and a zero amount added to income. This was the author's own check; no second agent has reviewed the package.
+- **Mutation check.** 92 one-line breaks of the code were tried. 14 passed at first. Oracle cases were added for five of them, and three were in code that did nothing and is gone. The remaining six change no result for a stored amount: where a failed pattern goes on inside a character, a lower limit for large numbers, a page size of 0, one more decimal in the sum, a bit more before an overflow the decimal package also reports, and a zero amount added to income.
+- **Second review**, by another agent. It regenerated the fixtures byte for byte and wrote 402 further cases (`edges` and `crowded_case` in `search_cases.rb`), now part of the oracle fixture; the code needed no change. Another 7,789 generated inputs (not kept) went through Rails and this package: 7,681 agreed. Of the rest, 107 are date texts refused here as `Unreadable` (PostgreSQL reads 12 of them and calls 95 out of range) and one is difference 10 below. Of 172 one-line breaks, eight passed the suite as it was. Four of them mattered: a dash after any even number of digits in an account id, a year of fewer than four digits, a day of three, and a missing overflow check, which gave a wrong total. Each has a test now. The other four change no result. The law about plain sums drew almost no sum near a half, so it did not notice when rounding was taken out; its amounts now include halves.
 
 ## Differences from Ruby
 
 1. **Ties** in `created_at` are broken by the order of the book. Ruby leaves them to the query plan.
-2. **Dates**: only year-month-day forms are read (see `InvalidDate`). Every other text is `Unreadable`, where PostgreSQL reads some and calls others, such as `322023`, a day that does not exist.
+2. **Dates**: only year-month-day forms are read (see `InvalidDate`). Every other text is `Unreadable`, where PostgreSQL reads some and calls others, such as `322023`, a day that does not exist. It reads `01-02-03` as 2 January 2003 and `2025-01-001` as 1 January; both are refused here.
 3. **Letters new in Unicode**: 48 capital letters from recent Unicode versions are lowercased here and not by the C library of the reference PostgreSQL (glibc 2.41). Another PostgreSQL may differ from both.
 4. **Wrong input is a typed failure.** Rails answers with a server error.
 5. **A total above about 7.9 * 10^28** fails `std.Overflow`. A rate has at most about 28 significant digits; the column has no limit.
@@ -101,6 +102,7 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/search.rb
 7. **An empty text or list means "no filter" in the cache key** as after `search_params`. The assistant skips that step, so its keys can differ.
 8. **Nothing is cached.** The key is computed for whoever does.
 9. **Not ported**: the session's memory of filters and `clear_filter`, the other filters of the public API, grouping the page by date and hiding one side of a transfer, which are display.
+10. **An amount filter of 60 characters or more followed by other text**: Ruby's `to_f` then drops what comes after about the 59th character, the exponent included. `0.` with 58 zeros, `1` and `x` is 0 there and a very small number here.
 
 **One floating-point value.** `Size.parse` goes through an `f64`, because the Ruby app calls `to_f` and compares with that; an oracle case of 19 digits depends on it. It is a number to compare with. No amount or total passes through a float.
 
@@ -141,6 +143,6 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/search.rb
 | `blood check`, `blood lint search` | no findings |
 | `blood lint --dead search` | the benchmarks and their helpers; everything else is reached only by tests, since no application calls the package yet |
 | `blood map --smells search` | highest complexity 16, `EntryFilters.prepare`; `zero_prod_callers` lists the public API |
-| `blood test search --guard`, `--asan`, `--release` | 23 passed each |
-| `blood test search --slowest 5` | slowest 0.5 s, the nested-loop law; then 0.3 s, the Rails cases |
+| `blood test search --guard`, `--asan`, `--release` | 24 passed each |
+| `blood test search --slowest 5` | slowest about 0.4 s, the nested-loop law; then 0.3 s, the Rails cases |
 | `blood bench search`, ten years (21,900 transactions) | first page 0.3 ms, three filters 0.6 ms, totals 0.6 ms |

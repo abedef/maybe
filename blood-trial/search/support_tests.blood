@@ -65,7 +65,8 @@ priv fn draw_book(mut t: std.Tape) -> Book {
             name: NAMES[t.pick(6)].clone(),
             notes: if t.bool() { .Some(NAMES[t.pick(6)].clone()) } else { .None },
             date: if t.pick(12) == 11 { .None } else { .Some(FIRST_DAY + t.pick(DAYS).to_i64()) },
-            amount: decimal.Decimal.from_i64_scale([t.int_span(-300, 300), t.int_span(-3, 3) * 1_000_000][t.pick(2)], 4) ?? decimal.Decimal.ZERO,
+            // Near a cent, whole hundreds, or halves, so that many sums are a tie or close to one.
+            amount: decimal.Decimal.from_i64_scale([t.int_span(-300, 300), t.int_span(-3, 3) * 1_000_000, t.int_span(-9, 9) * 5_000][t.pick(3)], 4) ?? decimal.Decimal.ZERO,
             currency: if t.pick(10) == 9 { .None } else { .Some(CURRENCIES[t.pick(4)].clone()) },
             // Distinct, and in no order.
             created_at: ((i * 7 + 3) % 25).to_i64(),

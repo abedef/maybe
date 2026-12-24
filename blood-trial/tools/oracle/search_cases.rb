@@ -49,6 +49,10 @@ class SearchCases
     random_worlds
     entry_search
     add("lower", "every character PostgreSQL lowercases", {})
+    edges
+    100.times { |seed| crowded_case("list", seed) }
+    25.times { |seed| crowded_case("entries", 10_000 + seed) }
+    25.times { |seed| crowded_case("text", 20_000 + seed) }
   end
 
   # --- what the Ruby tests assert ------------------------------------------------
@@ -481,5 +485,120 @@ class SearchCases
       entries("entries by types: EntrySearch takes the filter and ignores it", w, { "types" => "expense" })
       entries("entries with a bad date", w, { "start_date" => "nope" })
       entries("entries with a blank search", w, { "search" => " " })
+    end
+
+    # --- added by a second reviewer --------------------------------------------------
+    # Written without looking for what the port does, to test it on inputs its author did not choose.
+
+    def edges
+      sum = ->(name, amounts, **rest) { list("edge sum: #{name}", world(amounts.each_with_index.map { |a, i| txn("t#{i}", a) }, **rest)) }
+      sum.("ties to an even and an odd unit", %w[2.5 -3.5])
+      sum.("one ten-thousandth under and over a tie", %w[2.4999 -2.5001])
+      sum.("ties made of ten-thousandths", %w[0.0001 0.4999 -0.2501 -0.2499])
+      sum.("the smallest amounts", %w[0.0001 -0.0001])
+      sum.("nothing but zeros", %w[0 0 0])
+      sum.("income alone", %w[-0.5 -0.5 -0.4999])
+      sum.("the largest amounts both ways", %w[999999999999999.9999 -999999999999999.9999 0.0001 -0.0001])
+      sum.("a currency of three decimals", %w[1.2345 -7.5], family: HOME.merge("currency" => "KWD"))
+      sum.("a currency without decimals", %w[0.5 -1.4999], family: HOME.merge("currency" => "JPY"))
+      sum.("a currency in mixed case", %w[5], family: HOME.merge("currency" => "Eur"))
+      sum.("an empty currency", %w[5], family: HOME.merge("currency" => ""))
+
+      # Every currency has its own rate and every date its own, so any mix-up shows in the sum.
+      ends = %w[2023-12-31 2024-01-01 2024-02-28 2024-02-29 2024-03-01 2024-12-31 2025-01-01 2025-02-28 2025-03-01]
+      rates = %w[EUR GBP JPY].each_with_index.flat_map { |c, i| ends.each_with_index.map { |d, j| rate(c, "USD", "#{i + 1}.#{j + 1}0#{i}", d) } }
+      moved = ends.each_with_index.map { |d, j| txn("d#{j}", j.odd? ? "-10.0001" : "10.0001", currency: %w[EUR GBP JPY][j % 3], date: d) }
+      list("edge rates: a rate for each day and currency", world(moved, rates: rates))
+      ends.each { |d| list("edge rates: only #{d}", world(moved, rates: rates), { "start_date" => d, "end_date" => d }) }
+      list("edge rates: one day of the rates is missing", world(moved, rates: rates.reject { |r| r["date"] == "2024-02-29" }))
+      list("edge rates: a family in euros", world([ txn("a", 10), txn("b", -10, currency: "GBP"), txn("c", "0.5", currency: "EUR") ], rates: [ rate("USD", "EUR", "0.95"), rate("EUR", "USD", "1.05"), rate("GBP", "USD", "1.3") ], family: HOME.merge("currency" => "EUR")))
+      list("edge rates: a zero amount at a negative rate", world([ txn("a", 0, currency: "EUR"), txn("b", 0) ], rates: [ rate("EUR", "USD", "-3") ]))
+      list("edge rates: a tiny rate", world([ txn("a", "999999999999999.9999", currency: "EUR"), txn("b", "-0.0001", currency: "EUR") ], rates: [ rate("EUR", "USD", "0.0000000000000005") ]))
+      list("edge rates: negative and positive rates do not cancel", world([ txn("a", 10, currency: "EUR"), txn("b", 10, currency: "GBP") ], rates: [ rate("EUR", "USD", "-1"), rate("GBP", "USD", "1") ]))
+      list("edge rates: internal kinds at a rate", world(KINDS.map { |k| txn(k, 10, kind: k, currency: "EUR") } + KINDS.map { |k| txn("#{k}-in", -10, kind: k, currency: "EUR") }, rates: [ rate("EUR", "USD", "7") ]))
+
+      doubled = world([ txn("a", "0.25", tags: %w[x y]), txn("b", "-0.1667", tags: %w[x y x]), txn("c", 3, tags: %w[y], kind: "cc_payment"), txn("d", 0, tags: %w[x x]), txn("e", "10.5", currency: "EUR", tags: %w[x y]) ],
+                      tags: [ tag("x", "X"), tag("y", "Y") ], rates: [ rate("EUR", "USD", "0.1") ])
+      [ %w[X], %w[Y], %w[X Y], %w[Y X X] ].each { |t| list("edge tags: sums counted per tagging, #{t.join(", ")}", doubled, { "tags" => t }) }
+      list("edge tags: with a merchant filter", world([ txn("a", 5, tags: %w[x y], merchant: "m"), txn("b", 5, tags: %w[x y]) ], tags: [ tag("x", "X"), tag("y", "Y") ], merchants: [ merchant("m", "M") ]), { "tags" => %w[X Y], "merchants" => %w[M] }, { "per_page" => "1" })
+      list("edge tags: a merchant filter alone on rows with tags", doubled.merge("merchants" => [ merchant("m", "M") ], "entries" => doubled["entries"].map { |e| e.merge("merchant" => "m") }), { "merchants" => %w[M] }, { "per_page" => "2", "page" => "2" })
+
+      close = world(%w[9.98 9.9899 9.99 9.9901 10 10.0099 10.01 10.0101 10.02 -9.99 -9.9899 -10.01 -10.0101 0 0.0001 0.01 0.0101 -0.01 -0.0101 0.005].map { |a| txn(a, a) })
+      [ "10.0001", "9.9999", "10.00005", "0.0001", "0.005", "0.00", "-0.0", "1e1", "1.0e1", "100e-1", "0.1e+2", "10.0000000000000001", "９", "1０", "10,00", "1.005", "2.675", " \n-10", "+-10", "1_0", "1e1.5", "0_1", "10e", "10e+", "0b11", "0o17", ".5.", "-.01", "010", "10\u00a0", "10%" ]
+        .each_with_index { |a, i| list("edge amount: #{a.inspect}", close, { "amount" => a, "amount_operator" => %w[equal less greater][i % 3] }) }
+      large = world(%w[9007199254740.9930 9007199254740.9931 999999999999999.9999 999999999999999.9 100000000000000 123456789012345.67].map { |a| txn(a, a) })
+      [ "9007199254740.9931", "999999999999999.9999", "999999999999999.9", "100000000000000", "123456789012345.67", "9007199254740993" ].each { |a| %w[equal less greater].each { |op| list("edge amount: #{op} #{a}", large, { "amount" => a, "amount_operator" => op }) } }
+
+      days = world((%w[1999-12-31 2000-02-29 2000-03-01 2023-02-28 2023-03-01 2024-02-29 2024-03-31 2024-04-30 2024-05-01 9999-12-31 0001-01-01].map { |d| txn(d, 5, date: d) }) << txn("none", 5, date: nil))
+      [ "2000-02-29", "1900-02-29", "2100-02-29", "2023-02-29", "2024-04-31", "2024-06-31", "9999-12-31", "0001-01-01", "2024/2/29", "2024.4.30", "20240229", "20230229", "20241301", "2024-4-31", "\t2024-05-01\n", "2024-05-01\u3000", "2024- 05-01", "２０２４-05-01" ]
+        .each { |d| list("edge date: from #{d.inspect}", days, { "start_date" => d }); list("edge date: until #{d.inspect}", days, { "end_date" => d }) }
+
+      words = [ "é", "e\u0301", "É", "a%", "a\\%", "a_c", "abc", "A", "ａ", "ab\u0000".delete("\u0000"), "%%", "\\\\", "\\", "aaa", "aab", "aabaab", "日本日", "x👍y👍z", "\n", "İi", "ıI", "ŉ", "ﬁ", "ẞß", "Σς" ]
+      lines = world(words.each_with_index.map { |n, i| txn("w#{i}", 5, name: n, notes: words[(i * 7 + 3) % words.size]) })
+      [ "É", "E\u0301", "aab", "a_b", "a%b", "_a_", "%a", "a%", "b%a", "本", "本_", "👍%👍", "👍_👍", "i", "ı", "ﬁ", "FI", "ß", "ss", "ς", "\\\\\\", "\\\\", "\\a", "\\%\\", "%\\%", "_\\_", "\\\\%", "__", "____", "%_%_%_%", "ａ", "Ａ", "\n", " a" ]
+        .each { |t| list("edge search: #{t.inspect}", lines, { "search" => t }); add("text", "edge search: #{t.inspect}", lines.merge("params" => { "q" => { "search" => t } })) }
+      long = "ab" * 300
+      list("edge search: a long text", world([ txn("a", 5, name: long), txn("b", 5, name: long + "c"), txn("c", 5, name: long.chop) ]), { "search" => (long + "C")[1..] })
+      add("text", "edge search: many runs", world([ txn("a", 5, name: long + "c"), txn("b", 5, name: long) ]).merge("params" => { "q" => { "search" => "a%b%a%b%c" } }))
+
+      [ [ "after two digits", 2 ], [ "after six", 6 ], [ "after thirty", 30 ], [ "after twenty-eight", 28 ] ].each { |where, at| list("edge id: a dash #{where}", world([ txn("a", 5), txn("b", 5, account: CARD) ]), { "account_ids" => [ CHECKING.delete("-").insert(at, "-") ] }) }
+
+      # Names that differ only in a way that must count.
+      names = [ "Café", "Cafe\u0301", "CAFÉ", "Café ", "Cafe", "Uncategorized", "uncategorized", "Uncategorized ", "50%", "a\\b", "O'Brien", "" ]
+      of = names.each_with_index.map { |n, i| [ "n#{i}", n ] }
+      rows = of.map { |id, _| txn(id, 5, category: id, merchant: id, tags: [ id ]) } + [ txn("bare", 5), txn("bare-move", 5, kind: "funds_movement"), txn("named-move", 5, kind: "funds_movement", category: "n5") ]
+      w = world(rows, categories: of.map { |id, n| category(id, n) }, merchants: of.map { |id, n| merchant(id, n) }, tags: of.map { |id, n| tag(id, n) })
+      names.each { |n| %w[categories merchants tags].each { |key| list("edge name: #{key} #{n.inspect}", w, { key => [ n ] }) } }
+      list("edge name: all at once", w, { "categories" => names, "merchants" => names, "tags" => names })
+
+      tied = world([ txn("a", 5, date: nil, at: 9), txn("b", 5, date: nil, at: 10, type: "Trade"), txn("c", 5, date: nil, at: 1, type: "Valuation", account: CARD), txn("d", 5, at: 9), txn("e", 5, at: 2, type: "Valuation"), txn("f", 5, date: "2025-03-11", at: 0), txn("g", 5, date: "2025-03-09", at: 20), txn("h", 5, at: 8, type: "Trade") ])
+      entries("edge order: valuations, trades and missing dates", tied)
+      list("edge order: the same, transactions only", tied)
+      list("edge order: moments a microsecond apart", world([ 1_741_599_999_999_999, 1_741_600_000_000_001, 1_741_600_000_000_000 ].each_with_index.map { |at, i| txn("m#{i}", 5, at: at) }))
+
+      nine = world((1..9).map { |i| txn("p#{i}", 5) })
+      [ [ "3", "3" ], [ "4", "3" ], [ "9", "1" ], [ "10", "1" ], [ "1", "9" ], [ "1", "8" ], [ "2", "8" ], [ "99999999999999999999", "2" ], [ "\t2", "2" ], [ "2_0", "2" ], [ "２", "2" ], [ "1e3", "2" ], [ "-0", "2" ], [ "-99999999999999999999", "2" ], [ "2", "٣" ], [ "2", "0x5" ] ]
+        .each { |page, size| list("edge page: #{page.inspect} of #{size.inspect}", nine, {}, { "page" => page, "per_page" => size }) }
+
+      { "seconds end" => 1_741_600_000_999_999, "epoch" => 0, "a microsecond before 1970" => -1, "a second before 1970" => -1_000_000 }.each { |name, at| list("edge version: #{name}", world([ txn("a", 5, touched: at), txn("b", 5, touched: at - 1_000_000) ])) }
+    end
+
+    # Books in which nearly every sum is close to a tie, names differ by case, accent or space, dates
+    # sit at the ends of months, and most columns that may be NULL often are.
+    def crowded_case(op, seed)
+      rng = Random.new(seed + 777_000)
+      pick = ->(from) { from.sample(random: rng) }
+      some = ->(from, most) { Array.new(1 + rng.rand(most)) { pick.(from) } }
+      maybe = ->(odds, &value) { value.call if rng.rand(100) < odds }
+      words = [ "Café", "café", "CAFÉ ", "cafe", "Uncategorized", "uncategorized", "%", "a_b", "A_B", "aXb", "x\\y", "日本", "" ]
+      days = %w[2023-12-31 2024-01-01 2024-01-31 2024-02-01 2024-02-28 2024-02-29 2024-03-01 1969-12-31 1970-01-01]
+      codes = %w[USD EUR KWD JPY eur]
+      home = HOME.merge("currency" => pick.(%w[USD USD EUR JPY KWD usd]))
+      ids = [ CHECKING, CARD, LOAN, FAR ]
+      accounts = ids.map { |id| account(id, maybe.(85) { pick.(words) }, family: rng.rand(6).zero? ? "other" : "home", status: maybe.(90) { pick.(%w[active active draft disabled pending_deletion]) }) }
+      named = ->(prefix) { (1..5).map { |n| [ "#{prefix}#{n}", pick.(words) ] } }
+      categories = named.("c").map { |id, n| category(id, n) }
+      merchants = named.("m").map { |id, n| merchant(id, n) }
+      tags = named.("t").map { |id, n| tag(id, rng.rand(6).zero? ? nil : n) }
+      size = 3 + rng.rand(15)
+      moments = (0...size).to_a.shuffle(random: rng)
+      entries = Array.new(size) do |i|
+        amount = pick.([ "0", "0.5", "0.4999", "0.0001", "0.25", "1.005", "10", "10.01", "9.99", "10.0101", "999999999999999.9999", (BigDecimal(rng.rand(1..50_000)) / 10_000).to_s("F") ])
+        txn("e#{i}", rng.rand(2).zero? || amount == "0" ? amount : "-#{amount}", name: pick.(words), notes: maybe.(50) { pick.(words) }, account: pick.(ids), date: maybe.(90) { pick.(days) }, currency: maybe.(90) { pick.(codes) }, kind: pick.(KINDS),
+            category: maybe.(55) { pick.(categories)["id"] }, merchant: maybe.(55) { pick.(merchants)["id"] }, tags: maybe.(65) { some.(tags, 4).map { |t| t["id"] } } || [], excluded: pick.([ true, false, nil ]),
+            type: pick.(op == "list" ? %w[Transaction] * 6 + %w[Trade Valuation] : %w[Transaction Transaction Trade Valuation]), at: moments[i] - size / 2, touched: rng.rand(-3_000_000..3_000_000))
+      end
+      rates = codes.flat_map { |from| days.filter_map { |d| maybe.(65) { rate(from, home["currency"], pick.([ "1", "0.5", "2", "0", "-0.5", "1.0001", "0.3333333333333333333333333333", "156.5", "0.0000000001" ]), d) } } }
+      w = world(entries, accounts: accounts, categories: categories, merchants: merchants, tags: tags, rates: rates, family: home)
+      return add(op, "crowded world #{seed}", w.merge("params" => { "q" => { "search" => pick.([ "é", "CAF_", "a%b", "a_b", "a\\_b", "\\\\", "%", "\\%", "本", "_", " ", "cat", "__" ]) } })) if op == "text"
+
+      few = pick.([ 8, 20, 35 ])
+      q = { "search" => maybe.(few) { pick.([ "caf", "É", "%", "_", "\\", "日", "a", " " ]) }, "amount" => maybe.(few + 10) { pick.([ "10", "-10", "0", "0.5", "0.4999", "9.995", "1e15", "x" ]) }, "amount_operator" => maybe.(85) { pick.(%w[equal less greater]) },
+            "start_date" => maybe.(few) { pick.(days) }, "end_date" => maybe.(few) { pick.(days) }, "accounts" => maybe.(few) { some.(words, 5) }, "account_ids" => maybe.(few) { some.(ids + [ CARD.upcase, "nope", "" ], 3) } }
+      return add(op, "crowded world #{seed}", w.merge("params" => { "q" => q.compact })) if op == "entries"
+
+      q.merge!("types" => maybe.(few + 15) { some.(%w[income expense transfer], 3) }, "categories" => maybe.(few + 10) { some.(words, 5) }, "merchants" => maybe.(few) { some.(words, 6) }, "tags" => maybe.(few + 10) { some.(words, 6) },
+               "active_accounts_only" => maybe.(60) { pick.(%w[true false 0]) })
+      add(op, "crowded world #{seed}", w.merge("params" => { "q" => q.compact, "page" => maybe.(25) { rng.rand(1..3).to_s }, "per_page" => maybe.(40) { rng.rand(1..6).to_s } }.compact))
     end
 end

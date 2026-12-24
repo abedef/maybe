@@ -28,7 +28,7 @@ The database compares text by bytes (`=` and `IN`), and folds case for `ILIKE` w
 | `amount_operator` | `equal`, `less`, `greater`; with any other text there is no amount filter |
 | `start_date`, `end_date` | handed to PostgreSQL as text, which reads it |
 
-`to_f` skips ASCII spaces, takes one sign, digits with single `_` between them, a fraction and an exponent, and ignores the rest. `1,234.56` is 1; `$10`, `NaN` and `0x0A` are 0; `1e400` is infinite. The result is a 64-bit float, sent to PostgreSQL in its shortest decimal spelling. An amount of 16 digits or more may so be compared with a neighbouring number.
+`to_f` skips ASCII spaces, takes one sign, digits with single `_` between them, a fraction and an exponent, and ignores the rest. `1,234.56` is 1; `$10`, `NaN` and `0x0A` are 0; `1e400` is infinite. When other text follows a number of 60 characters or more, Ruby drops what comes after about the 59th, the exponent included (checked by hand; the port reads all of it). The result is a 64-bit float, sent to PostgreSQL in its shortest decimal spelling. An amount of 16 digits or more may so be compared with a neighbouring number.
 
 A date that is not a day fails the whole request: `PG::DatetimeFieldOverflow` for `2025-02-30`, `PG::InvalidDatetimeFormat` for `garbage`, also when there is nothing to search. PostgreSQL reads many forms: `2025-1-1`, `2025/01/01`, `20250101`, `Jan 1, 2025`, `today`, `infinity`. The app's date fields send `YYYY-MM-DD`.
 
