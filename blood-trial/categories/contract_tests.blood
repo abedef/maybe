@@ -214,8 +214,10 @@ priv fn play(seed: u64) -> Vec<(Reply, Seen, Vec<i64>)> needs { Categories } fai
     out
 }
 
-test "contract: both keep generated sessions alike" {
-    for seed in 0u64..60 {
+/// Sessions `from` to `from + 9`. SQLite reads everything for every answer, so sixty in one test come
+/// near the limit of 60 seconds on a busy machine.
+priv fn check_alike(from: u64) needs { std.test.Asserts } fails { Refusal, sql.Error } {
+    for seed in from..from + 10 {
         let memory = provide { Categories.Memory(stocked()) } { play(seed)? }
         let file = provide { sql.sqlite.Memory, Categories.Sqlite } {
             check_prepare()?
@@ -224,3 +226,10 @@ test "contract: both keep generated sessions alike" {
         assert (seed, memory) == (seed, file)
     }
 }
+
+test "contract: both keep generated sessions alike, 1 of 6" { check_alike(0)? }
+test "contract: both keep generated sessions alike, 2 of 6" { check_alike(10)? }
+test "contract: both keep generated sessions alike, 3 of 6" { check_alike(20)? }
+test "contract: both keep generated sessions alike, 4 of 6" { check_alike(30)? }
+test "contract: both keep generated sessions alike, 5 of 6" { check_alike(40)? }
+test "contract: both keep generated sessions alike, 6 of 6" { check_alike(50)? }
