@@ -1,0 +1,282 @@
+namespace market
+
+// Laws of the importers over generated tables and providers, checked with `verify.property`: it
+// draws cases, shrinks one that breaks a law and prints a replay token. It runs natively, so the
+// real `Memory` layers are used.
+
+priv const TRIALS: u64 = 400
+
+/// One generated window with what is stored and what the provider knows.
+priv struct Case {
+    today: i64,
+    window: Window,
+    stored: Vec<DayPrice>,
+    known: Vec<DayPrice>,
+}
+
+/// Values with four places, now and then with five, so that some are halfway.
+priv fn draw_value(mut t: std.Tape, places: u8) -> decimal.Decimal {
+    decimal.Decimal.from_i64_scale(t.int_span(0, 400_000), places) ?? decimal.Decimal.ONE
+}
+
+/// Days from `first` to `last`, each kept with a chance of `chance` in four.
+priv fn draw_days(mut t: std.Tape, first: i64, last: i64, chance: u64, places: u8) -> Vec<DayPrice> {
+    let days: Vec<DayPrice> = []
+    for date in first..=last {
+        if t.pick(4) < chance { days.push(DayPrice { date, price: draw_value(mut t, places), currency: .Some(money.DEFAULT_CURRENCY) }) }
+    }
+    days
+}
+
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let today = t.int_span(-3000, 30_000)
+    let first = today - t.int_span(-1, 12)
+    let last = if t.pick(3) == 0 { first + t.int_span(0, 6) } else { today + t.int_span(0, 3) }
+    let stored_chance = t.pick(5)
+    let known_chance = t.pick(5)
+    // The provider's history may begin inside the window.
+    let known_first = first + (if t.pick(3) == 0 { t.int_span(-3, 3) } else { -9 })
+    let places: u8 = if t.pick(4) == 0 { 5 } else { 4 }
+    Case {
+        today,
+        window: Window { first, last, clear_cache: t.pick(3) == 0 },
+        stored: draw_days(mut t, first - 2, today + 1, stored_chance, 4),
+        known: draw_days(mut t, known_first, today + 1, known_chance, places),
+    }
+}
+
+priv fn Case.last(c: Case) -> i64 { std.num.min(c.window.last, c.today) }
+
+priv fn quotes(days: [DayPrice]) -> Vec<holding.Quote> {
+    [holding.Quote { security: "A", date: d.date, price: money.Money.new(d.price, d.currency ?? money.DEFAULT_CURRENCY) } for d in days]
+}
+
+priv fn rate_quotes(days: [DayPrice]) -> Vec<money.Quote> {
+    let eur = code_of("EUR") ?? money.DEFAULT_CURRENCY
+    [money.Quote { from: eur, to: money.DEFAULT_CURRENCY, date: std.time.civil_from_days(d.date), rate: money.Rate.new(d.price) ?? money.Rate.ONE } for d in days]
+}
+
+priv fn prices_of(c: Case, stored: [holding.Quote]) -> Import<holding.Quote> {
+    provide { balance.Calendar.Fixed(c.today), holding.SecurityPrices.Memory(stored), PriceProvider.Memory([Listing { ticker: "TA", prices: c.known.clone() }]) } {
+        // No generated price is too large.
+        import_prices(security("A"), c.window) catch { PriceTooLarge { .. } => Import<holding.Quote>.NoProvider }
+    }
+}
+
+priv fn rates_of(c: Case, stored: [money.Quote]) -> Import<money.Quote> {
+    let eur = code_of("EUR") ?? money.DEFAULT_CURRENCY
+    provide { balance.Calendar.Fixed(c.today), StoredRates.Memory(stored), RateProvider.Memory(rate_quotes(c.known)) } {
+        import_rates(eur, money.DEFAULT_CURRENCY, c.window)
+    }
+}
+
+priv fn on_day(days: [DayPrice], date: i64) -> Option<decimal.Decimal> {
+    for d in days {
+        if d.date == date { return .Some(d.price) }
+    }
+    .None
+}
+
+/// The specification read as a definition of each day by itself: what a filled window holds on
+/// `date`. `.None` when the import must not fill anything.
+priv fn price_by_definition(c: Case, date: i64) -> Option<decimal.Decimal> {
+    // The latest day up to `date` with a value of its own, down to the first day of the window.
+    for back in 0..=date - c.window.first {
+        let stored = on_day(c.stored, date - back)
+        let known = on_day(c.known, date - back)
+        let own = if known.is_some() && (c.window.clear_cache || stored.is_none()) { known } else { stored }
+        // Days already stored before the first gap do not hand their value on.
+        let written = c.window.clear_cache || date - back >= first_gap(c)
+        if written && own.is_some() { return own }
+    }
+    for back in 0i64..=BUFFER_DAYS + 12 {
+        let day = c.window.first - back
+        let asked_from = (if c.window.clear_cache { c.window.first } else { first_gap(c) }) - BUFFER_DAYS
+        if day >= asked_from && on_day(c.known, day) is .Some(price) { return .Some(price) }
+    }
+    on_day(c.stored, c.window.first)
+}
+
+priv fn first_gap(c: Case) -> i64 {
+    let day = c.window.first
+    while on_day(c.stored, day).is_some() { day += 1 }
+    day
+}
+
+test "law: each price is the day's own, or else the one before it, as the specification says" {
+    verify.property(.{ name: "definition", seed: 1, trials: 2000 }) { mut t =>
+        let c = draw_case(mut t)
+        let done = prices_of(c, quotes(c.stored))
+        if done is .Filled(rows) {
+            rows.all { r => price_by_definition(c, r.date) is .Some(p) && (p.round_dp_with(4, .HalfAwayFromZero) ?? p) == r.price.amount }
+        } else if done is .NoStartValue {
+            price_by_definition(c, c.window.first).is_none() || c.known.all({ k => k.date > c.window.first })
+        } else {
+            true
+        }
+    }
+}
+
+test "law: rows run day by day from the first gap, or the first day when clearing, to the last" {
+    verify.property(.{ name: "daily", seed: 2, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let from = if c.window.clear_cache { c.window.first } else { first_gap(c) }
+        let rows = prices_of(c, quotes(c.stored))
+        let rates = rates_of(c, rate_quotes(c.stored))
+        let want = [day for day in from..=c.last()]
+        let prices_run = if rows is .Filled(filled) { [r.date for r in filled] == want } else { true }
+        let rates_run = if rates is .Filled(filled) { [std.time.days_from_civil(r.date) for r in filled] == want } else { true }
+        prices_run && rates_run
+    }
+}
+
+test "law: importing again after saving finds nothing to do, or the same rows when clearing" {
+    verify.property(.{ name: "settled", seed: 3, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let table = quotes(c.stored)
+        let done = prices_of(c, table)
+        let rate_table = rate_quotes(c.stored)
+        let rates = rates_of(c, rate_table)
+        let prices_settle = if done is .Filled(rows) {
+            let again = prices_of(c, save_prices(table, rows))
+            if c.window.clear_cache { sketch_prices(again) == sketch_prices(done) } else { again is .UpToDate }
+        } else { true }
+        let rates_settle = if rates is .Filled(rows) {
+            let again = rates_of(c, save_rates(rate_table, rows))
+            if c.window.clear_cache { true } else { again is .UpToDate }
+        } else { true }
+        prices_settle && rates_settle
+    }
+}
+
+test "law: without clearing, no stored value changes" {
+    verify.property(.{ name: "kept", seed: 4, trials: TRIALS }) { mut t =>
+        let drawn = draw_case(mut t)
+        let c = Case { window: Window { clear_cache: false, ..drawn.window }, today: drawn.today, stored: drawn.stored.clone(), known: drawn.known.clone() }
+        let table = quotes(c.stored)
+        let rate_table = rate_quotes(c.stored)
+        let prices_kept = if prices_of(c, table) is .Filled(rows) { rows.all { r => (on_day(c.stored, r.date) ?? r.price.amount) == r.price.amount } } else { true }
+        let rates_kept = if rates_of(c, rate_table) is .Filled(rows) { rows.all { r => (on_day(c.stored, std.time.days_from_civil(r.date)) ?? r.rate.value()) == r.rate.value() } } else { true }
+        prices_kept && rates_kept
+    }
+}
+
+test "law: rates and prices agree, except that rates start from zero where prices start from the provider" {
+    verify.property(.{ name: "twins", seed: 5, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let prices = prices_of(c, quotes(c.stored))
+        let rates = rates_of(c, rate_quotes(c.stored))
+        let .Filled(p) = prices else { return outcome_name(prices) == outcome_name(rates) }
+        let .Filled(r) = rates else { return false }
+        let zero = true
+        for i in 0..r.len() {
+            let rate = r[i].rate.value()
+            let own = on_day(c.stored, p[i].date).is_some() || on_day(c.known, p[i].date).is_some()
+            if own { zero = false }
+            // Until a day has a value of its own, rates are either all zero or the stored start.
+            let from_provider = c.known.any({ k => k.date <= c.window.first && k.date >= asked_from(c) })
+            let want = if zero && from_provider { decimal.Decimal.ZERO } else { p[i].price.amount }
+            if (rate.round_dp_with(4, .HalfAwayFromZero) ?? rate) != want { return false }
+        }
+        true
+    }
+}
+
+priv fn asked_from(c: Case) -> i64 { (if c.window.clear_cache { c.window.first } else { first_gap(c) }) - BUFFER_DAYS }
+
+test "law: the order the provider and the table list days in does not matter" {
+    verify.property(.{ name: "order", seed: 6, trials: TRIALS }) { mut t =>
+        let c = draw_case(mut t)
+        let mixed = Case { today: c.today, window: c.window, stored: c.stored.clone(), known: c.known.clone() }
+        for i in 1..mixed.known.len() { mixed.known.swap(i, t.pick(i + 1)) }
+        for i in 1..mixed.stored.len() { mixed.stored.swap(i, t.pick(i + 1)) }
+        sketch_prices(prices_of(mixed, quotes(mixed.stored))) == sketch_prices(prices_of(c, quotes(c.stored)))
+            && sketch_rates(rates_of(mixed, rate_quotes(mixed.stored))) == sketch_rates(rates_of(c, rate_quotes(c.stored)))
+    }
+}
+
+priv struct Books {
+    accounts: Vec<Account>,
+    entries: Vec<Entry>,
+}
+
+priv fn draw_code(mut t: std.Tape) -> money.Code {
+    let names: [str; 4] = ["USD", "EUR", "GBP", "CAD"]
+    code_of(names[t.pick(4)]) ?? money.DEFAULT_CURRENCY
+}
+
+priv fn draw_books(mut t: std.Tape, today: i64) -> Books {
+    let accounts: Vec<Account> = []
+    for i in 0..t.uint_span(1, 4) { accounts.push(Account { id: "a$i", currency: draw_code(mut t), family_currency: draw_code(mut t) }) }
+    let entries = t.vec<Entry>(8) { mut t => Entry { account: "a${t.pick(4)}", date: today - t.int_span(-2, 45), currency: draw_code(mut t) } }
+    entries.retain { e => accounts.any({ a => a.id == e.account }) }
+    Books { accounts, entries }
+}
+
+/// The first day `needed` has for the pair.
+priv fn first_of(needed: [RateNeed], from: money.Code, to: money.Code) -> Option<i64> {
+    let found: Option<i64> = .None
+    for n in needed {
+        if n.from == from && n.to == to { found = .Some(n.first) }
+    }
+    found
+}
+
+test "law: needs cover every conversion, once, and never a currency into itself" {
+    verify.property(.{ name: "needs", seed: 7, trials: TRIALS }) { mut t =>
+        let today = t.int_span(0, 30_000)
+        let b = draw_books(mut t, today)
+        let all = rate_needs(b.accounts, b.entries, .Full, today)
+        for i in 0..all.len() {
+            if all[i].from == all[i].to { return false }
+            for j in 0..i {
+                if all[j].from == all[i].from && all[j].to == all[i].to { return false }
+            }
+        }
+        for a in b.accounts {
+            let own = a.rate_needs(b.entries, today)
+            for e in b.entries {
+                if e.account != a.id { continue }
+                if e.currency != a.currency && ((first_of(all, e.currency, a.currency) ?? e.date + 1) > e.date || (first_of(own, e.currency, a.currency) ?? e.date + 1) > e.date) { return false }
+                if a.currency != a.family_currency && ((first_of(all, a.currency, a.family_currency) ?? e.date + 1) > e.date || (first_of(own, a.currency, a.family_currency) ?? e.date) > e.date - 1) { return false }
+            }
+            // One account needs no pair that all accounts together do not.
+            if own.any({ n => first_of(all, n.from, n.to).is_none() }) { return false }
+        }
+        true
+    }
+}
+
+test "law: a snapshot needs the same pairs, each from the same day" {
+    verify.property(.{ name: "snapshot", seed: 8, trials: TRIALS }) { mut t =>
+        let today = t.int_span(0, 30_000)
+        let b = draw_books(mut t, today)
+        let full = rate_needs(b.accounts, b.entries, .Full, today)
+        let recent = rate_needs(b.accounts, b.entries, .Snapshot, today)
+        full.len() == recent.len() && (recent.all { n => n.first == today - 31 && first_of(full, n.from, n.to).is_some() })
+    }
+}
+
+test "the generated cases reach every outcome" {
+    // So that a generator that stopped producing one of them would be noticed.
+    let filled: u64 = 0
+    let started_before: u64 = 0
+    let up_to_date: u64 = 0
+    let no_data: u64 = 0
+    let no_start: u64 = 0
+    for seed in 0u64..600 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        match rates_of(c, rate_quotes(c.stored)) {
+            .Filled(rows) => {
+                filled += 1
+                if !rows.is_empty() && rows[0].rate.value().is_zero() { started_before += 1 }
+            },
+            .UpToDate => { up_to_date += 1 },
+            .NoData => { no_data += 1 },
+            .NoStartValue => { no_start += 1 },
+            _ => { assert false },
+        }
+    }
+    assert filled > 200 && started_before > 30 && up_to_date > 30 && no_data > 30 && no_start > 30
+}

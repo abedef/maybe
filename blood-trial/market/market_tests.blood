@@ -1,0 +1,177 @@
+namespace market
+
+// What the fixtures cannot say: the shape of failures, the layers, how often the services are
+// asked, and inputs the Ruby app cannot have.
+
+test "a window that opens on a weekend starts prices from Friday, and rates from zero" {
+    provide { balance.Calendar.Fixed(13), StoredRates.Empty, holding.SecurityPrices.Empty, RateProvider.Memory([euro(8, "1.1")?, euro(12, "1.2")?]), PriceProvider.Memory([Listing { ticker: "TA", prices: [dollars(8, "11")?, dollars(12, "12")?] }]) } {
+        let w = Window { first: 10, last: 13 }
+        assert sketch_prices(import_prices(security("A"), w)?) == "10=11 11=11 12=12 13=12"
+        assert sketch_rates(import_rates(code_of("EUR")?, money.DEFAULT_CURRENCY, w)) == "10=0 11=0 12=1.2 13=1.2"
+    }
+}
+
+test "a value more than five days before the first missing day is not found" {
+    provide { balance.Calendar.Fixed(13), holding.SecurityPrices.Empty, PriceProvider.Memory([Listing { ticker: "TA", prices: [dollars(5, "11")?, dollars(12, "12")?] }]) } {
+        assert sketch_prices(import_prices(security("A"), Window { first: 10, last: 13 })?) == "10=11 11=11 12=12 13=12"
+        assert sketch_prices(import_prices(security("A"), Window { first: 11, last: 13 })?) == "no start"
+    }
+}
+
+test "each outcome that writes nothing says why" {
+    let eur = code_of("EUR")?
+    let usd = money.DEFAULT_CURRENCY
+    let w = Window { first: 1, last: 2 }
+    provide { balance.Calendar.Fixed(9), StoredRates.Memory([euro(1, "1")?, euro(2, "1")?]), holding.SecurityPrices.Empty } {
+        provide { RateProvider.Absent, PriceProvider.Absent } {
+            assert sketch_rates(import_rates(eur, usd, w)) == "no provider"
+            assert sketch_prices(import_prices(security("A"), w)?) == "no provider"
+            assert import_details(security("A"), true) == DetailsImport.NoProvider
+        }
+        provide { RateProvider.Memory([]), PriceProvider.Memory([]) } {
+            assert sketch_rates(import_rates(eur, usd, w)) == "up to date"
+            assert sketch_rates(import_rates(usd, eur, w)) == "no data"
+            assert sketch_prices(import_prices(security("A"), w)?) == "failed: unknown ticker TA"
+            assert import_details(security("A"), false) == DetailsImport.ProviderFailed("unknown ticker TA")
+        }
+    }
+}
+
+test "clearing a window that has no days writes no rows" {
+    // Ruby calls this a success too: the provider was asked and there was a value to start from.
+    provide { balance.Calendar.Fixed(9), StoredRates.Empty, RateProvider.Memory([euro(8, "1.1")?]) } {
+        let done = import_rates(code_of("EUR")?, money.DEFAULT_CURRENCY, Window { first: 11, last: 20, clear_cache: true })
+        assert done is .Filled(rows) && rows.is_empty()
+    }
+}
+
+test "today is read from the calendar once for each window, and is the UTC day" {
+    let rates = [euro(1, "1.1")?, euro(2, "1.2")?, euro(3, "1.3")?]
+    provide { std.sys.Clock.Test, balance.Calendar.Utc, StoredRates.Empty, RateProvider.Memory(rates) } {
+        // 01:30 on day 2 in UTC is still day 1 in New York.
+        std.sys.Clock.Test.advance(std.time.seconds(2 * 86_400 + 5_400))
+        let done = import_rates(code_of("EUR")?, money.DEFAULT_CURRENCY, Window { first: 1, last: 5 })
+        assert sketch_rates(done) == "1=1.1 2=1.2"
+    }
+}
+
+test "a price too large for the ledger fails with the day and the price as given" {
+    provide { balance.Calendar.Fixed(9), holding.SecurityPrices.Empty, PriceProvider.Memory([Listing { ticker: "TA", prices: [dollars(1, "5")?, dollars(3, "999999999999999.99995")?] }]) } {
+        let failed = try {
+            let _ = import_prices(security("A"), Window { first: 1, last: 4 })?
+            Option<PriceTooLarge>.None
+        } catch { PriceTooLarge { security, date, price } => .Some(PriceTooLarge { security: security.clone(), date, price }) }
+        assert failed == Option.Some(PriceTooLarge { security: "A", date: 3, price: dec("999999999999999.99995")? })
+    }
+}
+
+test "a price of 29 digits fails instead of being cut" {
+    provide { balance.Calendar.Fixed(9), StoredRates.Empty, RateProvider.Absent, holding.SecurityPrices.Empty, PriceProvider.Memory([Listing { ticker: "TA", prices: [dollars(1, "79228162514264337593543950335")?] }]) } {
+        let report = import_all([], [], [security("A")], .Full, false)
+        // The snapshot starts before the only price.
+        assert report.stopped.is_none() && report.securities[0].prices is .NoStartValue
+        let traded = [Entry { account: "a", date: 1, currency: money.DEFAULT_CURRENCY, security: .Some("A") }]
+        assert import_all([], traded, [security("A")], .Full, false).stopped is .Some(e) && e.date == 1
+    }
+}
+
+test "a run that is stopped keeps what came before and does nothing after" {
+    let eur = code_of("EUR")?
+    let account = Account { id: "a", currency: eur, family_currency: money.DEFAULT_CURRENCY }
+    let entries = [Entry { account: "a", date: 8, currency: eur, security: .Some(id.clone()) } for id in ["A", "B", "C"]]
+    let listings = [
+        Listing { ticker: "TA", prices: [dollars(8, "5")?] },
+        Listing { ticker: "TB", prices: [dollars(8, "1000000000000000")?] },
+        Listing { ticker: "TC", prices: [dollars(8, "7")?] },
+    ]
+    let securities = [security("A"), security("B"), security("C")]
+    provide { balance.Calendar.Fixed(9), StoredRates.Empty, holding.SecurityPrices.Empty, RateProvider.Memory([euro(7, "1.5")?, euro(8, "1.1")?]), PriceProvider.Memory(listings) } {
+        let one = account.import_all(entries, securities)
+        assert one.new_prices().len() == 2 && one.new_prices()[0].security == "A"
+        assert one.new_rates().len() == 3
+        assert one.stopped is .Some(e) && e.security == "B"
+        // The daily job takes prices first, so the rates are never reached.
+        let all = import_all([account.clone()], entries, securities, .Full, false)
+        assert all.new_prices().len() == 2 && all.rates.is_empty() && all.securities.len() == 1
+        assert all.stopped is .Some(e) && e.security == "B"
+    }
+}
+
+test "the report names each pair and security with its first day" {
+    let eur = code_of("EUR")?
+    let account = Account { id: "a", currency: eur, family_currency: money.DEFAULT_CURRENCY }
+    let entries = [Entry { account: "a", date: 70, currency: money.DEFAULT_CURRENCY, security: .Some("A") }, Entry { account: "a", date: 60, currency: eur }]
+    provide { balance.Calendar.Fixed(100), StoredRates.Empty, holding.SecurityPrices.Empty, RateProvider.Memory([]), PriceProvider.Memory([]) } {
+        let one = account.import_all(entries, [security("A"), security("B")])
+        assert [r.need.first for r in one.rates] == [70i64, 59]
+        assert one.securities.len() == 1 && one.securities[0].first == 70 && one.securities[0].security == "A"
+        let all = import_all([account.clone()], entries, [security("A"), security("B")], .Full, false)
+        assert [r.need.first for r in all.rates] == [70i64, 60]
+        assert [s.first for s in all.securities] == [70i64, 69]
+        let recent = import_all([account.clone()], entries, [security("A"), security("B")], .Snapshot, false)
+        assert [r.need.first for r in recent.rates] == [69i64, 69]
+        assert [s.first for s in recent.securities] == [69i64, 69]
+    }
+}
+
+test "entries of an account that is not listed, and trades of a security that is not, do nothing" {
+    let eur = code_of("EUR")?
+    let account = Account { id: "a", currency: money.DEFAULT_CURRENCY, family_currency: money.DEFAULT_CURRENCY }
+    let entries = [Entry { account: "gone", date: 5, currency: eur, security: .Some("Z") }]
+    assert rate_needs([account.clone()], entries, .Full, 9).is_empty()
+    assert account.rate_needs(entries, 9).is_empty()
+    provide { balance.Calendar.Fixed(9), StoredRates.Empty, holding.SecurityPrices.Empty, RateProvider.Memory([]), PriceProvider.Memory([]) } {
+        assert account.import_all(entries, []).securities.is_empty()
+    }
+}
+
+test "mode names" {
+    assert Mode.parse("full")? == Mode.Full && Mode.parse("snapshot")? == Mode.Snapshot
+    let wrong = try {
+        let _ = Mode.parse("Full")?
+        ""
+    } catch { InvalidMode { mode } => mode.clone() }
+    assert wrong == "Full"
+}
+
+test "a name or logo of Unicode spaces is missing" {
+    provide { PriceProvider.Memory([Listing { ticker: "TA", prices: [], details: Details { name: .Some("New") } }]) } {
+        let known = Security { name: .Some("Old"), logo_url: .Some(" \u{3000}x"), ..security("A") }
+        assert import_details(known, false) == DetailsImport.Known
+        let blank = Security { name: .Some("\u{2003}\t\u{a0}"), logo_url: .Some("x"), ..security("A") }
+        assert import_details(blank, false) == DetailsImport.Fetched(Details { name: .Some("New") })
+    }
+}
+
+test "a lookup that cannot be saved says which day is in the way" {
+    let eur = code_of("EUR")?
+    let usd = money.DEFAULT_CURRENCY
+    provide { StoredRates.Memory([euro(3, "1.3")?]), RateProvider.Stale(euro(3, "1.2")?) } {
+        let taken = try {
+            let _ = find_or_fetch_rate(eur, usd, 5, true)?
+            0
+        } catch { AlreadyStored { date } => date }
+        assert taken == 3
+        let got = find_or_fetch_rate(eur, usd, 5, false)?
+        assert got.save.is_none() && got.found is .Some(q) && q.rate.value() == dec("1.2")?
+    }
+}
+
+/// Answers `quote` whatever it is asked.
+layer RateProvider.Stale(quote: money.Quote): RateProvider {
+    fn is_configured() -> bool { true }
+    fn between(_from: money.Code, _to: money.Code, _first: i64, _last: i64) -> Vec<DayRate> { [] }
+    fn on(_from: money.Code, _to: money.Code, _date: i64) -> money.Quote { quote }
+}
+
+test "the memory providers answer one day" {
+    provide { StoredRates.Empty, holding.SecurityPrices.Empty, RateProvider.Memory([euro(3, "1.3")?]), PriceProvider.Memory([Listing { ticker: "TA", prices: [dollars(3, "7.00005")?] }]) } {
+        assert find_or_fetch_rate(code_of("EUR")?, money.DEFAULT_CURRENCY, 3, true)?.save.is_some()
+        assert find_or_fetch_rate(code_of("EUR")?, money.DEFAULT_CURRENCY, 4, true)?.found.is_none()
+        let got = find_or_fetch_price(security("A"), 3, true)?
+        assert got.found == Option.Some(dollars(3, "7.00005")?)
+        assert got.save is .Some(row) && row.price.amount == dec("7.0001")?
+        assert find_or_fetch_price(security("A"), 4, true)? == PriceLookup {}
+        assert find_or_fetch_price(security("B"), 3, true)? == PriceLookup {}
+    }
+}

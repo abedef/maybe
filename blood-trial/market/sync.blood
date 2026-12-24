@@ -1,0 +1,108 @@
+namespace market
+
+/// How the import of one currency pair went.
+pub struct RateImport {
+    pub need: RateNeed,
+    pub result: Import<money.Quote>,
+}
+
+/// How the import of one security went.
+pub struct SecurityImport {
+    pub security: str,
+    /// The first day a price was needed for.
+    pub first: i64,
+    pub prices: Import<holding.Quote>,
+    pub details: DetailsImport,
+}
+
+/// Everything one run did. A run does not fail: the provider's errors are in the results.
+pub struct Report {
+    pub rates: Vec<RateImport> = [],
+    pub securities: Vec<SecurityImport> = [],
+    /// The price that ended the run early. What was imported before it is still good.
+    pub stopped: Option<PriceTooLarge> = .None,
+}
+
+/// Every rate to save.
+pub fn Report.new_rates(r: Report) -> Vec<money.Quote> {
+    let rows: Vec<money.Quote> = []
+    for i in r.rates {
+        if i.result is .Filled(filled) { rows.append_copy(filled) }
+    }
+    rows
+}
+
+/// Every price to save.
+pub fn Report.new_prices(r: Report) -> Vec<holding.Quote> {
+    let rows: Vec<holding.Quote> = []
+    for i in r.securities {
+        if i.prices is .Filled(filled) { rows.append_cloned(filled) }
+    }
+    rows
+}
+
+/// Fetches the rates and prices one account lacks (`Account::MarketDataImporter#import_all` in the
+/// Ruby app): rates first, then prices and details of each of `securities` the account traded,
+/// offline ones too, from its first trade there.
+pub fn Account.import_all(a: Account, entries: [Entry], securities: [Security]) -> Report
+    needs { RateProvider, StoredRates, PriceProvider, holding.SecurityPrices, balance.Calendar }
+{
+    let today = balance.Calendar.today()
+    let report = Report {}
+    if RateProvider.is_configured() {
+        add_rates(mut report, a.rate_needs(entries, today), today, false)
+    }
+    if PriceProvider.is_configured() {
+        let firsts = first_trades(entries, .Some(a.id.clone()))
+        for s in securities {
+            let .Some(first) = firsts.lookup(s.id) else { continue }
+            if !add_security(mut report, s, Window { first, last: today }) { break }
+        }
+    }
+    report
+}
+
+/// Fetches what all accounts of all families lack, as the daily job does
+/// (`MarketDataImporter#import_all` in the Ruby app): prices and details of every security that is
+/// not offline, traded or not, then rates.
+pub fn import_all(accounts: [Account], entries: [Entry], securities: [Security], mode: Mode, clear_cache: bool) -> Report
+    needs { RateProvider, StoredRates, PriceProvider, holding.SecurityPrices, balance.Calendar }
+{
+    let today = balance.Calendar.today()
+    let report = Report {}
+    if PriceProvider.is_configured() {
+        let firsts: Map<str, i64> = if mode is .Full { first_trades(entries, .None) } else { Map.new() }
+        for s in securities {
+            if s.offline { continue }
+            let first = firsts.lookup(s.id) ?? today - SNAPSHOT_DAYS
+            if !add_security(mut report, s, Window { first, last: today, clear_cache }) { return report }
+        }
+    }
+    if RateProvider.is_configured() {
+        add_rates(mut report, rate_needs(accounts, entries, mode, today), today, clear_cache)
+    }
+    report
+}
+
+priv fn add_rates(mut report: Report, needed: [RateNeed], today: i64, clear_cache: bool)
+    needs { RateProvider, StoredRates, balance.Calendar }
+{
+    for n in needed {
+        let result = import_rates(n.from, n.to, Window { first: n.first, last: today, clear_cache })
+        report.rates.push(RateImport { need: n, result })
+    }
+}
+
+/// Whether the run may go on.
+priv fn add_security(mut report: Report, s: Security, window: Window) -> bool
+    needs { PriceProvider, holding.SecurityPrices, balance.Calendar }
+{
+    let prices = import_prices(s, window) catch {
+        PriceTooLarge { security, date, price } => {
+            report.stopped = .Some(PriceTooLarge { security: security.clone(), date, price })
+            return false
+        },
+    }
+    report.securities.push(SecurityImport { security: s.id.clone(), first: window.first, prices, details: import_details(s, window.clear_cache) })
+    true
+}

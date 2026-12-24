@@ -1,0 +1,71 @@
+namespace market
+
+// One value for one day, from the table or else from the provider
+// (`find_or_fetch_rate` and `find_or_fetch_price` in the Ruby app).
+
+/// The provider answered for a day (and currency) that is stored with another value. Ruby's
+/// uniqueness rule refuses to save it.
+@derive(Copy, Eq, Show)
+pub struct AlreadyStored { pub date: i64 }
+
+/// A price cannot be saved without a currency.
+@derive(Copy, Eq, Show)
+pub struct NoCurrency { pub date: i64 }
+
+pub struct RateLookup {
+    /// `.None` when nothing is stored and the provider has no answer.
+    pub found: Option<money.Quote> = .None,
+    /// A new row for the table.
+    pub save: Option<money.Quote> = .None,
+}
+
+@derive(Eq, Show)
+pub struct PriceLookup {
+    pub found: Option<DayPrice> = .None,
+    pub save: Option<holding.Quote> = .None,
+}
+
+/// The stored rate for `date`, else the provider's. With `cache`, `save` holds what to keep of a
+/// fetched rate: the pair and day are the ones the provider answered for.
+pub fn find_or_fetch_rate(from: money.Code, to: money.Code, date: i64, cache: bool) -> RateLookup
+    needs { StoredRates, RateProvider }
+    fails { AlreadyStored }
+{
+    if StoredRates.between(from, to, date, date).get_cloned(0) is .Some(stored) {
+        return RateLookup { found: .Some(money.Quote { from, to, date: std.time.civil_from_days(date), rate: stored.rate }) }
+    }
+    if !RateProvider.is_configured() { return RateLookup {} }
+    let fetched = RateProvider.on(from, to, date) catch { ProviderError { .. } => return RateLookup {} }
+    if !cache { return RateLookup { found: .Some(fetched) } }
+
+    let day = std.time.days_from_civil(fetched.date)
+    if StoredRates.between(fetched.from, fetched.to, day, day).get_cloned(0) is .Some(stored) {
+        if stored.rate != fetched.rate { fail AlreadyStored { date: day } }
+        return RateLookup { found: .Some(fetched) }
+    }
+    RateLookup { found: .Some(fetched), save: .Some(fetched) }
+}
+
+/// The stored price for `date` in any currency, else the provider's. With `cache`, `save` holds
+/// what to keep of a fetched price, rounded; `found` is as the provider gave it.
+pub fn find_or_fetch_price(security: Security, date: i64, cache: bool) -> PriceLookup
+    needs { holding.SecurityPrices, PriceProvider }
+    fails { AlreadyStored, NoCurrency, PriceTooLarge }
+{
+    if holding.SecurityPrices.between(security.id, date, date).get_cloned(0) is .Some(stored) {
+        return PriceLookup { found: .Some(DayPrice { date, price: stored.value.amount, currency: .Some(stored.value.currency) }) }
+    }
+    if !PriceProvider.is_configured() { return PriceLookup {} }
+    let fetched = PriceProvider.on(security, date) catch { ProviderError { .. } => return PriceLookup {} }
+    if !cache { return PriceLookup { found: .Some(fetched) } }
+
+    let .Some(currency) = fetched.currency else { fail NoCurrency { date: fetched.date } }
+    let same_day = holding.SecurityPrices.between(security.id, fetched.date, fetched.date)
+    if same_day.find_index({ p => p.value.currency == currency }) is .Some(at) {
+        let price = stored_price(security, fetched.date, fetched.price) catch { PriceTooLarge { .. } => fail AlreadyStored { date: fetched.date } }
+        if price != same_day[at].value.amount { fail AlreadyStored { date: fetched.date } }
+        return PriceLookup { found: .Some(fetched) }
+    }
+    let price = money.Money.new(stored_price(security, fetched.date, fetched.price)?, currency)
+    PriceLookup { found: .Some(fetched), save: .Some(holding.Quote { security: security.id.clone(), date: fetched.date, price }) }
+}

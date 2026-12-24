@@ -1,0 +1,83 @@
+namespace market
+
+/// A price that the ledger's column, `decimal(19,4)`, cannot hold: 10^15 or more.
+@derive(Eq, Show)
+pub struct PriceTooLarge {
+    pub security: str,
+    pub date: i64,
+    pub price: decimal.Decimal,
+}
+
+/// Works out the prices of one security that are missing from `window`
+/// (`Security#import_provider_prices` in the Ruby app). Save the rows by security, date **and
+/// currency**: a day stored in another currency keeps its row and gets a second one.
+pub fn import_prices(security: Security, window: Window) -> Import<holding.Quote>
+    needs { PriceProvider, holding.SecurityPrices, balance.Calendar }
+    fails { PriceTooLarge }
+{
+    if !PriceProvider.is_configured() { return .NoProvider }
+    let w = without_future(window, balance.Calendar.today())
+    let stored = holding.SecurityPrices.between(security.id, w.first, w.last)
+    let stored_dates = [p.date for p in stored]
+    let stored_on = by_day(stored_dates, w)
+    let .Some(start) = first_to_fill(stored_on, w) else { return .UpToDate }
+
+    let fetched = try { PriceProvider.between(security, w.first + start.to_i64() - BUFFER_DAYS, w.last)? } catch {
+        ProviderError { message } => return .ProviderFailed(message.clone()),
+    }
+    if fetched.is_empty() { return .NoData }
+
+    let dates = [p.date for p in fetched]
+    let opening = if latest_until(dates, w.first) is .Some(at) {
+        fetched[at].price
+    } else if latest_until(stored_dates, w.first) is .Some(at) {
+        stored[at].value.amount
+    } else {
+        return .NoStartValue
+    }
+
+    let fetched_on = by_day(dates, w)
+    let stored_prices: Vec<Option<decimal.Decimal>> = []
+    let fetched_prices: Vec<Option<decimal.Decimal>> = []
+    for i in 0..stored_on.len() {
+        stored_prices.push(if stored_on[i] is .Some(at) { .Some(stored[at].value.amount) } else { .None })
+        fetched_prices.push(if fetched_on[i] is .Some(at) { .Some(fetched[at].price) } else { .None })
+    }
+    let prices = carry_forward(stored_prices, fetched_prices, start, opening, w.clear_cache)
+
+    let otherwise = fallback_currency(fetched, stored, stored_on)
+    let rows: Vec<holding.Quote> = []
+    for i in 0..prices.len() {
+        let date = w.first + (start + i).to_i64()
+        // The currency is the provider's for the day even when the price is the stored one.
+        let currency = if fetched_on[start + i] is .Some(at) { fetched[at].currency ?? otherwise } else { otherwise }
+        rows.push(holding.Quote { security: security.id.clone(), date, price: money.Money.new(stored_price(security, date, prices[i])?, currency) })
+    }
+    .Filled(move rows)
+}
+
+/// The currency of a day the provider gives none for: that of the day it lists first, else that
+/// of the earliest stored day, else USD.
+priv fn fallback_currency(fetched: [DayPrice], stored: [holding.Price], stored_on: [Option<u64>]) -> money.Code {
+    let listed_first: Option<money.Code> = .None
+    for p in fetched {
+        // Listed twice, a day counts as its last.
+        if p.date == fetched[0].date { listed_first = p.currency }
+    }
+    if listed_first is .Some(currency) { return currency }
+    for day in stored_on {
+        if day is .Some(at) { return stored[at].value.currency }
+    }
+    money.DEFAULT_CURRENCY
+}
+
+/// `price` as the ledger stores it: `balance.SCALE` places, half away from zero.
+priv fn stored_price(security: Security, date: i64, price: decimal.Decimal) -> decimal.Decimal fails { PriceTooLarge } {
+    let too_large = PriceTooLarge { security: security.id.clone(), date, price }
+    let rounded = price.round_dp_with(balance.SCALE, .HalfAwayFromZero) catch { std.Overflow { .. } => fail too_large }
+    if rounded.abs().ge(PRICE_LIMIT) { fail too_large }
+    rounded
+}
+
+/// 10^15: the first number too wide for `decimal(19,4)`.
+priv const PRICE_LIMIT: decimal.Decimal = decimal.Decimal.from_i64(1_000_000_000_000_000)

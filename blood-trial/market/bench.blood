@@ -1,0 +1,32 @@
+namespace market
+
+/// Ten years of days with a price on five days of seven, and nothing stored.
+pub fn bench_prices_decade(mut b: std.perf.Bencher) -> u64 {
+    let prices: Vec<DayPrice> = []
+    for date in 1i64..=3650 {
+        if date % 7 < 5 { prices.push(DayPrice { date, price: decimal.Decimal.from_i64(100 + date % 50), currency: .Some(money.DEFAULT_CURRENCY) }) }
+    }
+    let security = Security { id: "S", ticker: "TICK" }
+    let listings = [Listing { ticker: "TICK", prices }]
+    let rows: u64 = 0
+    provide { balance.Calendar.Fixed(3650), holding.SecurityPrices.Empty, PriceProvider.Memory(listings) } {
+        while b.step() {
+            let done = import_prices(security, Window { first: 1, last: 3650 }) catch { PriceTooLarge { .. } => return 0 }
+            if done is .Filled(filled) { rows += filled.len() }
+        }
+    }
+    rows
+}
+
+/// What 1,000 accounts with 100 entries each need.
+pub fn bench_needs(mut b: std.perf.Bencher) -> u64 {
+    let accounts: Vec<Account> = []
+    let entries: Vec<Entry> = []
+    for i in 0u64..1000 {
+        accounts.push(Account { id: "account-$i", currency: money.DEFAULT_CURRENCY, family_currency: money.DEFAULT_CURRENCY })
+        for n in 0i64..100 { entries.push(Entry { account: "account-$i", date: 20_000 - n, currency: money.DEFAULT_CURRENCY }) }
+    }
+    let found: u64 = 0
+    while b.step() { found += rate_needs(accounts, entries, .Full, 20_000).len() + 1 }
+    found
+}

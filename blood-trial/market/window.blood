@@ -1,0 +1,86 @@
+namespace market
+
+// What the two importers share: which days to fill, what to ask for, and how gaps are closed.
+
+/// The days that must have a value, both ends included.
+@derive(Copy, Eq, Show)
+pub struct Window {
+    pub first: i64,
+    /// Days after today are left out, whatever this says.
+    pub last: i64,
+    /// Fetch every day again and prefer the provider's values to the stored ones.
+    pub clear_cache: bool = false,
+}
+
+/// How one import went, with the rows to save.
+pub enum Import<Row> {
+    /// No provider is configured: nothing was looked at.
+    NoProvider
+    /// Every day has a stored value: the provider was not asked.
+    UpToDate
+    ProviderFailed { message: str }
+    /// The provider answered with an empty list.
+    NoData
+    /// The provider knows nothing on or before the first day, and that day is not stored either.
+    NoStartValue
+    /// One row for every day from the first to fill to the last, in order. Save each over the
+    /// stored row with the same key.
+    Filled { rows: Vec<Row> }
+}
+
+/// How many days before the first missing one to ask for, so that a window that opens on a
+/// weekend or a holiday still finds a value to start from.
+pub const BUFFER_DAYS: i64 = 5
+
+/// `window` without the days after `today`.
+priv fn without_future(w: Window, today: i64) -> Window
+    ensures { r => r.last <= today && r.last <= w.last }
+{
+    Window { last: std.num.min(w.last, today), ..w }
+}
+
+priv fn day_count(w: Window) -> u64 { if w.first > w.last { 0 } else { (w.last - w.first + 1).to_u64() } }
+
+/// For each day of the window, the position in `dates` of the last one on that day.
+priv fn by_day(dates: [i64], w: Window) -> Vec<Option<u64>>
+    ensures { days => days.is_empty() == (w.first > w.last) }
+{
+    let days = Vec.filled(day_count(w), Option<u64>.None)
+    for i in 0..dates.len() {
+        if dates[i] >= w.first && dates[i] <= w.last { days[(dates[i] - w.first).to_u64()] = .Some(i) }
+    }
+    days
+}
+
+/// The first day to write, counted from the start of the window: the first with nothing stored,
+/// or day 0 when clearing. `.None` when nothing is missing.
+priv fn first_to_fill(stored: [Option<u64>], w: Window) -> Option<u64> {
+    if w.clear_cache { return .Some(0) }
+    for i in 0..stored.len() {
+        if stored[i].is_none() { return .Some(i) }
+    }
+    .None
+}
+
+/// The position of the latest of `dates` that is not after `day`; the last when it is listed twice.
+priv fn latest_until(dates: [i64], day: i64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..dates.len() {
+        if dates[i] > day { continue }
+        if best is .Some(b) && dates[i] < dates[b] { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+/// The value of each day from `start` on. A stored value wins, or a fetched one when clearing; a
+/// day with neither repeats the day before, and `opening` stands before the first.
+priv fn carry_forward<V: std.Clone>(stored: [Option<V>], fetched: [Option<V>], start: u64, opening: V, clear_cache: bool) -> Vec<V> {
+    let values: Vec<V> = []
+    let last = opening.clone()
+    for i in start..stored.len() {
+        last = if clear_cache { (fetched[i] ?? stored[i] ?? last).clone() } else { (stored[i] ?? fetched[i] ?? last).clone() }
+        values.push(last.clone())
+    }
+    values
+}

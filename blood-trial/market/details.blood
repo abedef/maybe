@@ -1,0 +1,33 @@
+namespace market
+
+/// How asking for a security's name and logo went.
+@derive(Eq, Show)
+pub enum DetailsImport {
+    NoProvider
+    /// Both are known: the provider was not asked.
+    Known
+    ProviderFailed { message: str }
+    /// Save both over what is stored, also what the provider does not know.
+    Fetched { details: Details }
+}
+
+/// Asks for the name and logo of a security that lacks one of them, or of any when `clear_cache`
+/// (`Security#import_provider_details` in the Ruby app).
+pub fn import_details(security: Security, clear_cache: bool) -> DetailsImport needs { PriceProvider } {
+    if !PriceProvider.is_configured() { return .NoProvider }
+    if !clear_cache && is_present(security.name) && is_present(security.logo_url) { return .Known }
+    try { .Fetched(PriceProvider.details(security)?) } catch {
+        ProviderError { message } => .ProviderFailed(message.clone()),
+    }
+}
+
+/// Whether there is text with something in it besides spaces, Unicode ones included (`present?` in
+/// Rails).
+priv fn is_present(text: Option<str>) -> bool {
+    let .Some(given) = text else { return false }
+    for c in given.chars() {
+        let is_space = std.text.Char.check(c) is .Some(known) && std.text.is_whitespace(known)
+        if !is_space { return true }
+    }
+    false
+}
