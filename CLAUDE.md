@@ -271,3 +271,14 @@ end
 - Use `mocha` gem
 - Prefer `OpenStruct` for mock instances
 - Only mock what's necessary
+
+## macOS app (`macos/`)
+
+`swift` is the main branch for the native macOS app, "Perhaps". It is a standalone Swift package and does not use the Rails code at run time. Read `macos/README.md` first.
+
+- Run `swift test` in `macos/` before a pull request that touches it. The Ruby checks above are only needed when Ruby files change.
+- Expected numbers in `Tests/LedgerCoreTests` come from the Rails tests. Fix the code, not the numbers.
+- Never call the app "Maybe" or use Maybe's logo. Keep the license and the non-affiliation notice.
+- No package dependencies.
+- Money is `Decimal`, never `Double`. Negative amounts are money in.
+- Change the book only through `AppModel.perform`.

@@ -15,7 +15,7 @@ With Xcode 16 or its command line tools:
 cd macos
 swift run Perhaps         # run from source
 swift test                # run the tests
-scripts/build-app.sh      # make dist/Perhaps.app
+./build-app.sh      # make dist/Perhaps.app
 ```
 
 The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
