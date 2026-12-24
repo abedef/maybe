@@ -109,6 +109,16 @@ final class SyncTests: XCTestCase {
         try settle(a, b)
     }
 
+    func testJoiningTakesTheCurrency() throws {
+        // The joining Mac starts from an empty book in US dollars.
+        let (a, b) = try pair(Book(currency: "CAD"))
+        try settle(a, b)
+        XCTAssertEqual(a.book.currency, "CAD")
+        a.book.currency = "EUR"
+        try settle(a, b)
+        XCTAssertEqual(b.book.currency, "EUR")
+    }
+
     func testValuesKeepTheirType() throws {
         let fields: SyncFields = ["a": .real(1), "b": .integer(1), "c": .null, "d": .text("1")]
         XCTAssertEqual(try JSONDecoder().decode(SyncFields.self, from: JSONEncoder().encode(fields)), fields)
@@ -350,5 +360,28 @@ final class SyncTests: XCTestCase {
         try b.fetch()
         try settle(a, b)
         XCTAssertEqual(a.book.categories["a"]?.parentID, "z")
+    }
+
+    func testChatsAndPermissionsStayOnThisMac() throws {
+        let (f, account, _) = ledger()
+        let store = try Store(path: path("ledger"))
+        try store.save(f.book, replacing: nil)
+        try store.save(Chat(title: "Secret", messages: [ChatMessage(role: .user, text: "Secret")]))
+        var sharing = Sharing()
+        sharing.set(.never, for: [SharingScope(account.id, .transactions)])
+        try store.save(sharing)
+
+        let book = try XCTUnwrap(store.load()), file = try SyncFile(path: path("sync"))
+        let sent = file.pending(in: book).map(\.key)
+        XCTAssertEqual(Set(sent.map(\.table)), ["settings", "accounts", "entries"])
+        XCTAssertEqual(sent.filter { $0.table == "settings" }, [.currency])
+        XCTAssertFalse(sent.contains { key in file.outgoing(key, in: book)!.fields.values.contains { "\($0)".contains("Secret") } })
+
+        // Nor can iCloud bring any in.
+        let keys = [SyncKey(table: "settings", id: "sharing"), SyncKey(table: "chats", id: "a")]
+        try file.received(saved: keys.map { .init(key: $0, fields: ["value": .text("{}")], system: Data()) })
+        let (merged, taken) = file.merge(into: book)
+        XCTAssertEqual(merged, book)
+        XCTAssertTrue(taken.isEmpty)
     }
 }

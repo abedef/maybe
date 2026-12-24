@@ -385,7 +385,8 @@ public final class SyncFile {
         let isChild = { (key: SyncKey) in if case .text? = open[key]?.server?["parent_id"] { true } else { false } }
         for key in SyncFile.sorted(open.filter { $0.value.server != nil }.keys, isChild: isChild) {
             guard let known = open[key], let server = known.server, let table = syncTable(key.table) else { continue }
-            let mine = table.fields(key.id, book)
+            // Every book has a currency, so one that never synced is only what a joining Mac starts with.
+            let mine = key == .currency && known.base == nil ? nil : table.fields(key.id, book)
             if mine == nil && known.base != nil {
                 merged.append(key)
                 continue
