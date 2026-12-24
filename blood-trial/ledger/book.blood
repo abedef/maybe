@@ -1,0 +1,96 @@
+namespace ledger
+
+/// A whole ledger in memory. It makes every decision, so each place a ledger is kept gives the
+/// same answers and refusals.
+pub struct Book {
+    pub accounts: Vec<Account> = []
+    /// In the order recorded, which is the order of their ids.
+    pub transactions: Vec<Transaction> = []
+}
+
+pub fn Book.account(b: Book, id: AccountId) -> view Account fails { Refusal } {
+    for i in 0..b.accounts.len() {
+        if b.accounts[i].id == id { return b.accounts[i] }
+    }
+    fail .UnknownAccount { account: id }
+}
+
+pub fn Book.overview(b: Book) -> Overview fails { Refusal } {
+    let accounts: Vec<Standing> = []
+    let assets = decimal.Decimal.ZERO
+    let liabilities = decimal.Decimal.ZERO
+    for a in b.accounts {
+        let balance = latest(track(a, b.transactions)?)?
+        if a.kind.is_liability() {
+            liabilities = liabilities.checked_add(balance.to_decimal()) catch { _ => fail .TooLarge }
+        } else {
+            assets = assets.checked_add(balance.to_decimal()) catch { _ => fail .TooLarge }
+        }
+        accounts.push(Standing { account: a.clone(), balance })
+    }
+    let net = assets.checked_sub(liabilities) catch { _ => fail .TooLarge }
+    Overview { accounts, assets: fitted(assets)?, liabilities: fitted(liabilities)?, net_worth: fitted(net)? }
+}
+
+pub fn Book.statement(b: Book, id: AccountId, until: Day, days: u64) -> Statement fails { Refusal } {
+    let account = b.account(id)?.to_owned()
+    let track = track(account, b.transactions)?
+    let transactions = [t.clone() for t in b.transactions if t.account == id]
+    transactions.sort_by { a, b => b.day.cmp(a.day).then(b.id.cmp(a.id)) }
+    let history: Vec<DayBalance> = []
+    let first = std.num.max(account.opened.n, until.n - days.to_i64() + 1)
+    for n in first..=until.n {
+        let day = Day { n }
+        history.push(DayBalance { day, balance: balance_on(track, day)? })
+    }
+    Statement { standing: Standing { balance: latest(track)?, account }, transactions, history }
+}
+
+/// Opens an account, or changes nothing.
+pub fn Book.create_account(mut b: Book, new: NewAccount) -> Account fails { Refusal } {
+    let name = new.name.trim()
+    if name.is_empty() { fail .BlankName }
+    let account = Account {
+        id: AccountId { n: b.accounts.len().to_i64() + 1 }
+        name
+        kind: new.kind
+        currency: CURRENCY.clone()
+        opening: new.opening
+        opened: new.opened
+    }
+    b.accounts.push(account.clone())
+    let _ = b.overview() catch { r => {
+        b.accounts.truncate(b.accounts.len() - 1)
+        fail r
+    } }
+    account
+}
+
+/// Records a transaction, or changes nothing.
+pub fn Book.add_transaction(mut b: Book, new: NewTransaction) -> Transaction fails { Refusal } {
+    let account = b.account(new.account)?.to_owned()
+    if !account.kind.takes_transactions() { fail .FixedBalance { kind: account.kind } }
+    let name = new.name.trim()
+    if name.is_empty() { fail .BlankName }
+    if !new.amount.is_positive() { fail .NoAmount }
+    if new.day < account.opened { fail .BeforeOpening { opened: account.opened } }
+    let transaction = Transaction {
+        id: b.transactions.len().to_i64() + 1
+        account: new.account
+        day: new.day
+        name
+        amount: match new.flow { .Inflow => new.amount, .Outflow => new.amount.neg() }
+    }
+    b.transactions.push(transaction.clone())
+    let _ = b.check(account) catch { r => {
+        b.transactions.truncate(b.transactions.len() - 1)
+        fail r
+    } }
+    transaction
+}
+
+/// Whether every balance the ledger can be asked for still fits.
+priv fn Book.check(b: Book, changed: Account) fails { Refusal } {
+    for row in track(changed, b.transactions)?.rows { let _ = fitted(row.balance)? }
+    let _ = b.overview()?
+}

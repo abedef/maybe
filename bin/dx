@@ -25,6 +25,10 @@ Services (Postgres and Redis for this checkout)
 
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
+  app [-- args]    build the desktop app and run it; args are a ledger file, by default
+                   ~/Library/Application Support/Maybe/ledger.db
+  app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the
+                   window there, without opening one
   linux            the same checks in a Linux container on a clean copy, as CI runs them
   skill            copy the agent skill shipped with the installed Blood toolchain into
                    .claude/skills/blood (rerun after upgrading Blood)
@@ -129,6 +133,27 @@ cmd_test() {
   "$BLOOD_DIR/ci.sh" "$@"
 }
 
+APP_BIN="$BLOOD_DIR/.blood/bin/maybe"
+
+build_app() {
+  mkdir -p "$(dirname "$APP_BIN")"
+  (cd "$BLOOD_DIR" && blood build app.main -o "$APP_BIN") >&2
+}
+
+cmd_app() {
+  [ "${1:-}" != "--" ] || shift
+  build_app
+  exec "$APP_BIN" "$@"
+}
+
+cmd_app_shoot() {
+  [ $# -eq 1 ] || die "usage: bin/dx app-shoot <dir>"
+  mkdir -p "$1"
+  build_app
+  "$APP_BIN" --shoot "$1"
+  ls "$1"/*.png
+}
+
 cmd_linux() {
   services_up
   dc run --rm --build blood sh -ec '
@@ -218,6 +243,8 @@ main() {
   case "$cmd" in
     help|-h|--help) usage; return ;;
     wt) cmd_wt "$@"; return ;;
+    app) cmd_app "$@"; return ;;
+    app-shoot) cmd_app_shoot "$@"; return ;;
   esac
   load_env
   case "$cmd" in

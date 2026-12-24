@@ -1,0 +1,63 @@
+/// How the ledger's types are kept in columns.
+namespace db
+
+@derive(Copy) pub struct AmountColumn { pub value: ledger.Amount }
+@derive(Copy) pub struct DayColumn { pub value: ledger.Day }
+@derive(Copy) pub struct KindColumn { pub value: ledger.Kind }
+
+priv fn whole(v: sql.Val) -> i64 fails { sql.Error } {
+    let .Int(n) = v else { fail sql.Error.Decode }
+    n
+}
+
+impl sql.FromVal for AmountColumn {
+    fn from_val(v: sql.Val) -> AmountColumn fails { sql.Error } {
+        AmountColumn { value: ledger.Amount.from_units(whole(v)?) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for DayColumn {
+    fn from_val(v: sql.Val) -> DayColumn fails { sql.Error } {
+        DayColumn { value: ledger.Day.from_number(whole(v)?) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for KindColumn {
+    fn from_val(v: sql.Val) -> KindColumn fails { sql.Error } {
+        let .Text(name) = v else { fail sql.Error.Decode }
+        for kind in ledger.KINDS {
+            if kind_name(kind) == name { return KindColumn { value: kind } }
+        }
+        fail sql.Error.Decode
+    }
+}
+
+priv fn kind_name(k: ledger.Kind) -> str {
+    match k {
+        .Checking => "checking",
+        .Savings => "savings",
+        .CreditCard => "credit_card",
+        .Investment => "investment",
+        .Loan => "loan",
+        .Property => "property",
+    }
+}
+
+@derive(sql.Row)
+pub struct AccountRow {
+    pub id: i64
+    pub name: str
+    pub kind: KindColumn
+    pub currency: str
+    pub opening: AmountColumn
+    pub opened: DayColumn
+}
+
+@derive(sql.Row)
+pub struct EntryRow {
+    pub id: i64
+    pub account_id: i64
+    pub day: DayColumn
+    pub name: str
+    pub amount: AmountColumn
+}

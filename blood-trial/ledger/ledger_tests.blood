@@ -1,0 +1,65 @@
+namespace ledger
+
+test "an amount is exact or refused" {
+    for (text, units) in [("12.34", 123_400i64), ("-0.0001", -1), ("1000", 10_000_000), ("922337203685477.5807", std.i64.MAX)] {
+        assert Amount.parse(text)?.to_units() == units
+        assert Amount.from_decimal(Amount.from_units(units)?.to_decimal())?.to_units() == units
+    }
+    for text in ["", "abc", "1.00001", "922337203685477.5808", "1,000"] {
+        assert (try Amount.parse(text)).is_err()
+    }
+    assert (try Amount.from_units(std.i64.MIN)).is_err()
+}
+
+test "a day is a real date between 1900 and 2199" {
+    assert Day.parse("1970-01-01")?.to_number() == 0
+    for text in ["1900-01-01", "2024-02-29", "2199-12-31"] { assert Day.parse(text)?.to_text() == text }
+    for text in ["1899-12-31", "2200-01-01", "2023-02-29", "2026-1-5", "yesterday", ""] { assert (try Day.parse(text)).is_err() }
+    assert Day.parse("2199-12-31")?.plus(5).to_text() == "2199-12-31"
+}
+
+priv fn day(text: str) -> Day { Day.parse(text) ?? Day.EPOCH }
+
+test "a request answers with what the window should show next" {
+    let today = day("2026-12-23")
+    provide { Ledger.Memory(Book {}) } {
+        assert answer(.Show { account: .None }, today) is .Shown(Snapshot { statement: .None, .. })
+
+        let new = NewAccount { name: " Checking ", kind: .Checking, opening: Amount.parse("100")?, opened: day("2026-12-01") }
+        let .Created(first) = answer(.CreateAccount(new), today) else { assert false; return }
+        assert first.today == today && first.overview.accounts[0].account.name == "Checking"
+        let .Created(second) = answer(.CreateAccount(NewAccount { name: "Card", kind: .CreditCard, opening: Amount.parse("30")?, opened: today }), today) else { assert false; return }
+        let .Some(shown) = second.statement else { assert false; return }
+        assert shown.standing.account.id == AccountId { n: 2 } && shown.history.len() == 1
+        assert second.overview.net_worth == Amount.parse("70")?
+
+        let spend = NewTransaction { account: AccountId { n: 1 }, day: today, name: "Coffee", flow: .Outflow, amount: Amount.parse("4.75")? }
+        let .Added(after) = answer(.AddTransaction(spend), today) else { assert false; return }
+        let .Some(s) = after.statement else { assert false; return }
+        assert s.standing.balance == Amount.parse("95.25")? && s.transactions.len() == 1 && s.history.len() == 23
+
+        let .Shown(again) = answer(.Show { account: .None }, today) else { assert false; return }
+        assert again.statement == .Some(s)
+        let missing = Request.Show { account: .Some(AccountId { n: 9 }) }
+        assert answer(missing.clone(), today) == .Refused { request: missing, why: .UnknownAccount { account: AccountId { n: 9 } } }
+    }
+}
+
+/// A ledger that saves and then cannot be read.
+priv layer Ledger.Blind: Ledger {
+    fn overview() -> Overview fails { Refusal } { fail .Unavailable { detail: "gone" } }
+    fn statement(_account: AccountId, _until: Day, _days: u64) -> Statement fails { Refusal } { fail .Unavailable { detail: "gone" } }
+    fn create_account(a: NewAccount) -> Account {
+        Account { id: AccountId { n: 1 }, name: a.name.clone(), kind: a.kind, currency: "USD", opening: a.opening, opened: a.opened }
+    }
+    fn add_transaction(_t: NewTransaction) -> Transaction fails { Refusal } { fail .NoAmount }
+}
+
+test "a change that was saved is never reported as refused" {
+    let why = Refusal.Unavailable { detail: "gone" }
+    provide { Ledger.Blind } {
+        let new = NewAccount { name: "A", kind: .Savings, opening: Amount.ZERO, opened: day("2026-12-01") }
+        assert answer(.CreateAccount(new), day("2026-12-23")) == .SavedUnread { why: why.clone() }
+        assert answer(.Show { account: .None }, day("2026-12-23")) == .Refused { request: .Show { account: .None }, why }
+    }
+}

@@ -12,8 +12,15 @@ blood check
 # Lint only our own packages: a bare `blood lint` also lints fetched dependencies, and some of
 # Blood's own packages (verify, tls) do not pass it. Add new workspace members here.
 # `blood lint` exits 0 even when it reports findings, so read its verdict line.
-lint_out=$(blood lint money money.laws balance store holding transfer series csvimport 2>&1) || { printf '%s\n' "$lint_out"; exit 1; }
+lint_out=$(blood lint money money.laws balance store holding transfer series csvimport ledger db screen app 2>&1) || { printf '%s\n' "$lint_out"; exit 1; }
 printf '%s\n' "$lint_out"
 printf '%s\n' "$lint_out" | grep -q '^ok: 0 lint findings' || { echo "ci: lint findings must be fixed" >&2; exit 1; }
 
 BLOOD_NO_VERDICT_CACHE=1 blood test "$@"
+
+# Tests never link the desktop program, and some faults only show when it is built. Its window
+# needs macOS frameworks, so only a Mac builds it here; everything above runs on both systems.
+if [ "$(uname)" = Darwin ]; then
+  mkdir -p .blood/bin
+  blood build app.main -o .blood/bin/maybe
+fi

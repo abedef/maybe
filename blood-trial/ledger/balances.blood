@@ -1,0 +1,55 @@
+/// The adapter to the `balance` package, the only place balances come from.
+namespace ledger
+
+pub fn Kind.calculated_as(k: Kind) -> balance.AccountKind {
+    match k {
+        .Checking | .Savings => .Depository,
+        .CreditCard => .CreditCard,
+        .Investment => .Investment,
+        .Loan => .Loan,
+        .Property => .Property,
+    }
+}
+
+/// An account's balance at the end of each day, from the day before it opened (which ends on the
+/// opening balance) to its last transaction.
+priv struct Track { rows: Vec<balance.Row> }
+
+/// The calculator lets a valuation decide its whole day, so an opening anchor on the opening day
+/// would swallow that day's transactions. It is placed on the day before instead. The calculator
+/// also counts money in as negative, the opposite of `Transaction.amount`.
+priv fn track(a: Account, transactions: [Transaction]) -> Track fails { Refusal } {
+    let entries: Vec<balance.Entry> = [balance.Entry {
+        kind: .OpeningAnchor,
+        date: a.opened.n - 1,
+        amount: a.opening.to_decimal(),
+        currency: a.currency.clone(),
+    }]
+    for t in transactions {
+        if t.account == a.id {
+            entries.push(balance.Entry { kind: .Transaction, date: t.day.n, amount: t.amount.neg().to_decimal(), currency: a.currency.clone() })
+        }
+    }
+    let account = balance.Account { kind: a.kind.calculated_as(), currency: a.currency.clone() }
+    // Today is only read for a ledger without entries, and this one always has its anchor.
+    let rows = balance.forward_at(account, entries, [], [], a.opened.n) catch { std.Overflow {} => fail .TooLarge }
+    Track { rows }
+}
+
+priv fn fitted(d: decimal.Decimal) -> Amount fails { Refusal } {
+    Amount.from_decimal(d) catch { _ => fail .TooLarge }
+}
+
+/// The balance at the end of `day`: the last calculated one on or before it.
+priv fn balance_on(track: Track, day: Day) -> Amount fails { Refusal }
+    requires track.rows.len() > 0
+{
+    let at = std.num.clamp(day.n - track.rows[0].date, 0, track.rows.len().to_i64() - 1)
+    fitted(track.rows[at.to_u64()].balance)?
+}
+
+priv fn latest(track: Track) -> Amount fails { Refusal }
+    requires track.rows.len() > 0
+{
+    fitted(track.rows[track.rows.len() - 1].balance)?
+}

@@ -1,0 +1,122 @@
+namespace ledger
+
+@derive(Copy, Eq, Show)
+pub struct AccountId { pub n: i64 }
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Kind { Checking, Savings, CreditCard, Investment, Loan, Property }
+
+/// Every kind, in the order a person chooses from.
+pub const KINDS: [Kind; 6] = [.Checking, .Savings, .CreditCard, .Investment, .Loan, .Property]
+
+/// Whether the balance is money owed.
+pub fn Kind.is_liability(k: Kind) -> bool { k.calculated_as().classification() is .Liability }
+
+/// Whether transactions move the balance. A property is worth what it was last valued at.
+pub fn Kind.takes_transactions(k: Kind) -> bool { !(k is .Property) }
+
+/// The only currency until the ledger can convert.
+pub const CURRENCY: str = "USD"
+
+/// An account as opened. `opening` is its balance as the day `opened` begins; for a credit card or
+/// loan that is the amount owed.
+@derive(Eq, Show)
+pub struct Account {
+    pub id: AccountId
+    pub name: str
+    pub kind: Kind
+    pub currency: str
+    pub opening: Amount
+    pub opened: Day
+}
+
+/// Which way the money went, seen from the account.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Flow { Inflow, Outflow }
+
+/// Money in or out of one account. `amount` is positive for an inflow, negative for an outflow.
+@derive(Eq, Show)
+pub struct Transaction {
+    pub id: i64
+    pub account: AccountId
+    pub day: Day
+    pub name: str
+    pub amount: Amount
+}
+
+/// Asks for an account to be opened.
+@derive(Eq, Show)
+pub struct NewAccount {
+    pub name: str
+    pub kind: Kind
+    pub opening: Amount
+    pub opened: Day
+}
+
+/// Asks for a transaction to be recorded. `amount` is its size, more than zero.
+@derive(Eq, Show)
+pub struct NewTransaction {
+    pub account: AccountId
+    pub day: Day
+    pub name: str
+    pub flow: Flow
+    pub amount: Amount
+}
+
+/// An account and its balance after everything recorded in it.
+@derive(Eq, Show)
+pub struct Standing {
+    pub account: Account
+    pub balance: Amount
+}
+
+/// Every account in the order opened, and what they add up to.
+@derive(Eq, Show)
+pub struct Overview {
+    pub accounts: Vec<Standing>
+    pub assets: Amount
+    pub liabilities: Amount
+    pub net_worth: Amount
+}
+
+/// The balance at the end of one day.
+@derive(Copy, Eq, Show)
+pub struct DayBalance {
+    pub day: Day
+    pub balance: Amount
+}
+
+/// One account in full: its transactions newest first, and its balance on each of the last days
+/// asked for, oldest first, starting no earlier than the day it opened.
+@derive(Eq, Show)
+pub struct Statement {
+    pub standing: Standing
+    pub transactions: Vec<Transaction>
+    pub history: Vec<DayBalance>
+}
+
+/// Everything a ledger can refuse, wherever it is kept.
+@derive(Eq, Show)
+pub enum Refusal {
+    UnknownAccount { account: AccountId }
+    BlankName
+    /// A transaction's size has to be more than zero; `Flow` says which way it went.
+    NoAmount
+    /// The account did not exist yet on that day.
+    BeforeOpening { opened: Day }
+    /// The account's kind does not take transactions.
+    FixedBalance { kind: Kind }
+    /// A balance or the net worth would no longer fit an `Amount`.
+    TooLarge
+    /// The ledger could not be read or written.
+    Unavailable { detail: str }
+}
+
+/// The seam between the ledger and everything that uses it.
+pub service Ledger {
+    fn overview() -> Overview fails { Refusal };
+    /// `days` balances ending on `until`.
+    fn statement(account: AccountId, until: Day, days: u64) -> Statement fails { Refusal };
+    fn create_account(account: NewAccount) -> Account fails { Refusal };
+    fn add_transaction(transaction: NewTransaction) -> Transaction fails { Refusal };
+}

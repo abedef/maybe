@@ -1,6 +1,7 @@
 Workspace {
-    members: ["money", "money/laws", "balance", "store", "holding", "transfer", "series", "csvimport"]
+    members: ["money", "money/laws", "balance", "store", "holding", "transfer", "series", "csvimport", "ledger", "db", "screen", "app"]
     grants: [
+        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
         Grant { via: ["sql.pg", "tls"], caps: [.Fs] }
         Grant { via: ["sql.pg", "pg", "tls.io"], caps: [.Fs, .Net] }
     ]

@@ -1,0 +1,50 @@
+/// The words of the ledger: what it keeps, what it can be asked and how it can refuse. Nothing
+/// here knows about SQL, files or windows.
+namespace ledger
+
+/// Decimal places an amount keeps.
+pub const SCALE: u8 = 4
+
+/// Money as a whole number of ten-thousandths, exact up to 922,337,203,685,477.5807 either way.
+/// Every constructor refuses what does not fit, so nothing is ever rounded or wrapped.
+@derive(Copy, Eq, Ord, Show)
+pub struct Amount { priv units: i64 }
+
+/// A number an `Amount` cannot hold exactly: too large, or with more than `SCALE` places.
+@derive(Eq, Show)
+pub struct NotAnAmount { pub text: str }
+
+pub const Amount.ZERO: Amount = Amount { units: 0 }
+
+pub fn Amount.from_units(units: i64) -> Amount fails { NotAnAmount } {
+    // The one value whose negation does not fit.
+    if units == std.i64.MIN { fail NotAnAmount { text: "$units" } }
+    Amount { units }
+}
+
+pub fn Amount.from_decimal(d: decimal.Decimal) -> Amount fails { NotAnAmount } {
+    let exact = d.rescale_exact(SCALE) catch { _ => fail NotAnAmount { text: d.to_str() } }
+    let size = exact.mantissa_lo()
+    if exact.mantissa_hi() != 0 || size > std.i64.MAX.to_u64() { fail NotAnAmount { text: d.to_str() } }
+    Amount { units: if exact.is_negative() { -size.to_i64() } else { size.to_i64() } }
+}
+
+/// Reads plain decimal text such as `1234.5` or `-20`.
+pub fn Amount.parse(text: str) -> Amount fails { NotAnAmount } {
+    let d = decimal.Decimal.parse_exact(text) catch { _ => fail NotAnAmount { text: text.clone() } }
+    Amount.from_decimal(d)?
+}
+
+pub fn Amount.to_decimal(a: Amount) -> decimal.Decimal {
+    // `SCALE` is a valid scale, so the fallback is never taken.
+    decimal.Decimal.from_i64_scale(a.units, SCALE) ?? decimal.Decimal.ZERO
+}
+
+/// The count of ten-thousandths, for storage and for drawing to scale.
+pub fn Amount.to_units(a: Amount) -> i64 { a.units }
+
+pub fn Amount.neg(a: Amount) -> Amount { Amount { units: -a.units } }
+
+pub fn Amount.is_positive(a: Amount) -> bool { a.units > 0 }
+
+pub fn Amount.is_negative(a: Amount) -> bool { a.units < 0 }

@@ -1,0 +1,39 @@
+/// The ledger in one SQLite file.
+namespace db
+
+/// The tables. Amounts are whole ten-thousandths (`ledger.Amount`), days are counted from
+/// 1970-01-01 (`ledger.Day`), and kinds are the names in `kinds.blood`. Forward only: never edit a
+/// step that has shipped, add one.
+pub fn migrations() -> Vec<sql.Migration> {
+    [sql.Migration { version: 1, name: "accounts and entries", up: """
+        CREATE TABLE accounts (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL CHECK (name <> ''),
+            kind TEXT NOT NULL CHECK (kind IN ('checking', 'savings', 'credit_card', 'investment', 'loan', 'property')),
+            currency TEXT NOT NULL,
+            opening INTEGER NOT NULL,
+            opened INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE entries (
+            id INTEGER PRIMARY KEY,
+            account_id INTEGER NOT NULL REFERENCES accounts(id),
+            day INTEGER NOT NULL,
+            name TEXT NOT NULL CHECK (name <> ''),
+            amount INTEGER NOT NULL CHECK (amount <> 0)
+        ) STRICT;
+        CREATE INDEX entries_by_account ON entries (account_id, day, id, amount)
+        """ }]
+}
+
+/// Makes a file ready to use: a commit reaches the disk before it is reported done, and missing
+/// tables are created. Returns how many migrations ran.
+pub fn prepare() -> u64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    sql.migrate(migrations())?
+}
+
+/// Moves what SQLite keeps beside the file into it, so that the one file is the whole ledger once
+/// the program has ended. Skipping this loses nothing: the next start reads both.
+pub fn tidy() needs { sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)?
+}

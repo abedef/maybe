@@ -1,0 +1,224 @@
+/// What the window shows, what the user can do, and the one function that changes it. Nothing here
+/// reads a clock, a file or a ledger: `update` leaves requests in `State.outbox`, whoever runs the
+/// window carries them out, and each answer comes back as `Msg.Answered`.
+namespace screen
+
+/// Transactions listed before "Show more" is needed.
+pub const PAGE: u64 = 100
+
+/// The fields as typed. `error` is a sentence, empty when there is nothing to say; `sent` is true
+/// while the ledger has not answered, so a second press cannot do it twice.
+pub struct AccountForm {
+    pub open: bool = false
+    pub name: str = ""
+    pub kind: ledger.Kind = .Checking
+    pub opening: str = ""
+    pub opened: str = ""
+    pub error: str = ""
+    pub sent: bool = false
+}
+
+pub struct EntryForm {
+    pub day: str = ""
+    pub name: str = ""
+    pub amount: str = ""
+    pub flow: ledger.Flow = .Outflow
+    pub error: str = ""
+    pub sent: bool = false
+}
+
+pub struct State {
+    /// None until the ledger first answers.
+    pub today: Option<ledger.Day> = .None
+    pub overview: Option<ledger.Overview> = .None
+    pub selected: Option<ledger.AccountId> = .None
+    /// The selected account, or the one before it until its own statement arrives.
+    pub statement: Option<ledger.Statement> = .None
+    pub filter: str = ""
+    pub limit: u64 = PAGE
+    pub account_form: AccountForm = AccountForm {}
+    pub entry_form: EntryForm = EntryForm {}
+    /// Trouble that belongs to no form.
+    pub notice: str = ""
+    pub dark: bool = false
+    pub outbox: Vec<ledger.Request> = []
+}
+
+pub enum Msg {
+    /// Ask again: at the start, and now and then so that "today" moves on.
+    Refresh
+    Answered(ledger.Reply)
+    Select(ledger.AccountId)
+    Filter(str)
+    FindTransaction
+    ShowMore
+    ToggleTheme
+    OpenAccountForm
+    CloseAccountForm
+    AccountName(str)
+    AccountKind(ledger.Kind)
+    AccountOpening(str)
+    AccountOpened(str)
+    SubmitAccount
+    EntryDay(str)
+    EntryName(str)
+    EntryAmount(str)
+    EntryFlow(ledger.Flow)
+    SubmitEntry
+}
+
+/// A window that has asked for the ledger and is waiting to be told what is in it.
+pub fn State.start() -> State { State { outbox: [.Show { account: .None }] } }
+
+/// The transactions of the selected account that match the filter, newest first, as indexes. A
+/// match is in the name, the date or the amount.
+pub fn State.matching(s: State) -> Vec<u64> {
+    let .Some(shown) = s.statement else { return [] }
+    let needle = s.filter.trim()
+    let out: Vec<u64> = []
+    for i in 0..shown.transactions.len() {
+        let t: view ledger.Transaction = shown.transactions[i]
+        if needle.is_empty() || contains_fold(t.name, needle) || t.day.to_text().contains(needle) || money_text(t.amount).contains(needle) { out.push(i) }
+    }
+    out
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Refresh => s.outbox.push(.Show { account: s.selected }),
+        .Answered(reply) => answered(mut s, reply, mut cmds),
+        .Select(id) => {
+            s.selected = .Some(id)
+            s.account_form.open = false
+            s.entry_form.error = ""
+            s.limit = PAGE
+            s.outbox.push(.Show { account: .Some(id) })
+        },
+        .Filter(text) => {
+            s.filter = text.clone()
+            s.limit = PAGE
+        },
+        .FindTransaction => cmds.focus(filter_id()),
+        .ShowMore => s.limit += PAGE,
+        .ToggleTheme => s.dark = !s.dark,
+        .OpenAccountForm => {
+            s.account_form = blank_account(s.today)
+            cmds.focus(account_field("name"))
+        },
+        .CloseAccountForm => s.account_form.open = false,
+        .AccountName(text) => s.account_form.name = text.clone(),
+        .AccountKind(kind) => s.account_form.kind = kind,
+        .AccountOpening(text) => s.account_form.opening = text.clone(),
+        .AccountOpened(text) => s.account_form.opened = text.clone(),
+        .SubmitAccount => submit_account(mut s),
+        .EntryDay(text) => s.entry_form.day = text.clone(),
+        .EntryName(text) => s.entry_form.name = text.clone(),
+        .EntryAmount(text) => s.entry_form.amount = text.clone(),
+        .EntryFlow(flow) => s.entry_form.flow = flow,
+        .SubmitEntry => submit_entry(mut s),
+    }
+}
+
+priv fn blank_account(today: Option<ledger.Day>) -> AccountForm {
+    AccountForm { open: true, opened: if today is .Some(d) { d.to_text() } else { "" } }
+}
+
+priv fn submit_account(mut s: State) {
+    if s.account_form.sent { return }
+    try {
+        let form: view AccountForm = s.account_form
+        let new = ledger.NewAccount {
+            name: form.name.clone()
+            kind: form.kind
+            opening: if form.opening.trim().is_empty() { ledger.Amount.ZERO } else { parse_money(form.opening)? }
+            opened: parse_day(form.opened)?
+        }
+        s.outbox.push(.CreateAccount(new))
+        s.account_form.sent = true
+        s.account_form.error = ""
+    } catch { Mistyped { message } => s.account_form.error = message.clone() }
+}
+
+priv fn submit_entry(mut s: State) {
+    if s.entry_form.sent { return }
+    // The account on screen, which is not yet the selected one just after a click.
+    let .Some(shown) = s.statement else { return }
+    let account = shown.standing.account.id
+    try {
+        let form: view EntryForm = s.entry_form
+        let new = ledger.NewTransaction {
+            account
+            day: parse_day(form.day)?
+            name: form.name.clone()
+            flow: form.flow
+            amount: parse_money(form.amount)?
+        }
+        s.outbox.push(.AddTransaction(new))
+        s.entry_form.sent = true
+        s.entry_form.error = ""
+    } catch { Mistyped { message } => s.entry_form.error = message.clone() }
+}
+
+priv fn answered(mut s: State, reply: ledger.Reply, mut cmds: ui.Cmds<Msg>) {
+    match reply {
+        .Shown(snapshot) => {
+            // A ledger with nothing in it has one thing to do.
+            if s.overview is .None && snapshot.overview.accounts.is_empty() {
+                s.account_form = blank_account(.Some(snapshot.today))
+                cmds.focus(account_field("name"))
+            }
+            show(mut s, snapshot)
+        },
+        .Created(snapshot) => {
+            s.account_form = AccountForm {}
+            s.filter = ""
+            s.limit = PAGE
+            s.selected = .None
+            show(mut s, snapshot)
+            cmds.focus(entry_field("name"))
+        },
+        .Added(snapshot) => {
+            clear_entry(mut s)
+            show(mut s, snapshot)
+            cmds.focus(entry_field("name"))
+        },
+        .Refused { request, why } => {
+            match request {
+                .Show { .. } => s.notice = refusal_text(why),
+                .CreateAccount(_) => {
+                    s.account_form.sent = false
+                    s.account_form.error = refusal_text(why)
+                },
+                .AddTransaction(_) => {
+                    s.entry_form.sent = false
+                    s.entry_form.error = refusal_text(why)
+                },
+            }
+        },
+        .SavedUnread { why } => {
+            if s.account_form.sent { s.account_form = AccountForm {} }
+            if s.entry_form.sent { clear_entry(mut s) }
+            s.notice = "Your change was saved. ${refusal_text(why)}"
+        },
+    }
+}
+
+/// Keeps the date and direction: transactions are often typed in from one statement.
+priv fn clear_entry(mut s: State) {
+    s.entry_form.name = ""
+    s.entry_form.amount = ""
+    s.entry_form.error = ""
+    s.entry_form.sent = false
+}
+
+priv fn show(mut s: State, snapshot: ledger.Snapshot) {
+    s.notice = ""
+    s.today = .Some(snapshot.today)
+    s.overview = .Some(snapshot.overview.clone())
+    if s.entry_form.day.is_empty() { s.entry_form.day = snapshot.today.to_text() }
+    let .Some(statement) = snapshot.statement else { return }
+    let id = statement.standing.account.id
+    if s.selected is .None { s.selected = .Some(id) }
+    // The user may have moved on to another account since asking.
+    if s.selected == .Some(id) { s.statement = .Some(statement.clone()) }
+}
