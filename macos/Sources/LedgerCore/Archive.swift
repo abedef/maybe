@@ -139,7 +139,8 @@ public enum Archive {
                     payload = .valuation(isOpening ? .openingAnchor : .reconciliation)
                 }
                 guard let date = Day(iso: try fields.text("date")) else { throw fields.bad("date") }
-                book.entries.put(Entry(id: fields.optional("entry_id") ?? (try fields.text("id")), accountID: try fields.text("account_id"), date: date,
+                let id = try fields.text(data["entry_id"] == nil ? "id" : "entry_id")
+                book.entries.put(Entry(id: id, accountID: try fields.text("account_id"), date: date,
                                        name: fields.optional("name") ?? type, amount: try fields.decimal("amount"), currency: try fields.text("currency"),
                                        notes: fields.optional("notes") ?? "", excluded: data["excluded"] as? Bool ?? false, createdAt: clock, payload: payload))
             case "Budget":

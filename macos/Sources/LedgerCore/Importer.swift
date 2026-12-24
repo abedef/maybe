@@ -82,9 +82,9 @@ public struct ImportDraft: Equatable, Sendable {
 
     public init(kind: Kind, fileName: String, text: String, separator: Character? = nil, book: Book) throws {
         let firstLine = text.prefix { !$0.isNewline }
-        let separator = separator ?? [",", ";", "\t"].max { a, b in
-            firstLine.filter { $0 == a }.count < firstLine.filter { $0 == b }.count
-        } ?? ","
+        func occurrences(_ c: Character) -> Int { firstLine.reduce(0) { $0 + ($1 == c ? 1 : 0) } }
+        let candidates: [Character] = [",", ";", "\t"]
+        let separator = separator ?? candidates.max { occurrences($0) < occurrences($1) } ?? ","
         var rows = CSV.parse(text, separator: separator)
         guard rows.count > 1 else { throw LedgerError("The file has no rows under its header line.") }
         guard rows.count - 1 <= ImportDraft.maxRows else { throw LedgerError("A file can have \(ImportDraft.maxRows) rows at most. Split it up.") }
