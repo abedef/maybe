@@ -304,9 +304,12 @@ test "without a price of its day, a split carries the last price divided as the 
         let odd = Portfolio.add_trade(buying("ODD", "2026-12-02", "10", "100"))?.security
         let two_for_one = Split { day: date("2026-12-04"), numerator: cash("2"), denominator: cash("1") }
         let one_for_three = Split { day: date("2026-12-06"), numerator: cash("1"), denominator: cash("3") }
-        assert Portfolio.keep_splits(odd, [one_for_three, two_for_one])? == 2
+        let again = Split { day: date("2026-12-08"), numerator: cash("2"), denominator: cash("1") }
+        assert Portfolio.keep_splits(odd, [one_for_three, again, two_for_one])? == 3
         // Twenty at 50, then 6.6667 at 150: thirds of a share are rounded at the fourth place.
         assert held_on("2026-12-03")? == ["ODD 10 at 100"] && held_on("2026-12-04")? == ["ODD 20 at 50"] && held_on("2026-12-06")? == ["ODD 6.6667 at 150"]
+        // A third split carries what the second carried, not what the first did.
+        assert held_on("2026-12-08")? == ["ODD 13.3334 at 75"]
         // Nobody said a price on those days, and the history does not pretend otherwise.
         let split_day = Portfolio.history(ME, date("2026-12-04"), 1)?.days[0].clone()
         assert split_day.holdings[0].priced_on == date("2026-12-02") && split_day.value() is .Estimate { total, .. } && total == number("1000")
@@ -318,6 +321,22 @@ test "without a price of its day, a split carries the last price divided as the 
         assert held_on("2026-12-04")? == ["ODD 20 at 56"] && held_on("2026-12-06")? == ["ODD 6.6667 at 168"]
         let cost = Portfolio.history(ME, date("2026-12-06"), 1)?.days[0].holdings[0].cost
         assert cost == number("1000")
+    }
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // Of two trades on the last day before a split, the first recorded priced that day, and it is
+        // that price which is carried.
+        let two = Portfolio.add_trade(buying("TWO", "2026-12-02", "1", "40"))?.security
+        let _ = Portfolio.add_trade(buying("TWO", "2026-12-02", "1", "60"))?
+        let _ = Portfolio.keep_splits(two, [Split { day: date("2026-12-04"), numerator: cash("2"), denominator: cash("1") }])?
+        assert held_on("2026-12-03")? == ["TWO 2 at 40"] && held_on("2026-12-04")? == ["TWO 4 at 20"]
+    }
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        // The limit counts the most shares ever held, a split's included, at the highest price ever
+        // said, though that was said of the old shares: ten trillion at 50 cannot split two for one.
+        let tall = Portfolio.add_trade(buying("TALL", "2026-12-02", "10000000000000", "50"))?.security
+        assert (try Portfolio.keep_splits(tall, [Split { day: date("2026-12-04"), numerator: cash("2"), denominator: cash("1") }])).err() == .Some(Refusal.TooLarge)
+        assert Portfolio.splits(tall)?.is_empty()
+        assert Portfolio.keep_splits(tall, [Split { day: date("2026-12-04"), numerator: cash("3"), denominator: cash("2") }])? == 1
     }
 }
 

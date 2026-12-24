@@ -6,8 +6,8 @@ which is used as it is; its known Rails bugs are corrected or kept out here (see
 
 | Package | Holds |
 |---|---|
-| `portfolio` | types and `Refusal`, `Book` (every decision), `service Portfolio` and its `Memory` layer, `History`, `Request`/`Reply`, `service Prices` and `refresh` |
-| `portfolio.file` | `Sqlite`, the same service in the ledger's file, and `migrations()` (version 600) |
+| `portfolio` | types and `Refusal`, `Book` (every decision), `service Portfolio` and its `Memory` layer, `History`, `Request`/`Reply`, splits, `service Prices` and `refresh` |
+| `portfolio.file` | `Sqlite`, the same service in the ledger's file, and `migrations()` (versions 600 and 601) |
 | `portfolio.online` | `Yahoo`, daily closes over Blood's TLS; a command to try it |
 | `portfolio.panel` | `State`, `Msg`, `update`, `draw` of the holdings table, the trade form, the price form and the security form; `Desk` for tests |
 | `portfolio.pictures` | `scenes()`, what the panel shows in four pictures, and a command that draws them into PNG files (macOS) |
@@ -42,6 +42,13 @@ provide { sql.sqlite.Open(path, .{}), db.Sqlite, portfolio.file.Sqlite } {
   once a later close shows that it was one: a weekend or holiday between two closes is `.Known`. The days
   after the last close fetched are not filled (today on a Saturday is an estimate until Monday's close is
   in), and with typed prices only, every day without one is missing.
+- **A split** is a record of its own (`keep_splits`): from its day on, every account's shares of the
+  security are counted times its numerator, by its denominator, to four places, halves away from zero
+  (a broker pays a lost fraction in cash; that is for the user to record). What the shares cost does not
+  change. Trades on the day of a split are in the new shares. On a day without a price of its own, the
+  price carried across a split is divided as the shares were multiplied, so the holding is worth what it
+  was, and it is still reported as a price of the earlier day. A split that would leave a later sale
+  short is refused, and so is taking back one that a later sale depends on.
 - **Value** is shares times price, exact to eight places. `Known` and `Estimate` totals are exact sums.
 - **Cost** is the average cost: buys add what they cost, a sale takes away its share of the cost so far,
   rounded to eight places, and selling everything leaves nothing.
@@ -49,10 +56,13 @@ provide { sql.sqlite.Open(path, .{}), db.Sqlite, portfolio.file.Sqlite } {
   them. `DayHoldings.cash(balance)` takes off what the trades cost up to that day. It may be negative.
 - **Too large.** Changes are refused (`TooLarge`) once the most shares ever held times the highest price
   ever recorded, summed over an account's securities, or the sum of all its trades, would pass
-  922,337,203,685,477. Up to and including that, a product has at most 23 digits and is exact; a `Decimal`
+  922,337,203,685,477. "Ever" is meant: after a split the most shares are the new number and the highest
+  price may still be an old one, so ten trillion shares at 50 cannot split two for one. Only what can
+  price an account's shares counts toward its limit: its own trades and the prices typed or fetched. Up to and including that, a product has at most 23 digits and is exact; a `Decimal`
   rounds without a word only past 28. The one product that could get there is refused first: selling part
   of a holding is refused when its cost times the shares sold reaches 70,000,000,000,000,000 (7 * 10^16).
-  Selling all of it needs no product and is always possible.
+  Selling all of it needs no product and is always possible. A split is refused when shares times its
+  numerator would reach 10^18.
 - **One currency.** A trade in a security priced in another currency than the account's is refused.
 - **No fees.** Rails has no fee on a trade: it is an ordinary transaction, and so it is here.
 - **A deleted account takes its trades with it**, in the file (`ON DELETE CASCADE`) and in memory (the
@@ -78,8 +88,10 @@ blood run portfolio.online.main -- refresh NVDA 2024-06-03 2024-06-14   # portfo
 blood run portfolio.online.main -- record EURUSD=X 2026-07-06          # Yahoo's answer as it came, for a tape
 ```
 
-All three were run against the live service on 2026-12-24: AAPL kept 14 days (ten closes, two weekends
-filled, the unfinished session of the 24th left out), NVDA stopped at its split of 2024-06-10.
+All three were run against the live service on 2026-12-24, before splits became records: AAPL kept 14
+days (ten closes, two weekends filled, the unfinished session of the 24th left out) and NVDA's closes
+before its split of 2024-06-10 came back as traded. `refresh` as it now is, which records the split and
+asks from the first trade, has been run on recorded answers only.
 
 - Yahoo sends 32-bit floats printed in full (`341.42999267578125`); closes are rounded to four places,
   halves away from zero. A price above about a thousand has float noise in its fourth place.
@@ -89,18 +101,24 @@ filled, the unfinished session of the 24th left out), NVDA stopped at its split 
   with `events=split`, always up to the present, since a split after the last day wanted still counts):
   `Closes.prices` are **as traded**. NVDA's closes before 2024-06-10 come back as 1,150 to 1,224, not 115
   to 122.
-- **A split is not recorded.** Nothing here turns ten shares into a hundred. When shares were held on the
-  day before a split, `refresh` keeps the closes before the split, keeps none from its day on, and answers
-  `Outcome.Split`: the holding then shows its last price before the split, as an estimate that names its
-  day, never old shares at a new price. Until splits are records of their own, the way out is by hand: a
-  sale of everything on the last day before the split and a purchase of the new number of shares on its
-  day. That resets the cost to what the shares were worth then.
+- **`refresh` records the splits the source reports** before it keeps any close, so the closes after a
+  split meet shares already counted as the split left them. It always asks from the security's first
+  trade in any account: a source says only the splits within the days asked for, and one that was missed
+  would leave old shares at new prices. (It used to resume from the last fetched day; the independent
+  check showed a split slipping through that way.) Closes fetched before come again and are replaced.
+- **What is still open about splits.** A purchase recorded later with a date before a split that nobody
+  has recorded (because every refresh so far began after it) is counted in old shares until the next
+  `refresh`, which then asks from that purchase and learns of the split. Until it runs, the holding's
+  value is wrong and nothing says so. Without the network, splits have to be kept by hand through the
+  service; the panel has no form for it. Yahoo's ratios are kept to four decimals; one it gives with
+  more is refused as unreadable.
 - **Days.** A bar belongs to the exchange's calendar day. Yahoo gives one offset, today's, for all of
   history; a share's bar is stamped with its session's opening, far from midnight, but a currency's
   (`EURUSD=X`) is stamped with midnight in London, which in summer is 23:00 UTC. The day is therefore taken
   an hour after the stamp. Before the review, every summer price of a currency was kept a day early.
-- **429.** `http.Client.Retry` tries three times in all, honouring `Retry-After`; after that the security's
-  outcome is `Failed(Refused { status: 429 })` and the others go on. A body that is not a chart, in any
+- **429.** `retry_policy()` asks `http.Client.Retry` for three tries in all; nothing tests that, or how the
+  client treats `Retry-After`. A 429 that reaches `Page.text` makes the security's outcome
+  `Failed(Refused { status: 429 })`, and the others go on. A body that is not a chart, in any
   way tried, is `Unreadable`.
 - The ticker is used as Yahoo writes it (`SHOP.TO`). `Security.exchange` is not translated.
 - Blood's TLS is unaudited. What is sent is a ticker and a date.
@@ -123,7 +141,9 @@ filled, the unfinished session of the 24th left out), NVDA stopped at its split 
 9. **Trades have no name.** The list says `Buy 10 shares of AAPL at $187.25`; Rails stores a name that an
    edit leaves behind.
 10. **A ticker is matched whatever its exchange** when typed, and refused if two exchanges list it.
-11. **Same-day trades.** Rails prices a day at its first trade and so does this. Rails takes a sale typed
+11. **Splits.** Rails has none: a holding's quantity is the sum of its trades. Here a split is recorded and
+    shares follow it.
+12. **Same-day trades.** Rails prices a day at its first trade and so does this. Rails takes a sale typed
     before the day's purchase; here the purchase has to be recorded first, after which the order within
     the day no longer matters.
 
@@ -132,11 +152,11 @@ Interest, deposits and withdrawals, which Rails offers in the trade form, are le
 ## Tests
 
 `bin/dx test`, or `blood test portfolio portfolio.file portfolio.online portfolio.panel portfolio.pictures`:
-56 tests (portfolio 21, file 9, online 9, panel 16, pictures 1).
+62 tests (portfolio 26, file 10, online 9, panel 16, pictures 1).
 
 - `file/contract_tests.blood`: one body of expectations worked out by hand, against both layers; 25
   generated sessions that both must answer alike; and one session across the deletion of an account, which
-  both must answer alike too. `file/file_tests.blood`: reopening, columns, constraints, a write that fails
+  both must answer alike too; and splits kept by hand, on both. `file/file_tests.blood`: reopening, columns, constraints, a write that fails
   half-way.
 - `laws_tests.blood`: shares are the signed sum of the trades and value their exact product with the last
   price said; cost; refusals change nothing; an edit or deletion equals recording it that way from the start.
@@ -145,17 +165,28 @@ Interest, deposits and withdrawals, which Rails offers in the trade form, are le
   written again by Rails and came out the same, byte for byte.
 - `rails_tests.blood`: five ledgers made by hand in review (a day's buy and sale, sizes, fractions, an edit,
   a deletion), with Rails' rows copied as it printed them.
-- `portfolio_tests.blood`: worth, requests, the largest numbers, refreshing, shut days, splits.
+- `portfolio_tests.blood`: worth, requests, the largest numbers, refreshing, shut days, splits from a
+  source, splits without prices, an older purchase recorded after a split, the order within a day.
 - `panel/panel_tests.blood`: every action by clicks and keys. `online/online_tests.blood`: three recorded
   answers (AAPL; NVDA across its split; EURUSD=X from summer into winter).
   `pictures/pictures_tests.blood`: what is in each picture.
-- Fault injection (`bin/dx mutate -j 1`): the builder's 53 faults, then in review 193 one-line faults
-  in all five packages (`faults.json`; core 95, file 24, online 23, panel 44, pictures 7). 174 were caught at
-  first. Of the 19 that got past, 17 showed a missing test, each now written and each of those faults caught
-  on a second run; one showed a rule that was wider than it had to be (another account's trade price counted
-  toward an account's limit), which was narrowed and is tested both ways; and one, the height of the
-  pictures, changes nothing a test can see. `bin/dx mutate portfolio/faults.json -j 1 -- portfolio
-  portfolio.file portfolio.online portfolio.panel portfolio.pictures` runs them again, about two hours.
+- Fault injection (`bin/dx mutate -j 1`), in three rounds after the builder's 53 faults:
+  1. 193 one-line faults in all five packages. 174 were caught. Of the 19 that got past, 17 showed a
+     missing test, each now written and each of those faults caught on a second run; one showed a rule
+     wider than it had to be (another account's trade price counted toward an account's limit), which was
+     narrowed and is tested both ways; one, the height of the pictures, changes nothing a test can see.
+  2. The independent check ran 25 more of its own: 16 caught, 9 not. One of the nine was a documented
+     rule no test held (a day's purchases count before its sales); six others were smaller gaps. Seven
+     now have tests, or their code is gone; the retry policy has none, and one only a picture shows.
+  3. After splits became records, the list was brought up to the code: 19 faults on code that is gone were
+     dropped and 45 added, six of them from the check. Those 45 and the six older ones in `fetch.blood`
+     were run: 47 caught, 4 not. Three of the four got tests and are caught; the fourth cannot change a
+     result (a price of the split's own day always outranks a carried one).
+
+  `faults.json` is the list as it stands, 219 faults (core 111, file 30, online 24, panel 47, pictures 7).
+  The other 168 were last run in round 1, before the split work, against the tests of that day; the whole
+  list has not been run on the final code. `bin/dx mutate portfolio/faults.json -j 1 -- portfolio
+  portfolio.file portfolio.online portfolio.panel portfolio.pictures` does that, in about two hours.
 
 Not tested: killing the program during a write; a second program on the same file (as in `db`, ids clash
 and one is refused, but a check made on what the other then changes is not repeated); `Web.Live` and the
@@ -169,7 +200,7 @@ DIR`) before relying on the layout of the two new forms. The pictures are now 90
 ## Integration notes
 
 1. **Migrations.** After `db.prepare()`, run `sql.migrate(portfolio.file.migrations())`; it was tested in
-   that order on one file. `trades.account_id` refers to `accounts(id)` with `ON DELETE CASCADE`, so deleting an
+   that order on one file. There are two steps, 600 and 601 (`security_splits`). `trades.account_id` refers to `accounts(id)` with `ON DELETE CASCADE`, so deleting an
    account in the file deletes its trades, and the `Memory` layer forgets them as soon as the ledger no
    longer lists the account. The ledger cannot delete an account yet.
 2. **Layers.** `portfolio.file.Sqlite` needs `sql.Db` and `ledger.Ledger`: provide it beside `db.Sqlite`.
@@ -185,16 +216,21 @@ DIR`) before relying on the layout of the two new forms. The pictures are now 90
 5. **Fetching.** `portfolio.refresh(account, today)` under `http.Client.Host`, then
    `http.Client.Retry(portfolio.online.retry_policy())`, `Web.Live` and `Yahoo`, as in `online/main.blood`. It blocks for as long as
    the network takes, so run it off the window's thread and send `.Refresh` after. Whatever builds it needs
-   the capabilities in `online/package.blood`. Nobody calls it yet. Show an `Outcome.Split` to the user:
-   it is the only word they get that a holding's prices have stopped.
+   the capabilities in `online/package.blood`. Nobody calls it yet. Run it after a trade is recorded with a
+   date older than any before in its security: only then is a split before the earlier fetches learned of.
+   `Outcome.Kept { days, splits }` says how many splits were new; a split is worth telling the user.
 6. **What the panel can and cannot do.** It can record, edit and delete trades, type a price for a day
    (`Request.SetPrice`), and add a security with a name, exchange and currency (`Request.AddSecurity`).
    It cannot yet: delete a typed price (`delete_price` is in the service, with no request or button); list
-   the prices of a security; start `refresh` or show its outcomes. Not in the service at all: renaming a
-   security, changing its exchange or currency, deleting one, and recording a split.
+   the prices of a security; record, list or take back a split (`keep_splits`, `splits`, `delete_split`
+   are in the service); start `refresh` or show its outcomes. Not in the service at all: renaming a
+   security, changing its exchange or currency, and deleting one.
 7. `panel/look.blood` repeats colours that `screen` keeps private (`screen/look.blood`), value for value.
    One of the two should go: `screen` should export its `Look`, and the panel use it. Not done from this
    branch, which leaves `screen` alone; until then a change of colour in one is not seen in the other.
 8. **`Prices.between` answers `Closes`**, prices and splits, not a list of prices. A new source has to give
    prices as traded and say which splits fell in or after the days asked for; one that cannot know says
    none, and then its prices must not be adjusted ones.
+9. **`service Portfolio` grew four operations** (`splits`, `keep_splits`, `delete_split`, `first_traded`),
+   and `Refusal` two cases (`NoSuchSplit`, `BadSplit`): another layer or an exhaustive `match` on `Refusal`
+   elsewhere has to follow.

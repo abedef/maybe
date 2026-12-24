@@ -67,12 +67,6 @@
  },
  {
   "file": "portfolio/book.blood",
-  "find": "out.sort_by { x, y => x.day.cmp(y.day) }",
-  "replace": "out.sort_by { x, y => y.day.cmp(x.day) }",
-  "note": "prices newest first"
- },
- {
-  "file": "portfolio/book.blood",
   "find": "living.contains(t.account)",
   "replace": "!living.contains(t.account)",
   "note": "keeps the trades of deleted accounts only"
@@ -265,12 +259,6 @@
  },
  {
   "file": "portfolio/book.blood",
-  "find": "out[out.len() - 1].day == t.day { out[out.len() - 1] = done }",
-  "replace": "out[out.len() - 1].day != t.day { out[out.len() - 1] = done }",
-  "note": "steps merged wrongly"
- },
- {
-  "file": "portfolio/book.blood",
   "find": "if moved.gt(LIMIT) { fail .TooLarge }",
   "replace": "if moved.lt(decimal.Decimal.ZERO) { fail .TooLarge }",
   "note": "sum of trades unbounded"
@@ -286,12 +274,6 @@
   "find": "for p in b.prices { if p.security == s.id { price = std.num.max(price, p.price) } }",
   "replace": "for p in b.prices { if p.security == s.id { price = std.num.min(price, p.price) } }",
   "note": "typed prices do not raise the bound"
- },
- {
-  "file": "portfolio/book.blood",
-  "find": "if t.security == s.id && t.account == account { price = std.num.max(price, t.price) }",
-  "replace": "if t.security == s.id { price = std.num.max(price, t.price) }",
-  "note": "other accounts' trade prices count in the bound (the old rule)"
  },
  {
   "file": "portfolio/book.blood",
@@ -439,48 +421,6 @@
  },
  {
   "file": "portfolio/fetch.blood",
-  "find": "let own = [t for t in trades if t.security == s.id && t.day <= until]",
-  "replace": "let own = [t for t in trades if t.security == s.id && t.day < until]",
-  "note": "trade on the last day ignored"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "for t in own { if (first ?? t.day) >= t.day { first = .Some(t.day) } }",
-  "replace": "for t in own { if (first ?? t.day) <= t.day { first = .Some(t.day) } }",
-  "note": "starts at the last trade"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "from = std.num.max(start, fetched[fetched.len() - 1])",
-  "replace": "from = std.num.max(start, fetched[0])",
-  "note": "asks from the first fetched day"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "if !fetched.is_empty() && fetched[0] <= start.plus(SLACK)",
-  "replace": "if !fetched.is_empty() && fetched[0] >= start.plus(SLACK)",
-  "note": "gap rule inverted"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "priv const SLACK: i64 = 5",
-  "replace": "priv const SLACK: i64 = 50",
-  "note": "slack of fifty days"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "prices = [p for p in prices if p.day < split.day]",
-  "replace": "prices = [p for p in prices if p.day <= split.day]",
-  "note": "the split day's price kept"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "return .Split { kept, split }",
-  "replace": "return .Kept(kept)",
-  "note": "split not reported"
- },
- {
-  "file": "portfolio/fetch.blood",
   "find": "for n in last.day.to_number() + 1..c.day.to_number()",
   "replace": "for n in last.day.to_number() + 2..c.day.to_number()",
   "note": "first shut day not filled"
@@ -496,36 +436,6 @@
   "find": "sorted.sort_by { x, y => x.day.cmp(y.day) }",
   "replace": "sorted.sort_by { x, y => y.day.cmp(x.day) }",
   "note": "closes newest first"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "if t.day < split.day { held =",
-  "replace": "if t.day <= split.day { held =",
-  "note": "a purchase on the split day counts as held through it"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": ".Sell => minus(held, t.shares.to_decimal())",
-  "replace": ".Sell => plus(held, t.shares.to_decimal())",
-  "note": "sales count as held"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": ".Some(f) => split.day < f.day, .None => true",
-  "replace": ".Some(f) => split.day > f.day, .None => true",
-  "note": "the last split, not the first"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "if held.is_positive() && earlier",
-  "replace": "if earlier",
-  "note": "any split stops the prices"
- },
- {
-  "file": "portfolio/fetch.blood",
-  "find": "let kept = Portfolio.keep_fetched(s.id, prices) catch { why => return .NotKept(why) }",
-  "replace": "let kept = Portfolio.keep_fetched(s.id, closes.prices) catch { why => return .NotKept(why) }",
-  "note": "neither filled nor stopped at the split"
  },
  {
   "file": "portfolio/request.blood",
@@ -673,18 +583,6 @@
  },
  {
   "file": "portfolio/file/file.blood",
-  "find": "WHERE security_id = ${security.n} AND day = ${day.to_number()}",
-  "replace": "WHERE security_id = ${security.n}",
-  "note": "deletes every price of the security"
- },
- {
-  "file": "portfolio/file/file.blood",
-  "find": "        kept.len()\n",
-  "replace": "        prices.len()\n",
-  "note": "file counts what was offered"
- },
- {
-  "file": "portfolio/file/file.blood",
   "find": "{ load()?.sorted_securities() }",
   "replace": "{ load()?.securities }",
   "note": "file securities unsorted"
@@ -754,18 +652,6 @@
   "find": "if s.day <= day { continue }",
   "replace": "if s.day < day { continue }",
   "note": "the split day's own close multiplied"
- },
- {
-  "file": "portfolio/online/yahoo.blood",
-  "find": "up = up.checked_mul(s.numerator)?",
-  "replace": "up = up.checked_mul(s.denominator)?",
-  "note": "ratio upside down"
- },
- {
-  "file": "portfolio/online/yahoo.blood",
-  "find": "down = down.checked_mul(s.denominator)?",
-  "replace": "down = s.denominator",
-  "note": "only the last split divides"
  },
  {
   "file": "portfolio/online/yahoo.blood",
@@ -1156,5 +1042,275 @@
   "find": "priv const HEIGHT: f32 = 900.0",
   "replace": "priv const HEIGHT: f32 = 100.0",
   "note": "picture 100 points high (only a rendering shows it)"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "    let out = [p for p in b.prices if p.security == id]\n    out.sort_by { x, y => x.day.cmp(y.day) }",
+  "replace": "    let out = [p for p in b.prices if p.security == id]\n    out.sort_by { x, y => y.day.cmp(x.day) }",
+  "note": "prices newest first"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "    let out = [x.split for x in b.splits if x.security == id]\n    out.sort_by { x, y => x.day.cmp(y.day) }",
+  "replace": "    let out = [x.split for x in b.splits if x.security == id]\n    out.sort_by { x, y => y.day.cmp(x.day) }",
+  "note": "splits newest first"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "out[out.len() - 1].day == done.day { out[out.len() - 1] = done }",
+  "replace": "out[out.len() - 1].day != done.day { out[out.len() - 1] = done }",
+  "note": "steps merged wrongly"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.security == s.id && t.account == account { price = std.num.max(price, t.price) }",
+  "replace": "if t.security == s.id { price = std.num.max(price, t.price) }",
+  "note": "other accounts' trade prices count in the bound (the old rule)"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.security == id && (first ?? t.day) >= t.day { first = .Some(t.day) }",
+  "replace": "if t.security == id && (first ?? t.day) <= t.day { first = .Some(t.day) }",
+  "note": "first_traded is the last trade"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !x.numerator.is_positive() || !x.denominator.is_positive() { fail .BadSplit }",
+  "replace": "if !x.numerator.is_positive() && !x.denominator.is_positive() { fail .BadSplit }",
+  "note": "half a bad split accepted"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !known.insert(x.day.to_number()) { continue }",
+  "replace": "if known.insert(x.day.to_number()) { continue }",
+  "note": "only repeated split days kept"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "            b.splits.truncate(before)\n",
+  "replace": "            let _ = before\n",
+  "note": "refused splits stay"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "b.splits.retain { x => x.security != security || x.split.day != day }",
+  "replace": "b.splits.retain { x => x.security != security && x.split.day != day }",
+  "note": "delete_split takes the day from every security"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "            b.splits = before\n",
+  "replace": "            let _ = b.splits.len()\n",
+  "note": "refused split deletion stays"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "(i == trades.len() || splits[next].day <= trades[i].day)",
+  "replace": "(i == trades.len() || splits[next].day < trades[i].day)",
+  "note": "a split after its day's trades"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "units: after.units - shares.units",
+  "replace": "units: after.units",
+  "note": "the split adds all the new shares"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "                note(mut w.steps, Step { day: splits[next].day, shares, cost })\n",
+  "replace": "",
+  "note": "no step for a split's day"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if m.split.day > until { continue }",
+  "replace": "if m.split.day >= until { continue }",
+  "note": "a split on the last day ignored"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "let price = split_price(last, m.split)?",
+  "replace": "let price = last",
+  "note": "price carried across a split undivided"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if p.security == security && p.day < day &&",
+  "replace": "if p.security == security && p.day <= day &&",
+  "note": "a price of the split day carried as the day before"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if lowest is .Some(l) && l.day == t.day && l.id.n < t.id.n { continue }",
+  "replace": "if lowest is .Some(l) && l.day == t.day && l.id.n > t.id.n { continue }",
+  "note": "the last trade of the day before is carried"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.security == security && !out.contains(t.account) { out.push(t.account) }",
+  "replace": "if t.security != security && !out.contains(t.account) { out.push(t.account) }",
+  "note": "holders of other securities checked"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "for c in carried { if c.day < day && (found ?? c).day <= c.day { found = .Some(c) } }",
+  "replace": "for c in carried { if c.day < day && (found ?? c).day >= c.day { found = .Some(c) } }",
+  "note": "the first carried price, not the last"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "product.div_rounded(split.denominator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)",
+  "replace": "product.div_rounded(split.denominator.to_decimal(), ledger.SCALE, .TowardZero)",
+  "note": "split shares truncated"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "if product.ge(SPLIT_EXACT) { fail Refusal.TooLarge }",
+  "replace": "if product.gt(SPLIT_EXACT) { fail Refusal.TooLarge }",
+  "note": "split bound off by one"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "price.to_decimal().checked_mul(split.denominator.to_decimal())?.div_rounded(split.numerator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)",
+  "replace": "price.to_decimal().checked_mul(split.numerator.to_decimal())?.div_rounded(split.denominator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)",
+  "note": "carried price multiplied"
+ },
+ {
+  "file": "portfolio/memory.blood",
+  "find": "b.keep_splits(security, splits)?.len()",
+  "replace": "b.keep_splits(security, splits)?.len() + 1",
+  "note": "memory counts one more split"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "for t in trades { if t.security == s.id && t.day <= until { traded = true } }",
+  "replace": "for t in trades { if t.security == s.id && t.day < until { traded = true } }",
+  "note": "trade on the last day ignored"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "outcome: fetch(s, start, until) })",
+  "replace": "outcome: fetch(s, until, until) })",
+  "note": "asks for the last day only"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "let splits = Portfolio.keep_splits(s.id, closes.splits) catch { why => return .NotKept(why) }",
+  "replace": "let splits = closes.splits.len()",
+  "note": "splits counted but not kept"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": ".Kept { days, splits }\n",
+  "replace": ".Kept { days, splits: 0 }\n",
+  "note": "splits not reported"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "Portfolio.keep_fetched(s.id, filled(closes.prices))",
+  "replace": "Portfolio.keep_fetched(s.id, closes.prices)",
+  "note": "shut days not filled"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "let .Some(start) = Portfolio.first_traded(s.id)? else { continue }",
+  "replace": "let .Some(start) = (Option.Some(until)) else { continue }",
+  "note": "asks from the last day, not the first trade"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "sql\"DELETE FROM security_prices WHERE security_id = ${security.n} AND day = ${day.to_number()}\"",
+  "replace": "sql\"DELETE FROM security_prices WHERE security_id = ${security.n}\"",
+  "note": "deletes every price of the security"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "sql\"DELETE FROM security_splits WHERE security_id = ${security.n} AND day = ${day.to_number()}\"",
+  "replace": "sql\"DELETE FROM security_splits WHERE security_id = ${security.n}\"",
+  "note": "deletes every split of the security"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "for p in kept { put_price(p)? } }\n        } catch { e => fail unwritten(e) }\n        kept.len()",
+  "replace": "for p in kept { put_price(p)? } }\n        } catch { e => fail unwritten(e) }\n        prices.len()",
+  "note": "file counts what was offered"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "${x.numerator.to_units()}, ${x.denominator.to_units()})",
+  "replace": "${x.denominator.to_units()}, ${x.numerator.to_units()})",
+  "note": "split written upside down"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "numerator: r.numerator.value, denominator: r.denominator.value } })",
+  "replace": "numerator: r.denominator.value, denominator: r.numerator.value } })",
+  "note": "split read upside down"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "{ load()?.first_traded(security)? }",
+  "replace": "{ load()?.first_traded(portfolio.SecurityId { n: security.n + 1 })? }",
+  "note": "first trade of another security"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "numerator INTEGER NOT NULL CHECK (numerator > 0),",
+  "replace": "numerator INTEGER NOT NULL,",
+  "note": "split row of nothing"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "version: 601",
+  "replace": "version: 599",
+  "note": "second migration out of order"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "up = up.checked_mul(s.numerator.to_decimal())?",
+  "replace": "up = up.checked_mul(s.denominator.to_decimal())?",
+  "note": "ratio upside down"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "down = down.checked_mul(s.denominator.to_decimal())?",
+  "replace": "down = s.denominator.to_decimal()",
+  "note": "only the last split divides"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": ".then(turn(x.side).cmp(turn(y.side)))",
+  "replace": ".then(turn(x.side).cmp(turn(x.side)))",
+  "note": "a day's trades in the order recorded"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "pub const HISTORY_DAYS: u64 = 90",
+  "replace": "pub const HISTORY_DAYS: u64 = 45",
+  "note": "forty-five days of history"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".Delete(id) => if s.sent is .None { s.deleting = .Some(id) },",
+  "replace": ".Delete(id) => s.deleting = .Some(id),",
+  "note": "a deletion begun while a change is on its way"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "cmds.focus(field_id(\"shares\"))",
+  "replace": "cmds.focus(field_id(\"ticker\"))",
+  "note": "edit puts the caret in the ticker"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "            s.form = Form {}\n",
+  "replace": "            s.form = blank(s)\n",
+  "note": "the next account inherits date and side"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "let .Some(times) = result.opt_field(\"timestamp\")? else { return portfolio.Closes { prices: [], splits } }",
+  "replace": "let .Some(times) = result.opt_field(\"timestamp\")? else { return portfolio.Closes { prices: [] } }",
+  "note": "an answer without days drops its splits"
  }
 ]
