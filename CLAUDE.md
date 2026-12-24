@@ -43,7 +43,7 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 
 ### Commands (`bin/dx help` lists all)
 - `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
-- `bin/dx mutate FAULTS.json [-j N] [-- test args]` - fault injection: each one-line fault runs in its own fresh copy of the workspace, so runs can never collide
+- `bin/dx mutate FAULTS.json [-j N] [--run CMD] [-- test args]` - fault injection: each one-line fault runs in its own fresh copy of the workspace, so runs can never collide. `--run CMD` runs a shell command in each copy instead of `blood test`: `--run 'WEB_SMOKE=require web/smoke.sh'` tries faults in `web/page/*.js`
 - `bin/dx on dell <cmd>` - copy this checkout to the build machine `dell` over ssh and run `bin/dx <cmd>` there (`test`, `linux`, `mutate`, `oracle`). Prefer it for gates and fault injection when this machine is loaded; a file argument must be a path inside the checkout
   - `bin/dx on dell linux` is the full gate there (all tests, as CI runs them). `bin/dx on dell test` runs natively and is faster, but `dell` has the Wayland headers installed, which makes Blood 0.0.19's `ui` fail to compile, so the `screen` and `app` tests are refused there and it exits non-zero; use it for every other package
   - `dell` is also a media centre: never start anything there that opens a window or plays sound, and never run the desktop app on it
@@ -51,6 +51,8 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 - `bin/dx linux-sh [-p] [-o DIR] '<cmd>'` - run a command in that container on a writable copy of `blood-trial/`; `/out` is `tmp/linux-out` here, `-p` publishes port 8443
 - `bin/dx linux-build ENTRY -o PATH` - build a Linux executable and bring it back, e.g. `serverproof.server.main`
 - `bin/dx app [-- FILE]` - build and open the desktop app (macOS) on its SQLite ledger file; `bin/dx app-shoot DIR` writes pictures of a scripted session without a display
+- `bin/dx web` - build the app for the browser (WebAssembly) and serve it on this checkout's port (`bin/dx status` shows it) until Ctrl+C. Needs LLVM 23's `wasm-ld`, and on Linux `clang-23` (see `blood-trial/web/README.md`)
+- `bin/dx web-test [--only=TEXT] [--headed]` - build the page and drive it in a headless browser with Playwright. `ci.sh` runs it last; it is skipped, with the reason, where LLVM 23, node, Playwright or a browser is missing, so it is the only gate over `web/page/*.js` and the WebAssembly build
 - `bin/dx oracle [test files]` - run Rails tests in a container on the Ruby version in `.ruby-version` (default: the tests the fixtures came from). The Rails app does not run on the host Ruby
 - `bin/dx rails <cmd>` - any command in the Rails container, e.g. `bin/dx rails bin/rails runner '...'` to get a reference value
 - `bin/dx up | down [-v] | status | env | psql` - this checkout's Postgres and Redis

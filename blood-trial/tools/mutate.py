@@ -2,7 +2,7 @@
 """Fault injection for the Blood workspace: does a test fail when one line is wrong?
 
 Usage (normally through `bin/dx mutate`):
-    mutate.py FAULTS.json [-j N] [--keep] [-- blood test arguments]
+    mutate.py FAULTS.json [-j N] [--keep] [--run CMD] [-- blood test arguments]
 
 FAULTS.json is a list of objects:
     {"file": "ledger/book.blood", "find": "a < b", "replace": "a <= b", "note": "optional"}
@@ -13,6 +13,8 @@ temporary folder. Nothing is ever edited in place and no folder is shared, so an
 by anyone, can go at once without seeing each other's faults. The checkout itself is never touched.
 
 A fault is "caught" when `blood test` fails in its copy, "survived" when the tests still pass.
+With `--run CMD`, CMD is run by `sh -c` in the copy instead of `blood test`, for faults that only
+another check can see: `--run 'WEB_SMOKE=require web/smoke.sh'` tries faults in `web/page/*.js`.
 The exit status is 0 when every fault was caught, 1 when any survived, 2 on a usage error or when
 the unchanged workspace does not pass.
 """
@@ -33,14 +35,17 @@ def copy_workspace(dest):
         sys.exit(f"mutate: could not copy the workspace: {r.stderr.strip()}")
 
 
+RUN = None
+
+
 def run_tests(folder, test_args, timeout):
     env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1")
     try:
-        r = subprocess.run(["blood", "test", *test_args], cwd=folder, env=env,
+        r = subprocess.run(["sh", "-c", RUN] if RUN else ["blood", "test", *test_args], cwd=folder, env=env,
                            capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, "timed out"
-    lines = [l for l in (r.stdout + r.stderr).splitlines() if "picked=" in l or l.startswith("FAIL") or "error" in l]
+    lines = [l for l in (r.stdout + r.stderr).splitlines() if "picked=" in l or l.strip().startswith("FAIL") or "error" in l or "smoke test:" in l]
     return r.returncode == 0, (lines[-1] if lines else f"exit {r.returncode}")
 
 
@@ -66,7 +71,12 @@ def main():
     p.add_argument("-j", type=int, default=2, help="faults to try at once (default 2)")
     p.add_argument("--keep", action="store_true", help="keep the copies of surviving faults")
     p.add_argument("--timeout", type=int, default=1200, help="seconds per test run")
+    p.add_argument("--run", metavar="CMD", help="a shell command to run in each copy instead of `blood test`")
     a = p.parse_args(argv)
+    global RUN
+    RUN = a.run
+    if RUN and test_args:
+        sys.exit("mutate: --run takes no `blood test` arguments")
 
     faults = json.load(open(a.faults))
     for i, f in enumerate(faults, 1):

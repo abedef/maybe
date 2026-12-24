@@ -26,9 +26,11 @@ Services (Postgres and Redis for this checkout)
 
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
-  mutate FAULTS.json [-j N] [--keep] [-- args]
+  mutate FAULTS.json [-j N] [--keep] [--run CMD] [-- args]
                    fault injection: apply each one-line fault in its own fresh copy of the
-                   workspace and report which the tests catch (see blood-trial/tools/mutate.py)
+                   workspace and report which the tests catch (see blood-trial/tools/mutate.py).
+                   --run CMD runs a shell command in each copy instead of `blood test`, e.g.
+                   --run 'WEB_SMOKE=require web/smoke.sh' for faults in web/page/*.js
   app [-- args]    build the desktop app and run it; args are a ledger file, by default
                    ~/Library/Application Support/Maybe/ledger.db
   app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the

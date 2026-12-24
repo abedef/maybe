@@ -73,6 +73,7 @@ const checks = {
     await shows(page, DEMO[0])
     same(await accounts(page), DEMO, 'accounts')
     same(await banner(page), '', 'banner')
+    expect(await page.locator('#error').isHidden(), 'the banner is on screen with nothing to say')
     same(await stored(page), null, 'stored')
     same(await page.evaluate(() => document.documentElement.dataset.theme), 'light', 'theme')
   },
@@ -87,6 +88,10 @@ const checks = {
     await page.reload()
     await shows(page, 'Everyday checking $8,803.34')
     same(await stored(page), text, 'stored after the reload')
+    // The reloaded page goes on storing: what it read at the start is what is stored.
+    await add(page, 'After the reload', '1.00')
+    await shows(page, 'Everyday checking $8,804.34')
+    expect((await stored(page)).includes('"name":"After the reload"'), 'a change after the reload is not stored')
     same(await banner(page), '', 'banner')
   },
 
@@ -154,6 +159,13 @@ const checks = {
     await shows(other, DEMO[0])
     await add(page, 'Smoke refund', '12.34')
     await shows(other, 'Everyday checking $8,803.34')
+    // The tab that was told of a change can make the next one.
+    await add(other, 'Answer', '1.00', 'Money out')
+    await shows(page, 'Everyday checking $8,802.34')
+    same(await banner(other), '', 'banner in the second tab')
+    await add(page, 'Again', '1.00')
+    await shows(other, 'Everyday checking $8,803.34')
+    same(await banner(page), '', 'banner in the first tab')
     // A tab hears nothing of what it stores itself, so this leaves `other` where a tab is in the moment
     // between another tab's change and the event that tells of it.
     const theirs = (await stored(page)).replace('12.3400', '20.0000')
