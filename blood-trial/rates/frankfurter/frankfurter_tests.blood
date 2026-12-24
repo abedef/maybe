@@ -42,7 +42,7 @@ test "the currencies served are the ones we know too" {
 }
 
 test "an import from recorded answers fills a file, and doing it again changes nothing" {
-    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter, balance.Calendar.Fixed(TODAY) } {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
         http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 200, recorded("rates.json")?)
         answer("/v2/currencies", 200, recorded("currencies.json")?)
         provide { sql.sqlite.Memory, rates.Quotes.Sqlite } {
@@ -79,6 +79,14 @@ test "every way the server can fail has a name" {
     provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
         assert (try rates.Source.serves()).err() is .Some(rates.SourceError.Unreachable { .. })
         assert failure(recorded("invalid_currency.json")?, 422)? == .Some(rates.SourceError.Refused { status: 422, reason: "invalid currency: ZZZ" })
+        let limit = "rate limited: ranges starting before 2021 are limited to 10 requests per minute per IP"
+        assert failure(recorded("rate_limited.json")?, 429)? == .Some(rates.SourceError.Busy { wait: .None, reason: limit.clone() })
+        // When it says how long to stay away, that is passed on.
+        let headers = http.ClientHeaders.new()
+        headers.set("Retry-After", "17")?
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(http.StubRoute { matcher: .Any, reply: .Ok { status: 429, headers, body: std.bytes.of_str(recorded("rate_limited.json")?) } })
+        assert (try rates.Source.between(money.Code.of("EUR")?, codes(["USD"])?, 1, 2)).err() == .Some(rates.SourceError.Busy { wait: .Some(17), reason: limit })
         assert failure("<html>busy</html>", 503)? == .Some(rates.SourceError.Refused { status: 503, reason: "<html>busy</html>" })
         for (body, start) in [
             ("<html>", "rates, at byte"),
@@ -101,6 +109,31 @@ test "a number is read from its digits, in plain or exponent form" {
     provide { rates.AllCurrencies } {
         for (text, kept) in [("0.1", "0.1"), ("2.3161e-05", "0.000023161"), ("2167579", "2167579"), ("1.00000000000049999", "1"), ("1.07490", "1.0749")] {
             assert read_rates(row("2026-12-01", "USD", text))?[0].rate.value().to_str() == kept
+        }
+    }
+}
+
+/// A clock on which the server relents while we sleep: after any wait it answers with `rates`.
+priv layer Relenting(move currencies: str, move rates: str): std.sys.Clock needs { std.sys.Clock, http.ClientStubCtrl } {
+    fn sleep(d: std.time.Duration) {
+        std.sys.Clock.sleep(d)
+        http.ClientStubCtrl.clear_routes()
+        answer("/v2/currencies", 200, currencies)
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 200, rates)
+    }
+    ..
+}
+
+test "an import that meets the recorded rate limit waits a minute, asks again and finishes" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter, balance.Calendar.Fixed(TODAY), rates.Quotes.Memory } {
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 429, recorded("rate_limited.json")?)
+        provide { std.sys.Clock.Test, Relenting(recorded("currencies.json")?, recorded("rates.json")?) } {
+            let order = rates.Order { base: money.Code.of("EUR")?, wanted: codes(["USD", "GBP", "JPY", "BTC"])?, first: TODAY, last: TODAY }
+            assert rates.import(order)? == rates.Report { saved: rates.Saved { written: 31 }, requests: 2, waited: 60 }
+            assert std.sys.Clock.Test.reading() == 60_000_000_000
+            let urls = [r.url.clone() for r in http.ClientStubCtrl.requests() if r.url.contains("/rates?")]
+            assert urls == ["$HOST$TARGET", "$HOST$TARGET"]
         }
     }
 }

@@ -40,7 +40,7 @@ priv fn every_day(last: i64) -> Vec<Quote> needs { money.Currencies, std.test.As
 }
 
 test "a range is filled with what the source says, a week early, and never past today" {
-    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
         provide { Source.Memory(quotes(["EUR/USD 92 1.1", "EUR/USD 93 1.2", "EUR/USD 101 1.3", "EUR/USD 104 1.4", "EUR/GBP 1001 0.8", "EUR/JPY 100 150"])), Rates.Over(code(PIVOT)) } {
             let r = import(order(["USD", "GBP", "USD", "EUR", "SEK"], 100, 5000))?
             assert r.saved == Saved { written: 3 } && r.requests == 3
@@ -53,7 +53,7 @@ test "a range is filled with what the source says, a week early, and never past 
 }
 
 test "only what is missing or still settling is asked for, a year at a time" {
-    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
         provide { Source.Watched(every_day(1000), std.i64.MAX) } {
             let r = import(order(["USD"], 100, 900))?
             assert r == Report { saved: Saved { written: 808 }, requests: 3 }
@@ -78,7 +78,7 @@ test "only what is missing or still settling is asked for, a year at a time" {
 }
 
 test "an import that breaks off keeps the years it has, and doing it again adds the rest" {
-    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY) } {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
         provide { Source.Watched(every_day(900), 500) } {
             let kept: Option<Report> = try import(order(["USD"], 8, 800))
             assert kept.is_none()
@@ -91,7 +91,7 @@ test "an import that breaks off keeps the years it has, and doing it again adds 
 }
 
 test "a typed rate survives importing, and a revised one is taken" {
-    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(12) } {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(12), std.sys.Clock.Fixed } {
         provide { Rates.Over(code(PIVOT)) } {
             Rates.enter(code("USD"), code("EUR"), 11, at("0.5"))?
             provide { Source.Memory(quotes(["EUR/USD 11 1.1", "EUR/USD 12 1.2 !"])) } {
@@ -102,6 +102,84 @@ test "a typed rate survives importing, and a revised one is taken" {
                 assert import(order(["USD"], 11, 12))?.saved == Saved { written: 1, kept_manual: 1 }
             }
             assert asked("USD", "EUR", 11)? == "0.5 quoted" && asked("EUR", "USD", 12)? == "1.3 quoted"
+        }
+    }
+}
+
+priv fn new_times() -> Shared<Mutex<Vec<u64>>> { Shared.new_mutex<Vec<u64>>([]) }
+
+priv const MINUTE: u64 = 60_000_000_000
+
+/// A source that answers at most `per_minute` requests in any minute of the clock, as the real one
+/// does for old ranges, and is `Busy` otherwise, saying `hint` about how long to stay away.
+priv layer Source.Crowded(move quotes: Vec<Quote>, per_minute: u64, hint: Option<u64>): Source, Asked needs { std.sys.Clock } {
+    let log: Shared<Mutex<Vec<str>>> = new_log()
+    let answered: Shared<Mutex<Vec<u64>>> = new_times()
+    fn all() -> Vec<str> { log.with_mutex { l => l.clone() } }
+    fn serves() -> Vec<money.Code> fails { SourceError } {
+        let codes: Vec<money.Code> = []
+        for q in quotes { if !codes.contains(q.to) { codes.push(q.to) } }
+        codes
+    }
+    fn between(base: money.Code, wanted: [money.Code], first: i64, last: i64) -> Vec<Quote> fails { SourceError } {
+        let now = std.sys.Clock.now()
+        let room = answered.with_mutex { a =>
+            let recent = [t for t in a if t + MINUTE > now].len()
+            if recent < per_minute { a.push(now) }
+            recent < per_minute
+        }
+        log.with_mutex { l => l.push("${if room { "ok" } else { "busy" }} $first..$last") }
+        if !room { fail .Busy { wait: hint, reason: "rate limited" } }
+        [q for q in quotes if q.from == base && wanted.any({ c => c == q.to }) && q.day >= first && q.day <= last]
+    }
+}
+
+/// What a busy source stopped an import with, if it did.
+priv fn busy(o: Order) -> Option<SourceError> needs { Source, Quotes, balance.Calendar, std.sys.Clock } fails { SourceError, Refusal } {
+    let none: Option<SourceError> = .None
+    try { let _ = import(o)?; none } catch { SourceError.Busy { wait, reason } => .Some(SourceError.Busy { wait, reason }), _ => ? }
+}
+
+test "a source that is asked too often is waited for, a minute at a time, and the import finishes" {
+    // Twelve requests against a source that takes ten a minute: the real import of 2015 to 2026.
+    let days = 12 * CHUNK_DAYS - LEAD_DAYS
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(5000), std.sys.Clock.Test } {
+        provide { Source.Crowded(every_day(4500), 10, .None) } {
+            let r = import(order(["USD"], 8, days))?
+            assert r == Report { saved: Saved { written: days.to_u64() }, requests: 13, waited: BUSY_WAIT_SECONDS }
+            assert std.sys.Clock.Test.reading() == BUSY_WAIT_SECONDS * 1_000_000_000
+            let asked = Asked.all()
+            assert asked.len() == 13 && [a.clone() for a in asked if a.starts_with("busy")] == ["busy 3661..4026"] && asked[11] == "ok 3661..4026"
+            assert days_of("USD")?.len() == days.to_u64()
+        }
+    }
+}
+
+test "the wait is what the source says, and patience has an end" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Test } {
+        // Two requests, one a minute: the second is made again after the five seconds asked for,
+        // twelve times in vain, which is more often than the import will.
+        provide { Source.Crowded(every_day(900), 1, .Some(5)) } {
+            assert busy(order(["USD"], 8, 500))? == .Some(SourceError.Busy { wait: .Some(5), reason: "rate limited" })
+            assert std.sys.Clock.Test.reading() == BUSY_RETRIES * 5_000_000_000
+            assert Asked.all() == ["ok 1..366", "busy 367..500", "busy 367..500", "busy 367..500", "busy 367..500"]
+            // What was answered is kept.
+            assert days_of("USD")?.len() == 366
+        }
+        // Later the rest comes, without asking for the first year again.
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        provide { Source.Crowded(every_day(900), 1, .Some(5)) } {
+            assert import(order(["USD"], 8, 500))? == Report { saved: Saved { written: 134 }, requests: 1 }
+        }
+        // A source that wants to be left alone for longer than the limit is not waited for at all.
+        std.sys.Clock.Test.reset()
+        provide { Source.Crowded(every_day(900), 0, .Some(BUSY_WAIT_LIMIT + 1)) } {
+            assert busy(order(["USD"], 501, 600))? == .Some(SourceError.Busy { wait: .Some(BUSY_WAIT_LIMIT + 1), reason: "rate limited" })
+            assert std.sys.Clock.Test.reading() == 0 && Asked.all() == ["busy 501..600"]
+        }
+        provide { Source.Crowded(every_day(900), 0, .Some(BUSY_WAIT_LIMIT)) } {
+            assert busy(order(["USD"], 501, 600))?.is_some()
+            assert std.sys.Clock.Test.reading() == BUSY_RETRIES * BUSY_WAIT_LIMIT * 1_000_000_000
         }
     }
 }

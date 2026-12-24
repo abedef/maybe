@@ -22,6 +22,7 @@ priv fn date_text(day: i64) -> str { std.time.format_date(std.time.civil_from_da
 priv fn page(url: str) -> str needs { http.Client } fails { rates.SourceError } {
     let reply = http.Client.get(url, http.RequestOptions {}) catch { e => fail .Unreachable { reason: e.describe() } }
     let text = std.text.from_utf8_slice(reply.bytes()) catch { std.Malformed { .. } => fail .Unreadable { reason: "not UTF-8" } }
+    if reply.status == 429 { fail .Busy { wait: reply.retry_after_secs(), reason: complaint(text) } }
     if reply.status != 200 { fail .Refused { status: reply.status, reason: complaint(text) } }
     text
 }

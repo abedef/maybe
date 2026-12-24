@@ -1,0 +1,85 @@
+/// The fetch program on a stubbed network, a test clock and captured output. Nothing here uses
+/// the network or waits.
+namespace rates.frankfurter
+
+/// Noon on 2026-12-24, the day the answers were recorded.
+priv const NOON: i64 = 20_811 * 86_400 + 43_200
+
+/// Runs the program on a new file in a folder of its own, and gives its status.
+priv fn ran(line: str) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.with_prefix("fetch-rates")?
+    defer std.test.TempDir.close_quiet(move dir)
+    let all: Vec<str> = [dir.join("rates.db")?]
+    for word in line.split(" ") { all.push(word.clone()) }
+    run(all)
+}
+
+test "the program stores what the server says and prints what each currency is worth" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(NOON))
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        answer(TARGET, 200, recorded("rates.json")?)
+        // The 25th is tomorrow: it is not asked for, and what it is answered with is a day old.
+        assert ran("2026-12-24 2026-12-25 USD GBP JPY BTC SLL")? == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.lines() == [
+            "31 written, 0 unchanged, 1 requests, 1 not served, 0 without rates",
+            "1 USD = 0.9355412105903 (1 days old) EUR",
+            "1 GBP = 1.195428680725 (1 days old) EUR",
+            "1 JPY = 0.005781683626272 (1 days old) EUR",
+            "1 BTC = 42876.13085795 (2 days old) EUR",
+            "1 SLL = (unknown) EUR",
+        ]
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "the program says what is wrong with its arguments or with the server, and ends with 2 or 1" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(NOON))
+        for (args, status, said) in [
+            ("2026-12-24 2026-12-24", 2u8, "usage: fetch-rates FILE FROM TO CODE..."),
+            ("2026-12-24 24.12.2026 USD", 2, "usage: fetch-rates FILE FROM TO CODE..."),
+            ("2026-12-24 2026-12-24 ZZZ", 2, "there is no currency ZZZ"),
+            // Nothing is stubbed yet, so there is no server.
+            ("2026-12-24 2026-12-24 USD", 1, "no answer: "),
+        ] {
+            std.sys.Stdio.Capture.clear_stderr()
+            assert (args.clone(), ran(args)?) == (args.clone(), status)
+            assert (args.clone(), std.sys.Stdio.Capture.stderr_text()?.trim().starts_with(said)) == (args.clone(), true)
+        }
+        for (code, body, said) in [
+            (422u16, recorded("invalid_currency.json")?, "refused with status 422: invalid currency: ZZZ\n"),
+            (200, "{}", "unreadable answer: rates, at byte 0\n"),
+            (429, recorded("rate_limited.json")?, "asked too often, try again later: rate limited: ranges starting before 2021 are limited to 10 requests per minute per IP\n"),
+        ] {
+            http.ClientStubCtrl.clear_routes()
+            answer("/v2/currencies", 200, recorded("currencies.json")?)
+            http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, code, body)
+            std.sys.Stdio.Capture.clear_stderr()
+            assert (code, ran("2026-12-24 2026-12-24 USD")?) == (code, 1u8)
+            assert std.sys.Stdio.Capture.stderr_text()? == said
+        }
+        // The busy server was waited for three times, a minute each, on the test's clock.
+        assert std.sys.Clock.Test.reading() == (NOON.to_u64() + 3 * rates.BUSY_WAIT_SECONDS) * 1_000_000_000
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+test "every refusal has something to say and a status" {
+    provide { rates.AllCurrencies, rates.Quotes.Memory } {
+        let (eur, usd, gbp) = (money.Code.of("EUR")?, money.Code.of("USD")?, money.Code.of("GBP")?)
+        provide { rates.Rates.Over(eur) } {
+            // A cross of the smallest and the largest quote is a rate that cannot be stored.
+            let _ = rates.Quotes.put([
+                rates.Quote { from: eur, to: usd, day: 1, rate: rates.Rate.parse("0.00000001")? },
+                rates.Quote { from: eur, to: gbp, day: 1, rate: rates.Rate.parse("100000000")? },
+            ])?
+            let .Some(huge) = rates.Rates.rate(usd, gbp, 1)?.rate() else { assert false; return }
+            assert explain(.Unquotable { rate: huge }) == ("the rate 10000000000000000 is outside what can be stored", 1u8)
+            let refused = (try rates.Rates.enter(usd, gbp, 2, huge)).err()
+            assert refused == .Some(rates.Refusal.Unquotable { rate: huge })
+        }
+        assert explain(.Unavailable { detail: "The rates could not be read" }) == ("The rates could not be read", 1u8)
+        assert explain(.BadDay { day: 99_999 }) == (USAGE.clone(), 2u8) && explain(.SameCurrency { code: eur }) == (USAGE.clone(), 2u8)
+    }
+}

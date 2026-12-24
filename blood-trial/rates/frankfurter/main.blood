@@ -9,38 +9,61 @@ usage: fetch-rates FILE FROM TO CODE...
 /// Fetches real rates over Blood's own TLS. For trying the source by hand; the app will call
 /// `rates.import` itself.
 pub fn main() -> u8 {
-    provide { http.Client.Host } {
-        let args: Vec<str> = std.os.args()
-        if args.len() < 4 { return say(USAGE, 2) }
-        try {
-            provide {
-                sql.sqlite.Open(args[0], .{}), rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, Frankfurter
-            } {
-                sql.migrate(rates.migrations())?
-                let pivot = money.Code.of(rates.PIVOT)?
-                let wanted = [money.Code.of(name)? for name in args[3..]]
-                let first = std.time.days_from_civil(std.time.parse_date(args[1])?)
-                let last = std.time.days_from_civil(std.time.parse_date(args[2])?)
-                let r = rates.import(rates.Order { base: pivot, wanted: wanted.clone(), first, last })?
-                print("${r.saved.written} written, ${r.saved.unchanged} unchanged, ${r.requests} requests, ${r.unserved.len()} not served, ${r.silent.len()} without rates")
-                provide { rates.Rates.Over(pivot) } {
-                    for code in wanted { print("1 ${code.to_str()} = ${describe(rates.Rates.rate(code, pivot, last)?)} ${rates.PIVOT}") }
-                }
+    provide { http.Client.Host } { run(std.os.args()) }
+}
+
+/// The program on whatever network, clock, files and standard streams are provided: the status
+/// it ends with.
+pub fn run(args: [str]) -> u8 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if args.len() < 4 { return say(USAGE, 2) }
+    fetch(args) catch { why => {
+        let (text, status) = explain(why)
+        say(text, status)
+    } }
+}
+
+/// What to say about a refusal, and the status to end with.
+pub fn explain(why: rates.Refusal) -> (str, u8) {
+    match why {
+        .Unavailable { detail } => (detail.clone(), 1)
+        .BadDay { .. } | .SameCurrency { .. } => (USAGE.clone(), 2)
+        // Only a rate that was worked out is refused so; a fetched one is checked when it is read.
+        .Unquotable { rate } => ("the rate ${rate.value().to_str()} is outside what can be stored", 1)
+    }
+}
+
+priv fn fetch(args: [str]) -> u8 needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { rates.Refusal } {
+    try {
+        provide {
+            sql.sqlite.Open(args[0], .{}), rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, Frankfurter
+        } {
+            sql.migrate(rates.migrations())?
+            let pivot = money.Code.of(rates.PIVOT)?
+            let wanted = [money.Code.of(name)? for name in args[3..]]
+            let first = std.time.days_from_civil(std.time.parse_date(args[1])?)
+            let last = std.time.days_from_civil(std.time.parse_date(args[2])?)
+            let r = rates.import(rates.Order { base: pivot, wanted: wanted.clone(), first, last })?
+            print("${r.saved.written} written, ${r.saved.unchanged} unchanged, ${r.requests} requests, ${r.unserved.len()} not served, ${r.silent.len()} without rates")
+            if r.waited > 0 { print("waited ${r.waited} seconds for a busy source") }
+            provide { rates.Rates.Over(pivot) } {
+                for code in wanted { print("1 ${code.to_str()} = ${describe(rates.Rates.rate(code, pivot, last)?)} ${rates.PIVOT}") }
             }
-            0
-        } catch {
-            rates.SourceError.Unreachable { reason } => say("no answer: $reason", 1)
-            rates.SourceError.Refused { status, reason } => say("refused with status $status: $reason", 1)
-            rates.SourceError.Unreadable { reason } => say("unreadable answer: $reason", 1)
-            money.UnknownCurrency { code } => say("there is no currency $code", 2)
-            std.Malformed { .. } => say(USAGE, 2)
-            money.InvalidTable { reason } => say("currency table: $reason", 1)
-            rates.Refusal.Unavailable { detail } => say(detail, 1)
-            rates.Refusal.BadDay { .. } | rates.Refusal.SameCurrency { .. } => say(USAGE, 2)
-            // Only a rate that was worked out is refused so; a fetched one is checked when it is read.
-            rates.Refusal.Unquotable { .. } => say("a rate out of bounds", 1)
-            other => say(std.text.show(other), 1)
         }
+        0
+    } catch {
+        rates.SourceError.Unreachable { reason } => say("no answer: $reason", 1)
+        rates.SourceError.Refused { status, reason } => say("refused with status $status: $reason", 1)
+        rates.SourceError.Unreadable { reason } => say("unreadable answer: $reason", 1)
+        rates.SourceError.Busy { reason, .. } => say("asked too often, try again later: $reason", 1)
+        money.UnknownCurrency { code } => say("there is no currency $code", 2)
+        std.Malformed { .. } => say(USAGE, 2)
+        money.InvalidTable { reason } => say("currency table: $reason", 1)
+        // A refusal is explained in one place, `explain`.
+        rates.Refusal.Unavailable { detail } => fail rates.Refusal.Unavailable { detail }
+        rates.Refusal.BadDay { day } => fail rates.Refusal.BadDay { day }
+        rates.Refusal.SameCurrency { code } => fail rates.Refusal.SameCurrency { code }
+        rates.Refusal.Unquotable { rate } => fail rates.Refusal.Unquotable { rate }
+        other => say(std.text.show(other), 1)
     }
 }
 

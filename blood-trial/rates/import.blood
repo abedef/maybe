@@ -9,6 +9,9 @@ pub enum SourceError {
     Refused { status: u16, reason: str }
     /// Something other than rates in the expected form.
     Unreadable { reason: str }
+    /// It is being asked too often (status 429). `wait` is the seconds it said to stay away, when
+    /// it said.
+    Busy { wait: Option<u64>, reason: str }
 }
 
 /// Where new rates come from.
@@ -47,8 +50,10 @@ pub struct Order {
 @derive(Eq, Show)
 pub struct Report {
     pub saved: Saved = Saved {}
-    /// How often the source was asked for rates.
+    /// How often the source was asked for rates, counting the times it was too busy to answer.
     pub requests: u64 = 0
+    /// The seconds spent waiting because the source was too busy.
+    pub waited: u64 = 0
     /// The source does not know these. Only filled in when there was something to ask.
     pub unserved: Vec<money.Code> = []
     /// The source knows these, but they still have no rate by the last day.
@@ -66,10 +71,24 @@ pub const SETTLING_DAYS: i64 = 7
 /// breaks off keeps what it has.
 pub const CHUNK_DAYS: i64 = 366
 
+/// How long to stay away from a busy source that does not say how long: its limits are counted by
+/// the minute.
+pub const BUSY_WAIT_SECONDS: u64 = 60
+
+/// A busy source that asks for a longer wait than this is not waited for.
+pub const BUSY_WAIT_LIMIT: u64 = 300
+
+/// How often one request is made again after waiting, before the import gives up.
+pub const BUSY_RETRIES: u64 = 3
+
 /// Fills a range of days. Only what the source says is stored: a day it leaves out has no row, and
 /// `Rates` carries the day before it forward when asked. Doing it again changes nothing, unless the
 /// source has changed its mind. Manual rates are left alone.
-pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar } fails { SourceError, Refusal } {
+///
+/// A source that answers `Busy` is waited for and asked again, at most `BUSY_RETRIES` times for
+/// one request; then the import fails with that answer, keeping what it has stored. The wait is
+/// `std.sys.Clock.sleep`, so a test's clock does not really wait.
+pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar, std.sys.Clock } fails { SourceError, Refusal } {
     let today = balance.Calendar.today()
     let last = std.num.min(order.last, std.num.min(today, LAST_DAY))
     let start = std.num.max(order.first, FIRST_DAY + LEAD_DAYS) - LEAD_DAYS
@@ -96,8 +115,7 @@ pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar }
     if span is .Some((from, until)) {
         while from <= until {
             let end = std.num.min(from + CHUNK_DAYS - 1, until)
-            let told = Source.between(order.base, asked, from, end)?
-            report.requests += 1
+            let told = between_patiently(order.base, asked, from, end, mut report)?
             let fresh = [Quote { origin: .Fetched, ..q } for q in told if q.from == order.base && asked.contains(q.to) && q.day >= from && q.day <= end]
             report.saved = report.saved.plus(Quotes.put(fresh)?)
             from = end + 1
@@ -107,6 +125,24 @@ pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar }
         if Quotes.history(Pair.of(order.base, o.code), last, last)?.is_empty() { report.silent.push(o.code) }
     }
     report
+}
+
+/// `Source.between`, asked again after a wait for as long as it is busy and patience lasts.
+priv fn between_patiently(base: money.Code, wanted: [money.Code], first: i64, last: i64, mut report: Report) -> Vec<Quote> needs { Source, std.sys.Clock } fails { SourceError } {
+    loop (waits: u64 = 0) {
+        report.requests += 1
+        let told = Source.between(base, wanted, first, last) catch {
+            SourceError.Busy { wait, reason } => {
+                let seconds = wait ?? BUSY_WAIT_SECONDS
+                if waits >= BUSY_RETRIES || seconds > BUSY_WAIT_LIMIT { fail SourceError.Busy { wait, reason } }
+                std.sys.Clock.sleep(std.time.seconds(seconds.to_i64()))
+                report.waited += seconds
+                continue(waits + 1)
+            }
+            _ => ?
+        }
+        break told
+    }
 }
 
 /// A currency and the first and last day it has to be asked for, if any.

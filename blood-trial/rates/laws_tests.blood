@@ -202,7 +202,7 @@ test "law: importing again, or in two halves, leaves the same rates" {
             let middle = t.int_span(first, last)
             let wanted: Vec<money.Code> = [code("USD"), code("GBP"), code("JPY")]
             let whole = Order { base: code(PIVOT), wanted: wanted.clone(), first, last }
-            provide { balance.Calendar.Fixed(today), Source.Memory(told) } {
+            provide { balance.Calendar.Fixed(today), std.sys.Clock.Fixed, Source.Memory(told) } {
                 let once = provide { Quotes.Memory } {
                     let _ = Quotes.put(typed)?
                     let r = import(whole)?
