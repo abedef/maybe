@@ -152,7 +152,7 @@ compare calculators with each other and with direct sums, which tapes do well), 
 1. **A comprehension passed straight to a `[T]` parameter is mistyped.** With
    `priv fn order(dates: [i64]) -> Vec<u64>`, the call `order([t.date for t in items])` is refused:
    ``type_mismatch: expected `repro.Item<T0>`, found `[i64]` ``. Binding the comprehension to a
-   `let` first works (`book.blood`, `calculate.blood`).
+   `let` first works (`book.blood`, `calculate.blood`). *Fixed in Blood 0.0.22.*
 2. **`priv fn Type.method` is visible only in its own file**, and the message says something else:
    ``no trait impl providing `new` for `holding.Portfolio` ``. Helpers shared between files are free
    functions (`price_at`, `place_of`).

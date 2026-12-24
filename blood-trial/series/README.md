@@ -123,7 +123,7 @@ Not used: the first-party `time` package (it adds IANA zones, needs the `Fs` cap
 ## Blood problems
 
 1. **Traits cannot use services.** `fn write_json(..) needs { money.Currencies }` in a trait: `old_syntax: trait method `write_json` cannot declare `needs`; traits are strictly pure`. The trait returns a `Figure` enum and a free function writes it.
-2. **`std.time.Date` has no `Eq` or `Ord`**, hence `Day`.
+2. **`std.time.Date` has no `Eq` or `Ord`**, hence `Day`. *Fixed in Blood 0.0.22.*
 3. **A `std.Copy` bound does not let a generic value be copied out of a borrow.** `for v in values { points.push(Point { value: v.value, .. }) }` with `T: Quantity + std.Copy`: `view_escapes: ... `points` keeps `v`, a `for` element the loop borrows`. `for v in move values`, or `.clone()`, works.
 4. **A string built from a slice counts as a view of it.** `let mantissa = unsigned[..e]` then `mantissa.replace(".", "")`: `view_escapes: ... `mantissa` holds a view of local `unsigned` past its scope`, though `replace` returns an owned `str`. `.to_owned()` is refused too: `no method `.to_owned` on `str``. Rewritten as a byte loop.
 5. **Array literals do not become a `Vec` for a generic parameter.** `Series.from_raw([a, b], .Daily)`: `expected `series.Series<std.test.Asserts<T0>>`, found `[series.Observation<i64>; 2]``. The message names unrelated types. Annotate a `let` first.

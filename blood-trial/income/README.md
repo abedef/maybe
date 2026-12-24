@@ -156,7 +156,7 @@ the VM, which refuses `ExchangeRates.Memory`; `verify` runs natively).
 4. **`blood test --seeds` does not reach `verify.property`**: ``refused : no matching tests``.
    More trials mean editing `TRIALS` or a seed.
 5. **A failure that leaves a test is not named**: `returned error unknown (tag 1)`. Finding it took
-   a `dbg` in the loop.
+   a `dbg` in the loop. *Blood 0.0.22 names the type, not the case or the line.*
 6. **Fixed arrays have no `.contains`** (``no method `.contains` on `[str; 41]` ``), unlike `Vec`.
 
 ## Toolchain

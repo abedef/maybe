@@ -132,7 +132,7 @@ Not used:
 
 ## Blood problems met
 
-1. **`match try f(x) { ... }` reads the braces as a trailing closure.** The message is `syntax_error: expected a newline or ';'` at the first arm. Bind the result first.
+1. **`match try f(x) { ... }` reads the braces as a trailing closure.** The message is `syntax_error: expected a newline or ';'` at the first arm. Bind the result first. *Fixed in Blood 0.0.22.*
 2. **A `catch` arm can't name an enum as a whole.** `fail` takes an enum, but `Fault as f => ...` and `Fault f => ...` stop with ``syntax_error: expected `=>` ``. With one failure type a plain name binds it; with several, `try` as a `Result` and match that.
 3. **The binder of `for c in text.chars()` has no name you can write.** `points.push(c)` with `points: Vec<u32>` is refused with a bare `type_mismatch`, and `c.to_u32()` with `dot_call: to_u32`. `let point: u32 = c` works.
 4. **A read-only `u8` is not known to be ASCII after `is_ascii_digit(b)`**: `std.text.push_ascii(mut out, b)` needs `std.text.Ascii(b)`, which checks again.

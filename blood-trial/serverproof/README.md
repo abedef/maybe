@@ -112,7 +112,7 @@ More connections do not help database work: handlers run on one server thread an
 
 ## Slow paging
 
-"The newest 50 of 12,000 entries" takes 2 to 6 ms and grows with the account, although an index on (account, day, id) holds them in order. Timed on 12,000 rows: ascending or descending, index declared `DESC` or not, with the columns covered or not, `trusted: true` or not, all took 0.9 to 3.3 ms, while the same query ordered by rowid took 0.01 ms. So bsqlite appears to read and sort every matching row before applying `LIMIT`. Until that changes, give list queries a date range: one month took 0.6 ms.
+"The newest 50 of 12,000 entries" takes 2 to 6 ms and grows with the account, although an index on (account, day, id) holds them in order. Timed on 12,000 rows: ascending or descending, index declared `DESC` or not, with the columns covered or not, `trusted: true` or not, all took 0.9 to 3.3 ms, while the same query ordered by rowid took 0.01 ms. So bsqlite appears to read and sort every matching row before applying `LIMIT`. Until that changes, give list queries a date range: one month took 0.6 ms. Blood 0.0.22 is the same.
 
 ## Failures, with the exact text
 

@@ -163,7 +163,7 @@ the rate 0 that Ruby stores.
    `day_count` calls `.to_u64()` on an `i64`, is refused with `totality_violation: a definition held to
    totality returns on some path: make every path diverge (...) or let it return a value`. Written in
    the clause itself, `(..).to_u64()` gives `unsupported construct: requires`. Subtracting and comparing
-   are fine. The contract now says only when the list is empty; the length is covered by a law.
+   are fine. The contract now says only when the list is empty; the length is covered by a law. *Converting in the clause itself works in Blood 0.0.22.*
 2. **A layer that needs a host service cannot be provided in a helper** unless the helper holds the
    service. The message asks for the wrong one: "cannot provide layer `market.RateProvider.Scripted` ...
    without holding its service: declare `needs { market.RateProvider }`". Declaring the host service the

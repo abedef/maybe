@@ -10,6 +10,9 @@ provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
 }
 ```
 
+Since Blood 0.0.22 `Open` needs `std.sys.Clock` (`main` has it; a test provides `std.sys.Clock.Fixed`), and
+closing the last connection folds the `-wal` file and removes it.
+
 | File | Holds |
 |---|---|
 | `schema.blood` | the tables, `migrations`, `prepare`, `tidy` |

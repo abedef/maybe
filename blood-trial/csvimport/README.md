@@ -127,7 +127,7 @@ Considered and not used:
 1. **The `csv` package accepts mixed line endings and halves no quotes in `"a""b"c`.** Both differ from Ruby. `Table.parse` compares each terminator with the first and rewrites such cells.
 2. **Text made from a slice counts as a view of it.** `out.push(raw[1..close].replace("\"\"", "\""))` with `raw: str` is refused: `view_escapes: borrowed view`, although `replace` returns an owned `str`. The hint's `.to_owned()` is then refused too: ``dot_call: no method `.to_owned` on `str` ``. `.clone()` on the slice works.
 3. **A layer's `let` step takes one plain call.** `let table: money.CurrencyTable = money.CurrencyTable.load(fixture_path("..."))?` is refused with `unsupported construct: layer_step`, reported at every `provide` as well. The tests provide `money.Currencies.File(path)` instead.
-4. **`std.time.Date` has no `Eq`, `Ord` or `Show`**, so a struct holding one cannot derive them, and `date <= oldest` is `invalid_operator`. Dates here are day numbers.
+4. **`std.time.Date` has no `Eq`, `Ord` or `Show`**, so a struct holding one cannot derive them, and `date <= oldest` is `invalid_operator`. Dates here are day numbers. *`==` and `<=` work in Blood 0.0.22.*
 5. **A contract may not call a function with a `while` loop**: `totality_violation: a definition held to totality returns on some path`. The message does not name the loop. A `for` over a range is accepted.
 6. **`(table.rows[0][0] ?? "").len()`** in an `assert` is refused with `unsupported ownership: BIR ownership rule BorrowedDef`. Comparing the `Option` works.
 7. **`catch { _ as e => ... }`** does not parse; a plain name (`e => ...`) binds the failure.

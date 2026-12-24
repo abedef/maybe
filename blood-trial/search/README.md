@@ -128,7 +128,7 @@ bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/search.rb
 
 ## Blood problems
 
-1. **Defaults on fields of a refined type don't work.** `struct Paging { number: Positive = 1, size: Positive = 20 }` checks, but every use of a default (`Paging {}`, `Paging { size }`) is refused: `unsupported construct: refinement`. Fields without defaults and a constant `FIRST_PAGE` instead.
+1. **Defaults on fields of a refined type don't work.** `struct Paging { number: Positive = 1, size: Positive = 20 }` checks, but every use of a default (`Paging {}`, `Paging { size }`) is refused: `unsupported construct: refinement`. Fields without defaults and a constant `FIRST_PAGE` instead. *Fixed in Blood 0.0.22.*
 2. **A refined `u64` has no methods**: ``no method `.to_u64` on `search.Positive` ``. Bind it to a `u64` first. Known from `transfer`.
 3. **A private method can't be called from another file of its package.** `needle_of`, `is_like`, `hits_in`, `pattern_around` and `whole_sum` are free functions for that reason. In a test the message is misleading: ``no trait impl providing `around` for `search.Pattern` ``.
 4. **`try f()` takes one failure type.** With two, a `catch` or an `Option` is needed; the message says so.

@@ -99,8 +99,8 @@ Considered and not used: `money.Rates`, `money.Quote` and `balance.ExchangeRates
    }
    ```
 
-   `blood check` says `ok`, then `blood test` refuses every test that reaches it: `[lower] rejected emit: invalid BIR: rule 4 (dev)`, with no file, line or function. `if m.get_view("a") is .Some(xs)` does the same. A `Vec` parameter works, and so does `xs.view_of()`, used in `rates.blood`. Found by testing one function at a time.
-2. **A field of a loop element cannot be edited with a closure.** `for h in mut hs { h.rows.retain { .. } }` is refused: `block_expand: a mut argument that is not a place cannot be expanded yet`. Rebuilding the field from itself inside the loop is refused too (`live_view`). The test builds a new list.
+   `blood check` says `ok`, then `blood test` refuses every test that reaches it: `[lower] rejected emit: invalid BIR: rule 4 (dev)`, with no file, line or function. `if m.get_view("a") is .Some(xs)` does the same. A `Vec` parameter works, and so does `xs.view_of()`, used in `rates.blood`. Found by testing one function at a time. *Blood 0.0.22 no longer crashes: `blood check` refuses the call with `type_mismatch` and the line. `xs.view_of()` is still needed.*
+2. **A field of a loop element cannot be edited with a closure.** `for h in mut hs { h.rows.retain { .. } }` is refused: `block_expand: a mut argument that is not a place cannot be expanded yet`. Rebuilding the field from itself inside the loop is refused too (`live_view`). The test builds a new list. *The closure works in Blood 0.0.22.*
 3. **`try f()` needs exactly one failure type** to make a `Result`: `` `try` wraps exactly one failure into a `Result<T, E>` and this call names 2 ``. Use `try { .. } catch { .. }`.
 4. **`blood test` does not check benchmarks**, so an error in `bench.blood` shows only in `blood check`.
 5. Known and met again: `assert_eq` failures print the label without the two numbers.
