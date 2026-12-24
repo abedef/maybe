@@ -99,7 +99,7 @@ today's rate, as Rails does; that is decided inside it.
 
 ## Tests
 
-39 (33 here, 6 in `frankfurter/`). None uses the network: `frankfurter/recorded/` holds real answers from
+39 (34 here, 5 in `frankfurter/`). None uses the network: `frankfurter/recorded/` holds real answers from
 2026-12-24. The contract runs against both stores, and 60 generated sessions compare them. Laws
 (`verify`): the answer against a scan of all quotes checked by multiplication, same currency, inverses,
 nothing from the future, a range against its days, there and back, importing twice and in halves.
