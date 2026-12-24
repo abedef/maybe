@@ -1,0 +1,53 @@
+/// The one place the portfolio touches the internet: a GET over Blood's own TLS, which is pre-alpha and
+/// unaudited. Nothing secret is sent; a ticker and two dates are.
+namespace portfolio.online
+
+/// What a web server answered. `body` is still compressed when `encoding` says so.
+@derive(Eq)
+pub struct Page { pub status: u16, pub encoding: str, pub body: Vec<u8> }
+
+pub service Web {
+    fn get(url: str) -> Page fails { portfolio.FetchError };
+}
+
+/// Largest body read, once decompressed: decades of daily closes are under 2 MB.
+priv const MAX_PAGE: u64 = 16_777_216
+
+/// `Web` over whatever HTTP client is provided; retries and redirects are that client's layers.
+pub layer Web.Live: Web needs { http.Client } {
+    fn get(url: str) -> Page fails { portfolio.FetchError } {
+        let options = http.RequestOptions { headers: [("Accept-Encoding", "gzip"), ("User-Agent", "blood-portfolio/0.1")] }
+        let reply = http.Client.get(url, options) catch { e => fail .Unreachable { reason: std.text.show(e) } }
+        Page { status: reply.status, encoding: reply.headers.get("Content-Encoding") ?? "", body: reply.body }
+    }
+}
+
+/// `Web` from answers recorded earlier. An address nobody recorded is unreachable, so a test can never
+/// go online by mistake.
+pub layer Web.Recorded(move pages: Vec<(str, Page)>): Web {
+    fn get(url: str) -> Page fails { portfolio.FetchError } {
+        for p in pages { if p.0 == url { return p.1.clone() } }
+        fail .Unreachable { reason: "nothing was recorded for $url" }
+    }
+}
+
+/// The page's text, once the server said 200.
+pub fn Page.text(p: Page) -> str fails { portfolio.FetchError } {
+    if p.status != 200 { fail .Refused { status: p.status } }
+    let plain = if p.encoding == "gzip" {
+        std.compress.gzip.decompress(p.body, MAX_PAGE) catch { e => fail .Unreadable { reason: std.text.show(e) } }
+    } else if p.encoding == "" || p.encoding == "identity" {
+        p.body.clone()
+    } else {
+        fail .Unreadable { reason: "unknown encoding ${p.encoding}" }
+    }
+    std.text.from_utf8(plain) catch { std.Malformed { .. } => fail .Unreadable { reason: "not UTF-8" } }
+}
+
+/// Three tries in all: a quarter second, then double, with full jitter.
+pub fn retry_policy() -> http.RetryConfig {
+    let waits = try { schedule.exponential(schedule.ms(250)).capped(schedule.secs(5))?.jittered(schedule.Jitter.Full)?.with_recurs(2)? } catch {
+        schedule.Error { .. } => schedule.never(),
+    }
+    http.RetryConfig { schedule: waits, seed: 7, deadline_ns: .Some(schedule.secs(60)) }
+}

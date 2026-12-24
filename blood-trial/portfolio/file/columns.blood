@@ -1,0 +1,72 @@
+/// How the portfolio's types are kept in columns.
+namespace portfolio.file
+
+@derive(Copy) pub struct AmountColumn { pub value: ledger.Amount }
+@derive(Copy) pub struct SharesColumn { pub value: portfolio.Shares }
+@derive(Copy) pub struct DayColumn { pub value: ledger.Day }
+@derive(Copy) pub struct SideColumn { pub value: portfolio.Side }
+@derive(Copy) pub struct OriginColumn { pub value: portfolio.Origin }
+
+priv fn whole(v: sql.Val) -> i64 fails { sql.Error } {
+    let .Int(n) = v else { fail sql.Error.Decode }
+    n
+}
+
+impl sql.FromVal for AmountColumn {
+    fn from_val(v: sql.Val) -> AmountColumn fails { sql.Error } {
+        AmountColumn { value: ledger.Amount.from_units(whole(v)?) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for SharesColumn {
+    fn from_val(v: sql.Val) -> SharesColumn fails { sql.Error } {
+        SharesColumn { value: portfolio.Shares.from_units(whole(v)?) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for DayColumn {
+    fn from_val(v: sql.Val) -> DayColumn fails { sql.Error } {
+        DayColumn { value: ledger.Day.from_number(whole(v)?) catch { _ => fail sql.Error.Decode } }
+    }
+}
+
+impl sql.FromVal for SideColumn {
+    fn from_val(v: sql.Val) -> SideColumn fails { sql.Error } {
+        let .Text(name) = v else { fail sql.Error.Decode }
+        if name == "buy" { return SideColumn { value: .Buy } }
+        if name == "sell" { return SideColumn { value: .Sell } }
+        fail sql.Error.Decode
+    }
+}
+
+impl sql.FromVal for OriginColumn {
+    fn from_val(v: sql.Val) -> OriginColumn fails { sql.Error } {
+        let .Text(name) = v else { fail sql.Error.Decode }
+        if name == "typed" { return OriginColumn { value: .Typed } }
+        if name == "fetched" { return OriginColumn { value: .Fetched } }
+        fail sql.Error.Decode
+    }
+}
+
+priv fn side_name(s: portfolio.Side) -> str { match s { .Buy => "buy", .Sell => "sell" } }
+priv fn origin_name(o: portfolio.Origin) -> str { match o { .Typed => "typed", .Fetched => "fetched" } }
+
+@derive(sql.Row)
+pub struct SecurityRow { pub id: i64, pub ticker: str, pub name: str, pub exchange: str, pub currency: str }
+
+@derive(Copy, sql.Row)
+pub struct TradeRow {
+    pub id: i64
+    pub account_id: i64
+    pub security_id: i64
+    pub day: DayColumn
+    pub side: SideColumn
+    pub shares: SharesColumn
+    pub price: AmountColumn
+}
+
+@derive(Copy, sql.Row)
+pub struct PriceRow { pub security_id: i64, pub day: DayColumn, pub price: AmountColumn, pub origin: OriginColumn }
+
+@derive(Copy, sql.Row)
+pub struct SplitRow { pub security_id: i64, pub day: DayColumn, pub numerator: AmountColumn, pub denominator: AmountColumn }

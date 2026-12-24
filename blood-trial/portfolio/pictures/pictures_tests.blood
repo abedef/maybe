@@ -1,0 +1,27 @@
+/// What goes into the pictures. Drawing them needs a window host; this does not.
+namespace portfolio.pictures
+
+test "four pictures: light and dark, as opened and with a refusal, a mistyped price and a deletion asked about" {
+    provide { ledger.Ledger.Memory(brokerage()?), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        let all = scenes()?
+        assert [s.name.clone() for s in all] == ["light", "light-refused", "dark", "dark-refused"]
+        assert [s.state.dark for s in all] == [false, false, true, true]
+        for s in all {
+            let .Some(shown) = s.state.shown else { assert false; return }
+            assert shown.today == today() && shown.trades.len() == 5 && s.state.balance == .Some(ledger.Amount.parse("12000")?)
+            let .Some(last) = shown.history.latest() else { assert false; return }
+            // A gain, a loss, and a price that is three days old.
+            assert [h.security.ticker.clone() for h in last.holdings] == ["ACME", "BOLT", "COG"]
+            assert last.holdings[0].gain().is_positive() && last.holdings[1].gain().is_negative()
+            assert [(m.ticker.clone(), m.last) for m in last.missing()] == [("COG", today().plus(-3))]
+        }
+        for s in [all[0].state.clone(), all[2].state.clone()] {
+            assert s.form.error == "" && s.quote.error == "" && s.deleting is .None && s.notice == "" && s.sent is .None
+        }
+        for s in [all[1].state.clone(), all[3].state.clone()] {
+            assert s.form.error == "There would be only 25 shares of ACME to sell on Dec 23, 2026, not 40." && s.form.shares == "40"
+            assert s.quote.error == "NOPE is not in the portfolio. Add it as a security, or record a trade in it."
+            assert s.deleting == .Some(portfolio.TradeId { n: 4 }) && s.sent is .None && s.outbox.is_empty()
+        }
+    }
+}

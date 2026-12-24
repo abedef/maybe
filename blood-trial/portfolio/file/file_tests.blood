@@ -1,0 +1,97 @@
+/// The file itself: it survives closing, refuses bad rows, and writes both rows of a change or neither.
+namespace portfolio.file
+
+test "a portfolio is still there after the file is closed and opened again" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("portfolio")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/ledger.db"
+        let before = provide { sql.sqlite.Open(path, .{}), db.Sqlite, Sqlite } {
+            let _ = db.prepare()?
+            assert sql.migrate(migrations())? == 2
+            accounts()?
+            let _ = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "1.2345", "10.0001"))?
+            let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-03", "0.2345", "11"))?
+            let _ = portfolio.Portfolio.set_price(portfolio.SecurityId { n: 1 }, day("2026-12-04"), amount("12"))?
+            let _ = portfolio.Portfolio.keep_fetched(portfolio.SecurityId { n: 1 }, [portfolio.DayPrice { day: day("2026-12-05"), price: amount("13") }])?
+            assert portfolio.Portfolio.keep_splits(portfolio.SecurityId { n: 1 }, [portfolio.Split { day: day("2026-12-06"), numerator: amount("3"), denominator: amount("2") }])? == 1
+            everything()?
+        }
+        let after = provide { sql.sqlite.Open(path, .{}), db.Sqlite, Sqlite } {
+            // The app's own migrations still run beside these.
+            assert db.prepare()? == 0 && sql.migrate(migrations())? == 0
+            everything()?
+        }
+        assert before == after && after.trades.len() == 2 && after.prices.len() == 2
+        // One share and a half for each of the one that was left.
+        assert after.history.days[5].holdings[0].shares == shares("1.5") && after.history.days[4].holdings[0].shares == shares("1")
+    }
+}
+
+test "columns hold whole ten-thousandths, day numbers and names" {
+    provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        let _ = sql.migrate(migrations())?
+        accounts()?
+        let _ = portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "1.5", "10.25"))?
+        let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-02", "0.5", "11"))?
+        assert sql.column<i64>(sql"SELECT shares FROM trades ORDER BY id")? == [15_000, 5_000]
+        assert sql.column<i64>(sql"SELECT price FROM trades ORDER BY id")? == [102_500, 110_000]
+        assert sql.column<str>(sql"SELECT side FROM trades ORDER BY id")? == ["buy", "sell"]
+        assert sql.scalar<i64>("SELECT day FROM trades WHERE id = 1", [])? == day("2026-12-02").to_number()
+    }
+}
+
+test "the tables refuse what the portfolio would never write" {
+    provide { sql.sqlite.Memory, db.Sqlite } {
+        let _ = db.prepare()?
+        let _ = sql.migrate(migrations())?
+        accounts()?
+        let _ = sql.exec("INSERT INTO securities VALUES (1, 'A', 'A', '', 'USD')", [])?
+        let _ = sql.exec("INSERT INTO trades VALUES (1, 1, 1, 20000, 'buy', 5, 5)", [])?
+        for bad in [
+            "INSERT INTO securities VALUES (2, 'A', 'B', '', 'USD')",
+            "INSERT INTO securities VALUES (2, '', 'B', '', 'USD')",
+            "INSERT INTO trades VALUES (2, 9, 1, 20000, 'buy', 5, 5)",
+            "INSERT INTO trades VALUES (2, 1, 9, 20000, 'buy', 5, 5)",
+            "INSERT INTO trades VALUES (2, 1, 1, 20000, 'gift', 5, 5)",
+            "INSERT INTO trades VALUES (2, 1, 1, 20000, 'buy', 0, 5)",
+            "INSERT INTO trades VALUES (2, 1, 1, 20000, 'buy', 5, 0)",
+            "INSERT INTO security_prices VALUES (1, 20000, 0, 'typed')",
+            "INSERT INTO security_prices VALUES (1, 20000, 5, 'guessed')",
+            "INSERT INTO security_prices VALUES (9, 20000, 5, 'typed')",
+            "INSERT INTO security_splits VALUES (9, 20000, 20000, 10000)",
+            "INSERT INTO security_splits VALUES (1, 20000, 0, 10000)",
+            "INSERT INTO security_splits VALUES (1, 20000, 20000, 0)",
+        ] { assert (try sql.exec(bad, [])).is_err() }
+        // When the ledger learns to delete an account, its trades go too.
+        let _ = sql.exec("DELETE FROM accounts WHERE id = 1", [])?
+        assert sql.scalar<i64>("SELECT count(*) FROM trades", [])? == 0
+    }
+}
+
+test "a trade that cannot be written leaves no security behind, and an unreadable file says so" {
+    provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        accounts()?
+        assert (try portfolio.Portfolio.securities()).err() is .Some(portfolio.Refusal.Unavailable { .. })
+        let _ = sql.migrate(migrations())?
+        sql.exec_script("CREATE TRIGGER full BEFORE INSERT ON trades BEGIN SELECT RAISE(ABORT, 'disk full'); END")?
+        assert (try portfolio.Portfolio.add_trade(deal(.Buy, "ACME", "2026-12-02", "1", "1"))).err() is .Some(portfolio.Refusal.Unavailable { .. })
+        assert sql.scalar<i64>("SELECT count(*) FROM securities", [])? == 0
+        // A row no version of the program writes.
+        let _ = sql.exec("INSERT INTO securities VALUES (1, 'A', 'A', '', 'USD')", [])?
+        let _ = sql.exec("INSERT INTO security_prices VALUES (1, 999999999, 5, 'typed')", [])?
+        assert (try portfolio.Portfolio.securities()).err() is .Some(portfolio.Refusal.Unavailable { .. })
+    }
+}
+
+test "the portfolio's migrations are numbered 600 to 699, in order, after the ledger's own" {
+    let steps = migrations()
+    assert steps[0].version == 600
+    for i in 0..steps.len() {
+        assert steps[i].version >= 600 && steps[i].version <= 699
+        if i > 0 { assert steps[i].version > steps[i - 1].version }
+    }
+    for step in db.migrations() { assert step.version < 600 }
+}

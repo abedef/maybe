@@ -1,0 +1,136 @@
+/// The same ledgers through Rails' `Holding::ForwardCalculator` and through `Book`
+/// (../fixtures/portfolio_oracle.json, written by ../tools/oracle/portfolio.rb).
+namespace portfolio
+
+/// The day the Ruby clock stood at: 2026-06-15.
+priv const ORACLE_TODAY: i64 = 20_619
+
+@derive(Eq, Show)
+priv struct BadFixture { why: str }
+
+priv fn fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Malformed } {
+    for at in ["fixtures/$name", "../fixtures/$name", "../../fixtures/$name"] {
+        if std.sys.Fs.exists(at) ?? false { return std.sys.Fs.read_text(at)? }
+    }
+    std.sys.Fs.read_text(name)?
+}
+
+priv fn items(v: view std.json.Value, key: str) -> Vec<std.json.Value> {
+    let .Some(list) = v.get_view(key) else { return [] }
+    let out: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+priv fn word(v: view std.json.Value, key: str) -> str fails { BadFixture } {
+    let .Some(found) = v.get_view(key) else { fail BadFixture { why: key.clone() } }
+    found.as_str() ?? fail BadFixture { why: key.clone() }
+}
+
+priv fn offset(v: view std.json.Value) -> ledger.Day fails { BadFixture } {
+    let .Some(found) = v.get_view("date_offset") else { fail BadFixture { why: "date_offset" } }
+    let n = found.as_i64() ?? fail BadFixture { why: "date_offset" }
+    ledger.Day.from_number(ORACLE_TODAY + n) ?? fail BadFixture { why: "date_offset" }
+}
+
+priv fn figure(v: view std.json.Value, key: str) -> decimal.Decimal fails { BadFixture } {
+    decimal.Decimal.parse_exact(word(v, key)?) ?? fail BadFixture { why: key.clone() }
+}
+
+priv fn investment(opened: i64) -> ledger.Account {
+    ledger.Account { id: ledger.AccountId { n: 1 }, name: "Broker", kind: .Investment, currency: "USD", opening: ledger.Amount.ZERO, opened: ledger.Day.from_number(opened) ?? ledger.Day.EPOCH }
+}
+
+/// Records a case as a person would, one trade after another.
+priv fn replay(c: std.json.Value) -> Book fails { BadFixture, Refusal } {
+    let b = Book {}
+    let account = investment(ORACLE_TODAY - 60)
+    for t in items(c, "trades") {
+        let qty = figure(t, "qty")?
+        let _ = b.add_trade(account, NewTrade {
+            account: account.id
+            security: .Ticker(word(t, "security")?)
+            day: offset(t)?
+            side: if qty.is_negative() { .Sell } else { .Buy }
+            shares: Shares.parse(qty.abs().to_str()) ?? Shares.ZERO
+            price: ledger.Amount.from_decimal(figure(t, "price")?) ?? ledger.Amount.ZERO
+        })?
+    }
+    for p in items(c, "prices") {
+        // Rails has prices for securities nobody traded; here there is nothing to hang them on.
+        for s in b.securities.clone() {
+            if s.ticker == word(p, "security")? { let _ = b.set_price(s.id, offset(p)?, ledger.Amount.from_decimal(figure(p, "price")?) ?? ledger.Amount.ZERO)? }
+        }
+    }
+    b
+}
+
+/// Why a case cannot be recorded here, if it cannot.
+priv fn refused(c: std.json.Value) -> Option<Refusal> fails { BadFixture } {
+    let _ = replay(c) catch {
+        BadFixture { why } => fail BadFixture { why },
+        why => return .Some(why),
+    }
+    .None
+}
+
+test "oracle: quantities, prices and values are those of Rails, wherever Rails is right" {
+    let text = provide { std.sys.Host } { fixture("portfolio_oracle.json")? }
+    let covered: u64 = 0
+    let oversold: u64 = 0
+    let rows: u64 = 0
+    let nothing: u64 = 0
+    let finer: u64 = 0
+    let single: u64 = 0
+    let same_cost: u64 = 0
+    let other_cost: u64 = 0
+    for c in items(std.json.Value.parse(text)?, "cases") {
+        if word(c, "kind")? == "oversold" {
+            // Known divergence: Rails carries on with negative holdings.
+            assert refused(c)? is .Some(Refusal.Oversold { .. })
+            oversold += 1
+            continue
+        }
+        covered += 1
+        let h = replay(c)?.history(investment(ORACLE_TODAY - 60), ledger.Day.from_number(ORACLE_TODAY)?, 60)?
+        let found: Map<str, Holding> = Map.new()
+        for d in h.days { for x in d.holdings { found.insert("${x.security.ticker} ${d.day.to_text()}", x.clone()) } }
+        let wanted: u64 = 0
+        let .Some(expected) = c.get_view("expected") else { assert false; return }
+        for r in items(expected, "rows") {
+            let key = "${word(r, "security")?} ${offset(r)?.to_text()}"
+            let qty = figure(r, "qty")?
+            if qty.is_zero() {
+                // Difference: a day nothing is held has no row here.
+                assert !found.contains(key)
+                nothing += 1
+                continue
+            }
+            let mine = found.get(key)?
+            let value = mine.value()
+            assert mine.shares.to_decimal() == qty
+            assert mine.price.to_decimal() == figure(r, "price")?
+            // Difference: Rails rounds a value to four places, here it is exact.
+            assert value.round_dp_with(4, .HalfAwayFromZero)? == figure(r, "amount")?
+            if value != figure(r, "amount")? { finer += 1 }
+            wanted += 1
+        }
+        assert found.len() == wanted
+        rows += wanted
+        // Difference: Rails averages the prices of the buys whatever their size. Only with a single
+        // buy must the two agree.
+        for a in items(expected, "avg_costs") {
+            let ticker = word(a, "security")?
+            let mine = found.get("$ticker ${ledger.Day.from_number(ORACLE_TODAY)?.to_text()}")?
+            let each = mine.cost.div_rounded(mine.shares.to_decimal(), 4, .HalfAwayFromZero)?
+            let same = each == figure(a, "amount")?.round_dp_with(4, .HalfAwayFromZero)?
+            let buys: u64 = 0
+            for t in items(c, "trades") { if word(t, "security")? == ticker && !word(t, "qty")?.starts_with("-") { buys += 1 } }
+            if buys == 1 { assert same; single += 1 }
+            if same { same_cost += 1 } else { other_cost += 1 }
+        }
+    }
+    // Pinned, so that no case can drop out unseen.
+    assert (covered, oversold, rows, nothing) == (140, 12, 5448, 1278)
+    assert (finer, single, same_cost, other_cost) == (3592, 113, 113, 185)
+}

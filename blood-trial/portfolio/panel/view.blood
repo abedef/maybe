@@ -1,0 +1,222 @@
+/// The panel as a function of `State`. Nothing here holds state or changes it.
+namespace portfolio.panel
+
+priv const COUNT: f32 = 84.0
+priv const PRICE: f32 = 104.0
+priv const MONEY: f32 = 112.0
+priv const GAP: f32 = 12.0
+
+/// Where things are, for focus and for tests.
+pub fn panel_id() -> ui.Id { ui.key("portfolio") }
+/// The `n`th holding of the table.
+pub fn holding_id(n: u64) -> ui.Id { panel_id().child("table").child("holding").index(n) }
+/// The `n`th trade of the list.
+pub fn trade_id(n: u64) -> ui.Id { panel_id().child("trades").child("trade").index(n) }
+/// `ticker`, `day`, `shares` or `price`.
+pub fn field_id(name: str) -> ui.Id { panel_id().child("form").child("fields").child(name).child("field") }
+pub fn side_id(side: portfolio.Side) -> ui.Id { panel_id().child("form").child("fields").child("side").child("items").child(side_text(side)) }
+/// `save` or `cancel`.
+pub fn button_id(name: str) -> ui.Id { panel_id().child("form").child("fields").child(name) }
+/// `ticker`, `day` or `price` of the price form, whose button is `quote_button_id()`.
+pub fn quote_field_id(name: str) -> ui.Id { panel_id().child("quote").child("fields").child(name).child("field") }
+pub fn quote_button_id() -> ui.Id { panel_id().child("quote").child("fields").child("set") }
+/// `ticker`, `name`, `exchange` or `currency` of the security form, whose button is `listing_button_id()`.
+pub fn listing_field_id(name: str) -> ui.Id { panel_id().child("listing").child("fields").child(name).child("field") }
+pub fn listing_button_id() -> ui.Id { panel_id().child("listing").child("fields").child("add") }
+
+pub fn side_text(side: portfolio.Side) -> str { match side { .Buy => "Buy", .Sell => "Sell" } }
+
+/// Draws the panel into whatever holds it. All of it scrolls: neither list has a limit.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let k = look(s.dark)
+    v.scroll("portfolio", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0), style: v.style(ui.Style.plain().with_bg(k.bg)) }) { mut v =>
+        if !s.notice.is_empty() { v.text("notice", s.notice, v.style(ink(k.warn, 13.0))) }
+        let .Some(shown) = s.shown else { return }
+        if shown.history.latest() is .Some(day) {
+            summary(s, day, k, mut v)
+            table(day, k, mut v)
+        } else {
+            v.text("unopened", "This account is not open yet, so it holds nothing.", v.style(ink(k.quiet, 13.0)))
+        }
+        form(s.form, k, mut v)
+        trades(s, shown, k, mut v)
+        quote(s.quote, k, mut v)
+        listing(s.listing, shown, k, mut v)
+    }
+}
+
+priv fn summary(s: State, day: portfolio.DayHoldings, k: Look, mut v: ui.View<Msg>) {
+    let missing = day.missing()
+    v.col("summary", ui.Box { gap: 4.0 }) { mut v =>
+        v.text("caption", if missing.is_empty() { "Holdings" } else { "Holdings, estimated" }, v.style(ink(k.quiet, 12.0)))
+        v.text("value", value_text(day.value().total()), v.style(strong(k.text, 26.0)))
+        if s.balance is .Some(balance) {
+            let cash = day.cash(balance)
+            v.text("account", "${value_text(day.worth(cash).total())} with ${value_text(cash)} in cash", v.style(ink(k.quiet, 12.0)))
+        }
+        if !missing.is_empty() { v.text("missing", missing_text(missing), v.style(ink(k.warn, 12.0))) }
+    }
+}
+
+/// Says which prices are not of today and which day's are used instead.
+priv fn missing_text(missing: [portfolio.MissingPrice]) -> str {
+    let names = ["${m.ticker} (${screen.day_text(m.last)})" for m in missing]
+    "No price for ${screen.day_text(missing[0].day)}. The last known one is used for ${std.text.join(names, ", ")}."
+}
+
+priv fn table(day: portfolio.DayHoldings, k: Look, mut v: ui.View<Msg>) {
+    if day.holdings.is_empty() {
+        v.text("nothing", "No shares are held. Record a purchase below.", v.style(ink(k.quiet, 13.0)))
+        return
+    }
+    let head = v.style(right(k.quiet, 11.5))
+    v.col("table", ui.Box { gap: 2.0 }) { mut v =>
+        v.row("head", ui.Box { gap: GAP }) { mut v =>
+            v.text_box("ticker", "Security", .Fill, .Hug, v.style(ink(k.quiet, 11.5)))
+            v.text_box("shares", "Shares", .Fixed(COUNT), .Hug, head)
+            v.text_box("price", "Price", .Fixed(PRICE), .Hug, head)
+            v.text_box("value", "Value", .Fixed(MONEY), .Hug, head)
+            v.text_box("cost", "Cost", .Fixed(MONEY), .Hug, head)
+            v.text_box("gain", "Gain", .Fixed(MONEY), .Hug, head)
+        }
+        for i in 0..day.holdings.len() { holding_row(day.holdings[i], day.day, i, k, mut v) }
+    }
+}
+
+priv fn holding_row(h: portfolio.Holding, day: ledger.Day, i: u64, k: Look, mut v: ui.View<Msg>) {
+    let figure = v.style(figures(k.text, 12.5))
+    let quiet = v.style(ink(k.quiet, 11.0))
+    let gain = h.gain()
+    let ups = v.style(figures(if gain.is_negative() { k.warn } else if gain.is_positive() { k.gain } else { k.text }, 12.5))
+    v.row_at("holding", i, ui.Box { gap: GAP, align: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+        v.col("who", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("ticker", h.security.ticker, v.style(strong(k.text, 13.0)))
+            if h.security.name != h.security.ticker { v.text("name", h.security.name, quiet) }
+        }
+        v.text_box("shares", shares_text(h.shares), .Fixed(COUNT), .Hug, figure)
+        v.col("priced", ui.Box { w: .Fixed(PRICE), gap: 2.0 }) { mut v =>
+            v.text_box("price", price_text(h.price), .Fill, .Hug, figure)
+            // A price of another day says so where it stands.
+            if h.priced_on != day { v.text_box("on", screen.day_text(h.priced_on), .Fill, .Hug, v.style(right(k.warn, 11.0))) }
+        }
+        v.text_box("value", value_text(h.value()), .Fixed(MONEY), .Hug, figure)
+        v.text_box("cost", value_text(h.cost), .Fixed(MONEY), .Hug, figure)
+        v.text_box("gain", gain_text(gain), .Fixed(MONEY), .Hug, ups)
+    }
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, k: Look, move msg: Msg) {
+    let base = ui.Style.plain().with_font(ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)).with_radius(6.0).with_pad_xy(14.0, 8.0)
+    let style = if primary {
+        base.with_bg(k.accent).with_color(k.on_accent).with_hover_bg(k.accent.with_alpha(0.85))
+    } else {
+        base.with_bg(k.card).with_color(k.text).with_border(1.0, k.line).with_hover_bg(k.text.with_alpha(0.06))
+    }
+    v.button_box(key, label, .Hug, .Fixed(34.0), v.style(style), move msg)
+}
+
+priv struct Field {
+    caption: str
+    /// Shown while the field is empty.
+    hint: str
+    value: str
+    width: ui.Sizing
+}
+
+/// A caption over a text field; Enter in the field does what the form's button does.
+priv fn labelled(mut v: ui.View<Msg>, key: str, f: Field, k: Look, enter: Submits, send: |move str| -> Msg) {
+    // An empty field shows its hint in the field's own colour, so the colour says which it is.
+    let base = ui.Style { caret_ink: .Some(k.text), ..ui.Style.plain() }
+    let box = v.style(base.with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_color(if f.value.is_empty() { k.faint } else { k.text }))
+    v.col(key, ui.Box { w: f.width, gap: 5.0 }) { mut v =>
+        v.text("caption", f.caption, v.style(ink(k.quiet, 11.5)))
+        v.field("field", f.hint, f.value, ui.FieldSpec { style: box }, send)
+        v.on_key(.Enter, ui.Mods {}, match enter { .Trade => .Submit, .Price => .SubmitPrice, .Security => .SubmitSecurity })
+    }
+}
+
+/// Which form a field belongs to, and so what Enter in it does.
+@derive(Copy)
+priv enum Submits { Trade, Price, Security }
+
+priv fn form(f: Form, k: Look, mut v: ui.View<Msg>) {
+    let edits = f.editing is .Some(_)
+    v.col("form", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", if edits { "Change this trade" } else { "New trade" }, v.style(strong(k.text, 14.0)))
+        v.row("fields", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            ui.kit.segments(mut v, "side", [side_text(.Buy), side_text(.Sell)], if f.side is .Buy { 0 } else { 1 }, 110.0, k.theme) { i => .Side(if i == 0 { .Buy } else { .Sell }) }
+            labelled(mut v, "ticker", Field { caption: "Ticker", hint: "AAPL", value: f.ticker.clone(), width: .Fill }, k, .Trade) { move text => .Ticker(move text) }
+            labelled(mut v, "day", Field { caption: "Date", hint: "YYYY-MM-DD", value: f.day.clone(), width: .Fixed(110.0) }, k, .Trade) { move text => .Day(move text) }
+            labelled(mut v, "shares", Field { caption: "Shares", hint: "10", value: f.shares.clone(), width: .Fixed(90.0) }, k, .Trade) { move text => .Shares(move text) }
+            labelled(mut v, "price", Field { caption: "Price a share", hint: "187.25", value: f.price.clone(), width: .Fixed(100.0) }, k, .Trade) { move text => .Price(move text) }
+            button(mut v, "save", if edits { "Save" } else { "Add" }, true, k, .Submit)
+            if edits { button(mut v, "cancel", "Cancel", false, k, .CancelEdit) }
+        }
+        if !f.error.is_empty() { v.text("error", f.error, v.style(ink(k.warn, 13.0))) }
+    }
+}
+
+/// Typing what a security was worth on a day, for when no source has its price.
+priv fn quote(f: PriceForm, k: Look, mut v: ui.View<Msg>) {
+    v.col("quote", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", "Price of a day", v.style(strong(k.text, 14.0)))
+        v.row("fields", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            labelled(mut v, "ticker", Field { caption: "Ticker", hint: "AAPL", value: f.ticker.clone(), width: .Fill }, k, .Price) { move text => .QuoteTicker(move text) }
+            labelled(mut v, "day", Field { caption: "Date", hint: "YYYY-MM-DD", value: f.day.clone(), width: .Fixed(110.0) }, k, .Price) { move text => .QuoteDay(move text) }
+            labelled(mut v, "price", Field { caption: "Price a share", hint: "187.25", value: f.price.clone(), width: .Fixed(100.0) }, k, .Price) { move text => .QuotePrice(move text) }
+            button(mut v, "set", "Set price", true, k, .SubmitPrice)
+        }
+        if !f.error.is_empty() { v.text("error", f.error, v.style(ink(k.warn, 13.0))) }
+    }
+}
+
+/// Adding a security with a name and an exchange, and the list of those there are.
+priv fn listing(f: SecurityForm, shown: portfolio.Snapshot, k: Look, mut v: ui.View<Msg>) {
+    v.col("listing", ui.Box { gap: 8.0 }) { mut v =>
+        v.text("title", "New security", v.style(strong(k.text, 14.0)))
+        v.row("fields", ui.Box { gap: 10.0, align: .End }) { mut v =>
+            labelled(mut v, "ticker", Field { caption: "Ticker", hint: "AAPL", value: f.ticker.clone(), width: .Fixed(110.0) }, k, .Security) { move text => .ListingTicker(move text) }
+            labelled(mut v, "name", Field { caption: "Name", hint: "Apple Inc.", value: f.name.clone(), width: .Fill }, k, .Security) { move text => .ListingName(move text) }
+            labelled(mut v, "exchange", Field { caption: "Exchange", hint: "XNAS", value: f.exchange.clone(), width: .Fixed(90.0) }, k, .Security) { move text => .ListingExchange(move text) }
+            labelled(mut v, "currency", Field { caption: "Currency", hint: "USD", value: f.currency.clone(), width: .Fixed(80.0) }, k, .Security) { move text => .ListingCurrency(move text) }
+            button(mut v, "add", "Add security", true, k, .SubmitSecurity)
+        }
+        if !f.error.is_empty() { v.text("error", f.error, v.style(ink(k.warn, 13.0))) }
+        v.text("known", known_text(shown.securities), v.style(ink(k.quiet, 12.0)))
+    }
+}
+
+/// `Securities: ACME (Acme Anvils, XNAS), COG.`
+priv fn known_text(securities: [portfolio.Security]) -> str {
+    if securities.is_empty() { return "No securities yet. Recording a trade adds its ticker." }
+    let names: Vec<str> = []
+    for s in securities {
+        let said: Vec<str> = []
+        if s.name != s.ticker { said.push(s.name.clone()) }
+        if !s.exchange.is_empty() { said.push(s.exchange.clone()) }
+        names.push(if said.is_empty() { s.ticker.clone() } else { "${s.ticker} (${std.text.join(said, ", ")})" })
+    }
+    "Securities: ${std.text.join(names, ", ")}."
+}
+
+priv fn trades(s: State, shown: portfolio.Snapshot, k: Look, mut v: ui.View<Msg>) {
+    let quiet = v.style(ink(k.quiet, 12.0))
+    let row = v.style(ui.Style.plain().with_pad_xy(0.0, 4.0).with_radius(4.0).with_hover_bg(k.text.with_alpha(0.05)))
+    v.col("trades", ui.Box {}) { mut v =>
+        if shown.trades.is_empty() { v.text("none", "No trades yet.", quiet) }
+        for i in 0..shown.trades.len() {
+            let t = shown.trades[i]
+            v.row_at("trade", i, ui.Box { gap: GAP, align: .Center, style: row }) { mut v =>
+                v.text_box("date", screen.day_text(t.day), .Fixed(92.0), .Hug, quiet)
+                v.text_box("what", "${side_text(t.side)} ${count_text(t.shares)} of ${ticker_of(shown, t.security)} at ${price_text(t.price)}", .Fill, .Hug, v.style(ink(k.text, 13.0)))
+                if s.deleting == .Some(t.id) {
+                    button(mut v, "confirm", "Delete for good", true, k, .ConfirmDelete)
+                    button(mut v, "keep", "Keep", false, k, .KeepTrade)
+                } else {
+                    button(mut v, "edit", "Edit", false, k, .Edit(t.id))
+                    button(mut v, "delete", "Delete", false, k, .Delete(t.id))
+                }
+            }
+        }
+    }
+}

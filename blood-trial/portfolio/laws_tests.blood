@@ -1,0 +1,184 @@
+/// Laws over generated trades, checked against sums in whole numbers that share nothing with `Book`
+/// or the `holding` package.
+namespace portfolio
+
+priv const TODAY: i64 = 20_810
+priv const OPENED: i64 = 20_780
+priv const TRIALS: u64 = 250
+
+priv struct Case { book: Book, asked: u64, refused: u64 }
+
+priv fn on(n: i64) -> ledger.Day { ledger.Day.from_number(n) ?? ledger.Day.EPOCH }
+priv fn price_of(units: i64) -> ledger.Amount { ledger.Amount.from_units(units) ?? ledger.Amount.ZERO }
+
+priv fn draw_trade(mut t: std.Tape) -> NewTrade {
+    NewTrade {
+        account: ledger.AccountId { n: 1 + t.pick(2).to_i64() }
+        security: .Ticker(["AAA", "BBB", "CCC"][t.pick(3)].clone())
+        day: on(t.int_span(OPENED, TODAY + 2))
+        side: if t.pick(5) < 2 { .Sell } else { .Buy }
+        shares: Shares { units: if t.pick(2) == 0 { t.int_span(1, 40) * 10_000 } else { t.int_span(1, 400_000) } }
+        price: price_of(t.int_span(1, 5_000_000))
+    }
+}
+
+priv fn account(id: ledger.AccountId) -> ledger.Account { ledger.Account { id, ..investment(OPENED) } }
+
+/// Everything a book holds, as text.
+priv fn contents(b: Book) -> str { "${std.text.show(b.securities)}${std.text.show(b.trades)}${std.text.show(b.prices)}" }
+
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let c = Case { book: Book {}, asked: 0, refused: 0 }
+    for _ in 0..t.pick(16) {
+        let new = draw_trade(mut t)
+        c.asked += 1
+        if (try c.book.add_trade(account(new.account), new)).is_err() { c.refused += 1 }
+    }
+    for s in c.book.securities.clone() {
+        for n in OPENED - 2..=TODAY + 1 {
+            if t.pick(3) == 0 { if (try c.book.set_price(s.id, on(n), price_of(t.int_span(1, 5_000_000)))).is_err() { c.refused += 1 } }
+        }
+    }
+    c
+}
+
+/// Shares of one security held at the end of a day, added up by hand.
+priv fn signed_sum(b: Book, account: ledger.AccountId, security: SecurityId, day: i64) -> i64 {
+    let n: i64 = 0
+    for t in b.trades {
+        if t.account == account && t.security == security && t.day.to_number() <= day { n += if t.side is .Buy { t.shares.units } else { -t.shares.units } }
+    }
+    n
+}
+
+/// The last price said for a day or before it, and when: the day's own price, else its first trade.
+priv fn last_said(b: Book, account: ledger.AccountId, security: SecurityId, day: i64) -> (i64, i64) {
+    let n = day
+    while n >= OPENED - 2 {
+        for p in b.prices { if p.security == security && p.day.to_number() == n { return (n, p.price.to_units()) } }
+        for t in b.trades { if t.account == account && t.security == security && t.day.to_number() == n { return (n, t.price.to_units()) } }
+        n -= 1
+    }
+    (0, 0)
+}
+
+priv fn shown(b: Book, id: ledger.AccountId) -> History fails { Refusal } { b.history(account(id), on(TODAY), 40)? }
+
+test "law: a holding is the signed sum of its trades, at the last price said, and worth exactly their product" {
+    verify.property(seed: 600, trials: TRIALS) { mut t =>
+        let c = draw_case(mut t)
+        let good = true
+        for a in 1..=2i64 {
+            let id = ledger.AccountId { n: a }
+            let .Ok(h) = try shown(c.book, id) else { return false }
+            good = good && h.days.len().to_i64() == TODAY - OPENED + 1
+            for d in h.days {
+                let n = d.day.to_number()
+                let seen: u64 = 0
+                for s in c.book.securities {
+                    let units = signed_sum(c.book, id, s.id, n)
+                    let mine = [x.clone() for x in d.holdings if x.security.id == s.id]
+                    good = good && units >= 0 && mine.len() == if units == 0 { 0 } else { 1 }
+                    if mine.len() != 1 { continue }
+                    seen += 1
+                    let (when, price) = last_said(c.book, id, s.id, n)
+                    let value = decimal.Decimal.from_i64_scale(units * price, 8) ?? decimal.Decimal.MIN
+                    good = good && mine[0].shares.units == units && mine[0].price.to_units() == price && mine[0].priced_on.to_number() == when && mine[0].value() == value
+                }
+                good = good && seen == d.holdings.len()
+                // A price of another day is reported, never passed off as this day's.
+                let stale: u64 = 0
+                for x in d.holdings { if x.priced_on != d.day { stale += 1 } }
+                good = good && d.missing().len() == stale && (d.value() is .Known { .. }) == (stale == 0)
+            }
+        }
+        good
+    }
+}
+
+test "law: cost follows the buys, a sale takes its even share, and selling all leaves nothing" {
+    verify.property(seed: 601, trials: TRIALS) { mut t =>
+        let b = Book {}
+        let bought: i64 = 0
+        let paid: i64 = 0
+        let me = account(ledger.AccountId { n: 1 })
+        for i in 0..1 + t.pick(6) {
+            let new = NewTrade { account: me.id, side: .Buy, security: .Ticker("AAA"), day: on(OPENED + i.to_i64()), ..draw_trade(mut t) }
+            bought += new.shares.units
+            paid += new.shares.units * new.price.to_units()
+            if (try b.add_trade(me, new)).is_err() { return false }
+        }
+        let .Ok(whole) = try shown(b, me.id) else { return false }
+        let cost = whole.days[10].holdings[0].cost
+        let good = cost == (decimal.Decimal.from_i64_scale(paid, 8) ?? decimal.Decimal.MIN)
+        let sold = if t.pick(3) == 0 { bought } else { t.int_span(1, bought) }
+        let sale = NewTrade { account: me.id, security: .Ticker("aaa"), day: on(OPENED + 12), side: .Sell, shares: Shares { units: sold }, price: price_of(1) }
+        if (try b.add_trade(me, sale)).is_err() { return false }
+        let .Ok(after) = try shown(b, me.id) else { return false }
+        if sold == bought { return good && after.days[12].holdings.is_empty() }
+        // cost left / shares left == cost / shares, but for rounding at the eighth place.
+        let left = after.days[12].holdings[0].cost
+        let apart = left.saturating_mul(decimal.Decimal.from_i64(bought)).saturating_sub(cost.saturating_mul(decimal.Decimal.from_i64(bought - sold))).abs()
+        let allowed = (decimal.Decimal.from_i64_scale(1, 8) ?? decimal.Decimal.ZERO).saturating_mul(decimal.Decimal.from_i64(bought))
+        good && left.lt(cost) && apart.le(allowed)
+    }
+}
+
+test "law: a refused change leaves everything as it was" {
+    let refused: u64 = 0
+    for seed in 0u64..120 {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let b = c.book
+        for _ in 0u64..6 {
+            let before = contents(b)
+            let new = draw_trade(mut t)
+            if t.pick(4) == 0 { new.shares = Shares { units: std.i64.MAX } }
+            let id = TradeId { n: t.int_span(1, 18) }
+            let turned_down = match t.pick(4) {
+                0 => (try b.add_trade(account(new.account), new)).is_err(),
+                1 => (try b.edit_trade(id, account(new.account), new)).is_err(),
+                2 => (try b.delete_trade(id)).is_err(),
+                _ => (try b.set_price(SecurityId { n: t.int_span(1, 4) }, new.day, price_of(std.i64.MAX))).is_err(),
+            }
+            if turned_down { refused += 1; assert contents(b) == before }
+        }
+    }
+    assert refused > 250
+}
+
+test "law: an edit or a deletion gives what recording it that way from the start gives" {
+    let edits: u64 = 0
+    let deletions: u64 = 0
+    for seed in 0u64..150 {
+        let t = std.tape.fresh(1000 + seed)
+        let c = draw_case(mut t)
+        let b = c.book
+        if b.trades.is_empty() { continue }
+        let id = b.trades[t.pick(b.trades.len())].id
+        let deletes = t.pick(2) == 0
+        let new = draw_trade(mut t)
+        let done = if deletes { (try b.delete_trade(id)).is_ok() } else { (try b.edit_trade(id, account(new.account), new)).is_ok() }
+        if !done { continue }
+        if deletes { deletions += 1 } else { edits += 1 }
+        // Afresh, buys first so that no order of recording is refused on the way.
+        let again = Book { securities: b.securities.clone(), prices: b.prices.clone() }
+        for side in [Side.Buy, Side.Sell] {
+            for x in b.trades {
+                if x.side == side { let _ = again.add_trade(account(x.account), NewTrade { account: x.account, security: .Known(x.security), day: x.day, side, shares: x.shares, price: x.price })? }
+            }
+        }
+        for a in 1..=2i64 {
+            let one = shown(b, ledger.AccountId { n: a })?
+            let two = shown(again, ledger.AccountId { n: a })?
+            assert one.days.len() == two.days.len()
+            for i in 0..one.days.len() {
+                assert one.days[i].spent == two.days[i].spent
+                assert [h.shares for h in one.days[i].holdings] == [h.shares for h in two.days[i].holdings]
+                // Not the price: of two trades on a day the first recorded gives it.
+                assert [h.cost for h in one.days[i].holdings] == [h.cost for h in two.days[i].holdings]
+            }
+        }
+    }
+    assert edits > 25 && deletions > 25
+}

@@ -1,0 +1,303 @@
+/// What the panel shows, what the user can do, and the one function that changes it. Like `screen`, it
+/// reads no clock and no file: `update` leaves requests in `State.outbox`, whoever runs the window
+/// carries them out with `portfolio.answer`, and each answer comes back as `Msg.Answered`.
+namespace portfolio.panel
+
+/// The fields as typed. `error` is a sentence, empty when there is nothing to say.
+pub struct Form {
+    /// The trade being changed; none for a new one.
+    pub editing: Option<portfolio.TradeId> = .None
+    pub side: portfolio.Side = .Buy
+    pub ticker: str = ""
+    pub day: str = ""
+    pub shares: str = ""
+    pub price: str = ""
+    pub error: str = ""
+}
+
+/// A price as typed, for a security the portfolio knows.
+pub struct PriceForm {
+    pub ticker: str = ""
+    pub day: str = ""
+    pub price: str = ""
+    pub error: str = ""
+}
+
+/// A security as typed. A blank name becomes the ticker; the exchange may stay empty.
+pub struct SecurityForm {
+    pub ticker: str = ""
+    pub name: str = ""
+    pub exchange: str = ""
+    pub currency: str = ""
+    pub error: str = ""
+}
+
+/// A change asked for and not yet answered.
+@derive(Copy, Eq, Show)
+pub enum Sent { Form, Deletion, Price, Security }
+
+pub struct State {
+    pub account: Option<ledger.AccountId> = .None
+    /// The ledger's balance of the account today, which knows nothing of trades; the host sets it. With
+    /// none, the panel shows holdings but neither cash nor a total.
+    pub balance: Option<ledger.Amount> = .None
+    /// None until the first answer for `account`.
+    pub shown: Option<portfolio.Snapshot> = .None
+    pub form: Form = Form {}
+    pub quote: PriceForm = PriceForm {}
+    pub listing: SecurityForm = SecurityForm {}
+    /// While there is one, another press does nothing, so that no change is made twice.
+    pub sent: Option<Sent> = .None
+    /// The trade whose Delete button was pressed once.
+    pub deleting: Option<portfolio.TradeId> = .None
+    /// Trouble that belongs to no field.
+    pub notice: str = ""
+    pub dark: bool = false
+    pub outbox: Vec<portfolio.Request> = []
+}
+
+pub enum Msg {
+    Open(ledger.AccountId)
+    Balance(Option<ledger.Amount>)
+    /// Ask again: "today" moves on, and prices may have been fetched.
+    Refresh
+    Answered(portfolio.Reply)
+    Side(portfolio.Side)
+    Ticker(str)
+    Day(str)
+    Shares(str)
+    Price(str)
+    Submit
+    Edit(portfolio.TradeId)
+    CancelEdit
+    Delete(portfolio.TradeId)
+    ConfirmDelete
+    KeepTrade
+    QuoteTicker(str)
+    QuoteDay(str)
+    QuotePrice(str)
+    SubmitPrice
+    ListingTicker(str)
+    ListingName(str)
+    ListingExchange(str)
+    ListingCurrency(str)
+    SubmitSecurity
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Open(account) => {
+            s.account = .Some(account)
+            s.balance = .None
+            s.shown = .None
+            s.form = Form {}
+            s.quote = PriceForm {}
+            s.listing = SecurityForm {}
+            s.deleting = .None
+            s.notice = ""
+            s.outbox.push(.Show { account })
+        },
+        .Balance(balance) => s.balance = balance,
+        .Refresh => if s.account is .Some(account) { s.outbox.push(.Show { account }) },
+        .Answered(reply) => answered(mut s, reply, mut cmds),
+        .Side(side) => s.form.side = side,
+        .Ticker(text) => s.form.ticker = text.clone(),
+        .Day(text) => s.form.day = text.clone(),
+        .Shares(text) => s.form.shares = text.clone(),
+        .Price(text) => s.form.price = text.clone(),
+        .Submit => submit(mut s),
+        .Edit(id) => {
+            s.deleting = .None
+            if form_of(s, id) is .Some(form) {
+                s.form = form.clone()
+                cmds.focus(field_id("shares"))
+            }
+        },
+        .CancelEdit => s.form = blank(s),
+        .Delete(id) => if s.sent is .None { s.deleting = .Some(id) },
+        .KeepTrade => s.deleting = .None,
+        .ConfirmDelete => confirm(mut s),
+        .QuoteTicker(text) => s.quote.ticker = text.clone(),
+        .QuoteDay(text) => s.quote.day = text.clone(),
+        .QuotePrice(text) => s.quote.price = text.clone(),
+        .SubmitPrice => submit_price(mut s),
+        .ListingTicker(text) => s.listing.ticker = text.clone(),
+        .ListingName(text) => s.listing.name = text.clone(),
+        .ListingExchange(text) => s.listing.exchange = text.clone(),
+        .ListingCurrency(text) => s.listing.currency = text.clone(),
+        .SubmitSecurity => submit_security(mut s),
+    }
+}
+
+/// An empty price form that keeps the date: a day's prices are often typed in one after another.
+priv fn blank_quote(s: State) -> PriceForm { PriceForm { day: s.quote.day.clone() } }
+
+/// An empty security form that keeps the currency.
+priv fn blank_listing(s: State) -> SecurityForm { SecurityForm { currency: s.listing.currency.clone() } }
+
+/// Asks for the typed price to be kept. The ticker must be that of one security already known: a
+/// price is of a security, and typing one adds none.
+priv fn submit_price(mut s: State) {
+    if s.sent is .Some(_) { return }
+    let .Some(account) = s.account else { return }
+    let .Some(shown) = s.shown else { return }
+    try {
+        let ticker = std.text.upper(s.quote.ticker.trim())
+        if ticker.is_empty() { fail Mistyped { message: refusal_text(.BlankTicker) } }
+        let found = [x.id for x in shown.securities if x.ticker == ticker]
+        if found.is_empty() { fail Mistyped { message: "$ticker is not in the portfolio. Add it as a security, or record a trade in it." } }
+        if found.len() > 1 { fail Mistyped { message: refusal_text(.AmbiguousTicker { ticker }) } }
+        let day = screen.parse_day(s.quote.day) catch { why => fail Mistyped { message: why.message.clone() } }
+        s.outbox.push(.SetPrice { account, security: found[0], day, price: parse_price(s.quote.price)? })
+        s.sent = .Some(.Price)
+        s.quote.error = ""
+    } catch { Mistyped { message } => s.quote.error = message.clone() }
+}
+
+/// Asks for the typed security to be added. The portfolio says what is wrong with it, if anything.
+priv fn submit_security(mut s: State) {
+    if s.sent is .Some(_) { return }
+    let .Some(account) = s.account else { return }
+    let new = portfolio.NewSecurity { ticker: s.listing.ticker.clone(), name: s.listing.name.clone(), exchange: s.listing.exchange.clone(), currency: s.listing.currency.clone() }
+    s.outbox.push(.AddSecurity { account, security: new })
+    s.sent = .Some(.Security)
+    s.listing.error = ""
+}
+
+/// An empty form that keeps the date and direction: trades are often typed in from one statement.
+priv fn blank(s: State) -> Form { Form { day: s.form.day.clone(), side: s.form.side } }
+
+/// A trade as it would have been typed.
+priv fn form_of(s: State, id: portfolio.TradeId) -> Option<Form> {
+    let .Some(shown) = s.shown else { return .None }
+    for t in shown.trades {
+        if t.id != id { continue }
+        return .Some(Form {
+            editing: .Some(id)
+            side: t.side
+            ticker: ticker_of(shown, t.security)
+            day: t.day.to_text()
+            shares: t.shares.to_decimal().normalize().to_str()
+            price: t.price.to_decimal().normalize().to_str()
+        })
+    }
+    .None
+}
+
+priv fn ticker_of(shown: portfolio.Snapshot, id: portfolio.SecurityId) -> str {
+    for s in shown.securities { if s.id == id { return s.ticker.clone() } }
+    "?"
+}
+
+priv fn submit(mut s: State) {
+    if s.sent is .Some(_) { return }
+    let .Some(account) = s.account else { return }
+    try {
+        let form: view Form = s.form
+        let day = screen.parse_day(form.day) catch { why => fail Mistyped { message: why.message.clone() } }
+        let trade = portfolio.NewTrade { account, security: pick(s), day, side: form.side, shares: parse_shares(form.shares)?, price: parse_price(form.price)? }
+        s.outbox.push(if form.editing is .Some(id) { .EditTrade { id, trade } } else { .AddTrade(trade) })
+        s.sent = .Some(.Form)
+        s.form.error = ""
+    } catch { Mistyped { message } => s.form.error = message.clone() }
+}
+
+/// What the ticker field means. An edit that leaves the ticker alone keeps its security, even when
+/// two exchanges list the ticker.
+priv fn pick(s: State) -> portfolio.Pick {
+    if s.form.editing is .Some(id) && s.shown is .Some(shown) {
+        for t in shown.trades {
+            if t.id == id && ticker_of(shown, t.security) == s.form.ticker { return .Known(t.security) }
+        }
+    }
+    .Ticker(s.form.ticker.clone())
+}
+
+priv fn confirm(mut s: State) {
+    if s.sent is .Some(_) { return }
+    let .Some(id) = s.deleting else { return }
+    let .Some(account) = s.account else { return }
+    s.outbox.push(.DeleteTrade { id, account })
+    s.sent = .Some(.Deletion)
+}
+
+priv fn answered(mut s: State, reply: portfolio.Reply, mut cmds: ui.Cmds<Msg>) {
+    let done = s.sent
+    if !(reply is .Shown(_) | .Refused { request: .Show { .. }, .. }) { s.sent = .None }
+    match reply {
+        .Shown(snapshot) => show(mut s, snapshot),
+        .Changed(snapshot) => {
+            // The user may have moved on to another account since asking.
+            if s.account != .Some(snapshot.account) { return }
+            match done {
+                .Some(.Deletion) => {
+                    // The form, if it was open on that trade, is of a trade that is gone.
+                    if s.form.editing is .Some(_) && s.form.editing == s.deleting { s.form = blank(s) }
+                    s.deleting = .None
+                },
+                .Some(.Price) => {
+                    s.quote = blank_quote(s)
+                    cmds.focus(quote_field_id("ticker"))
+                },
+                .Some(.Security) => {
+                    s.listing = blank_listing(s)
+                    cmds.focus(listing_field_id("ticker"))
+                },
+                .Some(.Form) | .None => {
+                    s.form = blank(s)
+                    s.deleting = .None
+                    cmds.focus(field_id("ticker"))
+                },
+            }
+            show(mut s, snapshot)
+        },
+        .Refused { request, why } => {
+            if s.account != .Some(request.account()) { return }
+            // Only the account asked about is ever unknown, and that is the one on show.
+            if why is .UnknownAccount { .. } {
+                close(mut s, refusal_text(why))
+                return
+            }
+            match request {
+                .AddTrade(_) | .EditTrade { .. } => s.form.error = refusal_text(why),
+                .SetPrice { .. } => s.quote.error = refusal_text(why),
+                .AddSecurity { .. } => s.listing.error = refusal_text(why),
+                .Show { .. } | .DeleteTrade { .. } => {
+                    s.deleting = .None
+                    s.notice = refusal_text(why)
+                },
+            }
+        },
+        .SavedUnread { why } => {
+            match done {
+                .Some(.Price) => s.quote = blank_quote(s),
+                .Some(.Security) => s.listing = blank_listing(s),
+                .Some(.Form) | .Some(.Deletion) | .None => s.form = blank(s),
+            }
+            s.deleting = .None
+            s.notice = "Your change was saved. ${refusal_text(why)}"
+            if why is .UnknownAccount { account } && s.account == .Some(account) { close(mut s, s.notice.clone()) }
+        },
+    }
+}
+
+/// The account is gone from the ledger: nothing of it stays on show, nothing typed for it is kept,
+/// and the panel is on no account until the next `Open`. Only `notice` says what happened.
+priv fn close(mut s: State, move notice: str) {
+    s.account = .None
+    s.balance = .None
+    s.shown = .None
+    s.form = Form {}
+    s.quote = PriceForm {}
+    s.listing = SecurityForm {}
+    s.deleting = .None
+    s.notice = move notice
+}
+
+priv fn show(mut s: State, snapshot: portfolio.Snapshot) {
+    if s.account != .Some(snapshot.account) { return }
+    s.notice = ""
+    if s.form.day.is_empty() { s.form.day = snapshot.today.to_text() }
+    if s.quote.day.is_empty() { s.quote.day = snapshot.today.to_text() }
+    s.shown = .Some(snapshot.clone())
+}

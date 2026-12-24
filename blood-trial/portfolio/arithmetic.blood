@@ -1,0 +1,64 @@
+/// Exact sums and products. `Book` admits a change only while every share count times the highest
+/// price ever seen, summed over an account, stays within `LIMIT`; below it a product has at most
+/// 15 digits before the point and 8 behind, well inside the 28 a `Decimal` holds exactly. A product
+/// too long for a `Decimal` is rounded by `saturating_mul`, but it is then at least 7.9 * 10^20, far
+/// past `LIMIT`, and `Book.check` refuses it before anything is made of it.
+namespace portfolio
+
+/// Decimal places of a product of `Shares` and a price.
+priv const VALUE_SCALE: u8 = 8
+
+/// The most a `ledger.Amount` can say, in whole units of money.
+priv const LIMIT: decimal.Decimal = decimal.Decimal.from_i64(922_337_203_685_477)
+
+priv fn times(shares: Shares, price: ledger.Amount) -> decimal.Decimal {
+    // Two numbers of 15 digits before the point cannot overflow; one past `LIMIT` is refused by `Book`.
+    shares.to_decimal().saturating_mul(price.to_decimal())
+}
+
+priv fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
+priv fn minus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_sub(b) }
+
+/// Below this, cost times shares sold has at most 28 digits and a `Decimal` holds it exactly: 7 * 10^16,
+/// which at the twelve decimal places of such a product is under the 7.9 * 10^28 a `Decimal` counts to.
+/// From here on `checked_mul` would round without a word, so `cost_left` refuses instead.
+priv const EXACT: decimal.Decimal = decimal.Decimal.from_i64(70_000_000_000_000_000)
+
+/// What `held` shares that cost `cost` still cost once `sold` of them are gone: the rest of an even
+/// split, to eight places, halves away from zero. Nothing is left over when all are sold. Refused
+/// (`TooLarge`) when cost times `sold` reaches `EXACT`: a rounded product is never divided.
+priv fn cost_left(cost: decimal.Decimal, held: Shares, sold: Shares) -> decimal.Decimal fails { Refusal } {
+    if sold == held { return decimal.Decimal.ZERO }
+    try {
+        // A product past `EXACT` may be rounded, but never to less than `EXACT`, which has one digit.
+        let product = cost.checked_mul(sold.to_decimal())?
+        if product.ge(EXACT) { fail Refusal.TooLarge }
+        cost.checked_sub(product.div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)?)?
+    } catch { _ => fail .TooLarge }
+}
+
+/// Shares times a split's numerator, and a price times its denominator, stay exact below this: 10^18,
+/// 26 digits at their eight places. A product that `checked_mul` rounded is at least 10^20.
+priv const SPLIT_EXACT: decimal.Decimal = decimal.Decimal.from_i64(1_000_000_000_000_000_000)
+
+/// What `shares` become when a security splits: times the numerator, by the denominator, to the four
+/// places shares have, halves away from zero. A broker pays the fraction that is lost in cash; that
+/// is for the user to record. Refused (`TooLarge`) before a product could be rounded or outgrow `Shares`.
+priv fn split_shares(shares: Shares, split: Split) -> Shares fails { Refusal } {
+    try {
+        let product = shares.to_decimal().checked_mul(split.numerator.to_decimal())?
+        if product.ge(SPLIT_EXACT) { fail Refusal.TooLarge }
+        Shares { units: ledger.Amount.from_decimal(product.div_rounded(split.denominator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)?)?.to_units() }
+    } catch { _ => fail .TooLarge }
+}
+
+/// A price carried across a split: times the denominator, by the numerator, to four places, halves
+/// away from zero. Refused (`TooLarge`) when price times denominator reaches `SPLIT_EXACT`, before
+/// `checked_mul` could round it, and when the result is more than an `ledger.Amount` can say.
+priv fn split_price(price: ledger.Amount, split: Split) -> ledger.Amount fails { Refusal } {
+    try {
+        let scaled = price.to_decimal().checked_mul(split.denominator.to_decimal())?
+        if scaled.ge(SPLIT_EXACT) { fail Refusal.TooLarge }
+        ledger.Amount.from_decimal(scaled.div_rounded(split.numerator.to_decimal(), ledger.SCALE, .HalfAwayFromZero)?)?
+    } catch { _ => fail .TooLarge }
+}

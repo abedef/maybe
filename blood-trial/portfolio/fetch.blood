@@ -1,0 +1,108 @@
+/// Prices from elsewhere: the service, the layers without a network, and what is done with the answers.
+namespace portfolio
+
+/// Why no prices came back.
+@derive(Eq, Show)
+pub enum FetchError {
+    /// No answer at all: no connection, a bad certificate, a time-out.
+    Unreachable { reason: str }
+    /// The source answered with something other than success; 404 is a ticker it does not know.
+    Refused { status: u16 }
+    /// The answer is not what the source promises.
+    Unreadable { reason: str }
+    /// The source prices this ticker in another currency.
+    WrongCurrency { quoted: str }
+}
+
+/// What a source knows of some days. `prices` are as traded on each day: a source that rewrites its
+/// history after a split (Yahoo) has that undone before it answers. `splits` are those from the
+/// first day asked for up to now, in order of day: `refresh` records them, and from then on the shares
+/// held are counted as the split left them.
+@derive(Eq, Show)
+pub struct Closes {
+    pub prices: Vec<DayPrice>
+    pub splits: Vec<Split> = []
+}
+
+/// Where daily closing prices come from. A day the source has no close for is left out.
+pub service Prices {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes fails { FetchError };
+}
+
+/// The prices typed into the portfolio itself.
+pub layer Prices.Typed: Prices needs { Portfolio } {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes fails { FetchError } {
+        let known = Portfolio.prices(security.id) catch { why => fail .Unreadable { reason: std.text.show(why) } }
+        Closes { prices: [DayPrice { day: p.day, price: p.price } for p in known if p.origin is .Typed && p.day >= from && p.day <= to] }
+    }
+}
+
+/// Exactly these closes and splits, by ticker.
+pub layer Prices.Memory(move known: Vec<(str, DayPrice)>, move splits: Vec<(str, Split)>): Prices {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Closes {
+        Closes {
+            prices: [k.1 for k in known if k.0 == security.ticker && k.1.day >= from && k.1.day <= to]
+            splits: [k.1 for k in splits if k.0 == security.ticker && k.1.day >= from]
+        }
+    }
+}
+
+@derive(Eq, Show)
+pub enum Outcome {
+    /// How many days' prices were kept, and how many splits nobody had recorded yet.
+    Kept { days: u64, splits: u64 }
+    Failed(FetchError)
+    /// The prices came, but they or the splits could not be kept; then nothing was.
+    NotKept(Refusal)
+}
+
+@derive(Eq, Show)
+pub struct Refreshed { pub security: SecurityId, pub ticker: str, pub outcome: Outcome }
+
+/// Fetches the closes and splits, up to `until`, of each security `account` holds or held, and keeps
+/// them. One security's trouble does not stop the others.
+///
+/// It always asks from the security's first trade in any account, not from where it last stopped: a
+/// source says only the splits that fall in the days asked for, and a split nobody recorded would
+/// leave old shares at new prices. Closes fetched before are fetched again, and replaced if revised.
+///
+/// A day between two closes that has none of its own (a weekend, a holiday) is kept at the close
+/// before it: the market was shut and that was its last word. Days after the last close are left
+/// without a price until a later close shows that they were such days.
+pub fn refresh(account: ledger.AccountId, until: ledger.Day) -> Vec<Refreshed> needs { Portfolio, Prices } fails { Refusal } {
+    let trades = Portfolio.trades(account)?
+    let out: Vec<Refreshed> = []
+    for s in Portfolio.securities()? {
+        let traded = false
+        for t in trades { if t.security == s.id && t.day <= until { traded = true } }
+        if !traded { continue }
+        // Another account's older shares are priced by the same closes, and split by the same splits.
+        let .Some(start) = Portfolio.first_traded(s.id)? else { continue }
+        out.push(Refreshed { security: s.id, ticker: s.ticker.clone(), outcome: fetch(s, start, until) })
+    }
+    out
+}
+
+priv fn fetch(s: Security, from: ledger.Day, until: ledger.Day) -> Outcome needs { Portfolio, Prices } {
+    let closes = Prices.between(s, from, until) catch { why => return .Failed(why) }
+    // Splits first: without them the closes after a split would meet shares counted as before it.
+    let splits = Portfolio.keep_splits(s.id, closes.splits) catch { why => return .NotKept(why) }
+    let days = Portfolio.keep_fetched(s.id, filled(closes.prices)) catch { why => return .NotKept(why) }
+    .Kept { days, splits }
+}
+
+/// The closes in order of day, with every day between two of them that has none given the close
+/// before it.
+priv fn filled(closes: [DayPrice]) -> Vec<DayPrice> {
+    let sorted = [c for c in closes]
+    sorted.sort_by { x, y => x.day.cmp(y.day) }
+    let out: Vec<DayPrice> = []
+    for c in sorted {
+        if out.len() > 0 {
+            let last = out[out.len() - 1]
+            for n in last.day.to_number() + 1..c.day.to_number() { out.push(DayPrice { day: last.day.plus(n - last.day.to_number()), price: last.price }) }
+        }
+        out.push(c)
+    }
+    out
+}

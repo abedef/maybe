@@ -1,0 +1,141 @@
+namespace portfolio.file
+
+/// Reads all four tables into a `portfolio.Book`, which then does the deciding. Every call reloads,
+/// as `db` does.
+priv fn load() -> portfolio.Book needs { sql.Db } fails { portfolio.Refusal } {
+    try {
+        let book = portfolio.Book {}
+        for r in sql"SELECT id, ticker, name, exchange, currency FROM securities ORDER BY id".query_as<SecurityRow>()? {
+            book.securities.push(portfolio.Security { id: portfolio.SecurityId { n: r.id }, ticker: r.ticker.clone(), name: r.name.clone(), exchange: r.exchange.clone(), currency: r.currency.clone() })
+        }
+        for r in sql"SELECT id, account_id, security_id, day, side, shares, price FROM trades ORDER BY id".query_as<TradeRow>()? {
+            book.trades.push(portfolio.Trade {
+                id: portfolio.TradeId { n: r.id }
+                account: ledger.AccountId { n: r.account_id }
+                security: portfolio.SecurityId { n: r.security_id }
+                day: r.day.value
+                side: r.side.value
+                shares: r.shares.value
+                price: r.price.value
+            })
+        }
+        for r in sql"SELECT security_id, day, price, origin FROM security_prices ORDER BY security_id, day".query_as<PriceRow>()? {
+            book.prices.push(portfolio.Price { security: portfolio.SecurityId { n: r.security_id }, day: r.day.value, price: r.price.value, origin: r.origin.value })
+        }
+        for r in sql"SELECT security_id, day, numerator, denominator FROM security_splits ORDER BY security_id, day".query_as<SplitRow>()? {
+            book.splits.push(portfolio.SecuritySplit { security: portfolio.SecurityId { n: r.security_id }, split: portfolio.Split { day: r.day.value, numerator: r.numerator.value, denominator: r.denominator.value } })
+        }
+        book
+    } catch { e => fail .Unavailable { detail: "The portfolio could not be read: ${std.text.show(e)}" } }
+}
+
+priv fn unwritten(e: sql.Error) -> portfolio.Refusal {
+    .Unavailable { detail: "The portfolio could not be written: ${std.text.show(e)}" }
+}
+
+priv fn insert_security(s: portfolio.Security) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO securities (id, ticker, name, exchange, currency) VALUES (${s.id.n}, ${s.ticker}, ${s.name}, ${s.exchange}, ${s.currency})".exec()?
+}
+
+priv fn insert_trade(t: portfolio.Trade) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO trades (id, account_id, security_id, day, side, shares, price) VALUES (${t.id.n}, ${t.account.n}, ${t.security.n}, ${t.day.to_number()}, ${side_name(t.side)}, ${t.shares.to_units()}, ${t.price.to_units()})".exec()?
+}
+
+priv fn update_trade(t: portfolio.Trade) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE trades SET account_id = ${t.account.n}, security_id = ${t.security.n}, day = ${t.day.to_number()}, side = ${side_name(t.side)}, shares = ${t.shares.to_units()}, price = ${t.price.to_units()} WHERE id = ${t.id.n}".exec()?
+}
+
+priv fn put_price(p: portfolio.Price) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO security_prices (security_id, day, price, origin) VALUES (${p.security.n}, ${p.day.to_number()}, ${p.price.to_units()}, ${origin_name(p.origin)}) ON CONFLICT (security_id, day) DO UPDATE SET price = excluded.price, origin = excluded.origin".exec()?
+}
+
+/// Writes a trade and the security it brought along, both or neither.
+priv fn save(r: portfolio.Recorded, is_new: bool) needs { sql.Db } fails { portfolio.Refusal } {
+    sql.tx { mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            if r.added is .Some(s) { insert_security(s)? }
+            if is_new { insert_trade(r.trade)? } else { update_trade(r.trade)? }
+        }
+    } catch { e => fail unwritten(e) }
+}
+
+/// A portfolio in whatever database is provided, on which `db.migrations()` and then `migrations()`
+/// must have run. A change is in the file in full or not at all.
+pub layer Sqlite: portfolio.Portfolio needs { sql.Db, ledger.Ledger } {
+    fn securities() -> Vec<portfolio.Security> fails { portfolio.Refusal } { load()?.sorted_securities() }
+    fn add_security(security: portfolio.NewSecurity) -> portfolio.Security fails { portfolio.Refusal } {
+        let book = load()?
+        let s = book.add_security(security)?
+        insert_security(s) catch { e => fail unwritten(e) }
+        s
+    }
+    fn trades(account: ledger.AccountId) -> Vec<portfolio.Trade> fails { portfolio.Refusal } {
+        let _ = portfolio.account_of(account)?
+        load()?.trades_of(account)
+    }
+    fn add_trade(trade: portfolio.NewTrade) -> portfolio.Trade fails { portfolio.Refusal } {
+        let account = portfolio.account_of(trade.account)?
+        let book = load()?
+        let recorded = book.add_trade(account, trade)?
+        save(recorded, true)?
+        recorded.trade
+    }
+    fn edit_trade(id: portfolio.TradeId, trade: portfolio.NewTrade) -> portfolio.Trade fails { portfolio.Refusal } {
+        let account = portfolio.account_of(trade.account)?
+        let book = load()?
+        let recorded = book.edit_trade(id, account, trade)?
+        save(recorded, false)?
+        recorded.trade
+    }
+    fn delete_trade(id: portfolio.TradeId) -> portfolio.Trade fails { portfolio.Refusal } {
+        let book = load()?
+        let gone = book.delete_trade(id)?
+        sql"DELETE FROM trades WHERE id = ${id.n}".exec() catch { e => fail unwritten(e) }
+        gone
+    }
+    fn prices(security: portfolio.SecurityId) -> Vec<portfolio.Price> fails { portfolio.Refusal } { load()?.prices_of(security)? }
+    fn set_price(security: portfolio.SecurityId, day: ledger.Day, price: ledger.Amount) -> portfolio.Price fails { portfolio.Refusal } {
+        let book = load()?
+        let p = book.set_price(security, day, price)?
+        put_price(p) catch { e => fail unwritten(e) }
+        p
+    }
+    fn delete_price(security: portfolio.SecurityId, day: ledger.Day) -> portfolio.Price fails { portfolio.Refusal } {
+        let book = load()?
+        let gone = book.delete_price(security, day)?
+        sql"DELETE FROM security_prices WHERE security_id = ${security.n} AND day = ${day.to_number()}".exec() catch { e => fail unwritten(e) }
+        gone
+    }
+    fn keep_fetched(security: portfolio.SecurityId, prices: Vec<portfolio.DayPrice>) -> u64 fails { portfolio.Refusal } {
+        let book = load()?
+        let kept = book.keep_fetched(security, prices)?
+        sql.tx { mut tx =>
+            provide { sql.InTx(tx.id()) } { for p in kept { put_price(p)? } }
+        } catch { e => fail unwritten(e) }
+        kept.len()
+    }
+    fn splits(security: portfolio.SecurityId) -> Vec<portfolio.Split> fails { portfolio.Refusal } { load()?.splits_of(security)? }
+    fn keep_splits(security: portfolio.SecurityId, splits: Vec<portfolio.Split>) -> u64 fails { portfolio.Refusal } {
+        let book = load()?
+        let kept = book.keep_splits(security, splits)?
+        sql.tx { mut tx =>
+            provide { sql.InTx(tx.id()) } {
+                for x in kept {
+                    let _ = sql"INSERT INTO security_splits (security_id, day, numerator, denominator) VALUES (${security.n}, ${x.day.to_number()}, ${x.numerator.to_units()}, ${x.denominator.to_units()})".exec()?
+                }
+            }
+        } catch { e => fail unwritten(e) }
+        kept.len()
+    }
+    fn delete_split(security: portfolio.SecurityId, day: ledger.Day) -> portfolio.Split fails { portfolio.Refusal } {
+        let book = load()?
+        let gone = book.delete_split(security, day)?
+        sql"DELETE FROM security_splits WHERE security_id = ${security.n} AND day = ${day.to_number()}".exec() catch { e => fail unwritten(e) }
+        gone
+    }
+    fn first_traded(security: portfolio.SecurityId) -> Option<ledger.Day> fails { portfolio.Refusal } { load()?.first_traded(security)? }
+    fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> portfolio.History fails { portfolio.Refusal } {
+        let owner = portfolio.account_of(account)?
+        load()?.history(owner, until, days)?
+    }
+}

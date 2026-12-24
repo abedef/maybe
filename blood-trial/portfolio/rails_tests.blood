@@ -1,0 +1,97 @@
+/// Five ledgers made by hand for the review of 2026-12-24 and run through Rails'
+/// `Holding::ForwardCalculator` and `Holding#avg_cost` (`bin/dx rails bin/rails runner -e test`, with
+/// the builder of ../tools/oracle/holding.rb). The lines are Rails' answers, copied as printed:
+/// `security day qty price amount`, the day counted from the oracle's today.
+namespace portfolio
+
+priv fn deal(ticker: str, ago: i64, qty: str, price: str) -> NewTrade {
+    let count = decimal.Decimal.parse_exact(qty) ?? decimal.Decimal.ZERO
+    NewTrade {
+        account: ledger.AccountId { n: 1 }
+        security: .Ticker(ticker.clone())
+        day: ledger.Day.EPOCH.plus(ORACLE_TODAY + ago)
+        side: if count.is_negative() { .Sell } else { .Buy }
+        shares: Shares.parse(count.abs().to_str()) ?? Shares.ZERO
+        price: ledger.Amount.parse(price) ?? ledger.Amount.ZERO
+    }
+}
+
+/// What `b` holds each day, written as Rails' rows are. Rails also has rows of zero shares.
+priv fn lines(b: Book) -> Vec<str> fails { Refusal, std.Overflow } {
+    let h = b.history(investment(ORACLE_TODAY - 60), ledger.Day.EPOCH.plus(ORACLE_TODAY), 61)?
+    let out: Vec<str> = []
+    for s in b.sorted_securities() {
+        for d in h.days {
+            for x in d.holdings {
+                if x.security.id != s.id { continue }
+                let amount = x.value().round_dp_with(4, .HalfAwayFromZero)?.normalize().to_str()
+                out.push("${s.ticker} ${d.day.to_number() - ORACLE_TODAY} ${x.shares.to_decimal().normalize().to_str()} ${x.price.to_decimal().normalize().to_str()} $amount")
+            }
+        }
+    }
+    out
+}
+
+/// The cost of each holding on the last day, by ticker.
+priv fn costs(b: Book) -> Vec<str> fails { Refusal } {
+    let h = b.history(investment(ORACLE_TODAY - 60), ledger.Day.EPOCH.plus(ORACLE_TODAY), 1)?
+    ["${x.security.ticker} ${x.cost.normalize().to_str()}" for x in h.days[0].holdings]
+}
+
+priv fn held(rails: [str]) -> Vec<str> { [l.clone() for l in rails if l.split(" ")[2] != "0"] }
+
+test "rails: a day's buy and sale, and a typed price, give Rails' shares, prices and amounts" {
+    let b = Book {}
+    let me = investment(ORACLE_TODAY - 60)
+    for t in [deal("A", -5, "10", "10"), deal("A", -5, "-3", "12"), deal("A", -2, "5", "20")] { let _ = b.add_trade(me, t)? }
+    let _ = b.set_price(SecurityId { n: 1 }, ledger.Day.EPOCH.plus(ORACLE_TODAY - 1), ledger.Amount.parse("21.5")?)?
+    assert lines(b)? == ["A -5 7 10 70", "A -4 7 10 70", "A -3 7 10 70", "A -2 12 20 240", "A -1 12 21.5 258", "A 0 12 21.5 258"]
+    // Rails: 15 a share, the plain mean of 10 and 20. Here 100 less the three sold, plus 100.
+    assert costs(b)? == ["A 170"]
+}
+
+test "rails: sizes and fractions agree in shares and amounts, and differ in cost as recorded" {
+    let me = investment(ORACLE_TODAY - 60)
+    let sizes = Book {}
+    for t in [deal("B", -6, "1000", "10"), deal("B", -4, "1", "40")] { let _ = sizes.add_trade(me, t)? }
+    assert lines(sizes)? == ["B -6 1000 10 10000", "B -5 1000 10 10000", "B -4 1001 40 40040", "B -3 1001 40 40040", "B -2 1001 40 40040", "B -1 1001 40 40040", "B 0 1001 40 40040"]
+    // Rails: 25 a share, 25,025 in all, for shares that cost 10,040.
+    assert costs(sizes)? == ["B 10040"]
+
+    let parts = Book {}
+    for t in [deal("C", -10, "7.5", "13.3333"), deal("C", -7, "-2.25", "15"), deal("C", -3, "1.125", "9.9999")] { let _ = parts.add_trade(me, t)? }
+    let _ = parts.set_price(SecurityId { n: 1 }, ledger.Day.EPOCH.plus(ORACLE_TODAY - 8), ledger.Amount.parse("14")?)?
+    assert lines(parts)? == [
+        "C -10 7.5 13.3333 99.9998", "C -9 7.5 13.3333 99.9998", "C -8 7.5 14 105", "C -7 5.25 15 78.75", "C -6 5.25 15 78.75", "C -5 5.25 15 78.75",
+        "C -4 5.25 15 78.75", "C -3 6.375 9.9999 63.7494", "C -2 6.375 9.9999 63.7494", "C -1 6.375 9.9999 63.7494", "C 0 6.375 9.9999 63.7494",
+    ]
+    // 99.99975 paid, 29.999925 of it gone with the 2.25 sold, 11.2498875 added. Rails: 11.6666 a share.
+    assert costs(parts)? == ["C 81.2497125"]
+}
+
+test "rails: an edited and a deleted trade leave what Rails makes of the ledger as it then stands" {
+    let me = investment(ORACLE_TODAY - 60)
+    let b = Book {}
+    for t in [deal("A", -9, "10", "10"), deal("A", -6, "-4", "11"), deal("A", -3, "2", "12")] { let _ = b.add_trade(me, t)? }
+    // Rails, given three shares bought and four sold, goes on with -1; here the edit is refused whole.
+    let before = contents(b)
+    let short = Refusal.Oversold { ticker: "A", day: ledger.Day.EPOCH.plus(ORACLE_TODAY - 6), held: Shares.parse("3")?, sold: Shares.parse("4")? }
+    assert (try b.edit_trade(TradeId { n: 1 }, me, deal("A", -9, "3", "10"))).err() == .Some(short) && contents(b) == before
+    // So is deleting the purchase, and moving it past the sale.
+    assert (try b.delete_trade(TradeId { n: 1 })).err() is .Some(Refusal.Oversold { .. }) && contents(b) == before
+    assert (try b.edit_trade(TradeId { n: 1 }, me, deal("A", -5, "10", "10"))).err() is .Some(Refusal.Oversold { .. }) && contents(b) == before
+    let _ = b.edit_trade(TradeId { n: 1 }, me, deal("A", -8, "6", "9.5"))?
+    assert lines(b)? == ["A -8 6 9.5 57", "A -7 6 9.5 57", "A -6 2 11 22", "A -5 2 11 22", "A -4 2 11 22", "A -3 4 12 48", "A -2 4 12 48", "A -1 4 12 48", "A 0 4 12 48"]
+    // 57 paid, 38 gone with four of the six, 24 added. Rails: 10.75 a share.
+    assert costs(b)? == ["A 43"]
+
+    let c = Book {}
+    for t in [deal("D", -9, "5", "100"), deal("D", -7, "5", "110"), deal("D", -5, "-5", "120"), deal("E", -4, "3", "7")] { let _ = c.add_trade(me, t)? }
+    let _ = c.delete_trade(TradeId { n: 2 })?
+    let rails = [
+        "D -9 5 100 500", "D -8 5 100 500", "D -7 5 100 500", "D -6 5 100 500", "D -5 0 120 0", "D -4 0 120 0", "D -3 0 120 0", "D -2 0 120 0", "D -1 0 120 0", "D 0 0 120 0",
+        "E -4 3 7 21", "E -3 3 7 21", "E -2 3 7 21", "E -1 3 7 21", "E 0 3 7 21",
+    ]
+    assert lines(c)? == held(rails) && held(rails).len() == 9
+    assert costs(c)? == ["E 21"]
+}

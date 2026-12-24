@@ -1,0 +1,107 @@
+/// Daily closes from Yahoo's chart endpoint: any ticker, no key, and no promise that it stays. It is
+/// unofficial and turns clients away (429) when asked too often.
+namespace portfolio.online
+
+/// `portfolio.Prices` from Yahoo. The security's ticker is used as Yahoo writes it (`SHOP.TO`), and the
+/// answer must be in the security's currency.
+pub layer Yahoo: portfolio.Prices needs { Web } {
+    fn between(security: portfolio.Security, from: ledger.Day, to: ledger.Day) -> portfolio.Closes fails { portfolio.FetchError } {
+        let all = parse_chart(Web.get(chart_url(security.ticker, from))?.text()?, security.currency)?
+        portfolio.Closes { prices: [p for p in all.prices if p.day >= from && p.day <= to], splits: [s for s in all.splits if s.day >= from] }
+    }
+}
+
+/// 2100-01-01: a moment that stays ahead of the clock, which nothing here reads.
+priv const PRESENT: i64 = 4_102_444_800
+
+/// Asks for every day from `from` up to now, and for the splits in that time. It does not stop at the
+/// last day wanted, because a close is only as traded once every later split is known.
+pub fn chart_url(ticker: str, from: ledger.Day) -> str {
+    let start = from.to_number() * 86_400
+    // The two characters a ticker may hold that a path may not.
+    let name = ticker.replace("^", "%5E").replace("=", "%3D")
+    "https://query1.finance.yahoo.com/v8/finance/chart/$name?interval=1d&period1=$start&period2=$PRESENT&events=split"
+}
+
+/// Closes by day of the exchange's own calendar, as traded on that day. Yahoo sends 32-bit floats
+/// printed in full (`328.7300109863281`), so a price is rounded to the four places kept, halves away
+/// from zero. A null close, one that rounds to nothing, and the running price of a session that has
+/// not ended are left out.
+///
+/// Yahoo divides every close before a split by the split's ratio, so that its charts have no cliff;
+/// trades here are in the shares and prices of their day. Each close is therefore multiplied back by
+/// the ratio of every split after its day, which the same answer lists under `events.splits` when
+/// asked with `events=split`. Splits later than the last day asked for are not in the answer:
+/// `chart_url` always asks up to the present for that reason.
+pub fn parse_chart(text: str, currency: str) -> portfolio.Closes fails { portfolio.FetchError } {
+    try {
+        let result = std.json.Cursor.new(text).field("chart")?.field("result")?.index(0)?
+        let meta = result.field("meta")?
+        let quoted = meta.field("currency")?.as_str()?
+        if quoted != currency { fail portfolio.FetchError.WrongCurrency { quoted } }
+        let offset = meta.field("gmtoffset")?.as_i64()?
+        let session = meta.field("currentTradingPeriod")?.field("regular")?
+        let last_trade = meta.field("regularMarketTime")?.as_i64()?
+        let unfinished = if last_trade < session.field("end")?.as_i64()? { session.field("start")?.as_i64()? } else { std.i64.MAX }
+        let splits = splits_of(result, offset)?
+        // A range without a trading day has no `timestamp` at all.
+        let .Some(times) = result.opt_field("timestamp")? else { return portfolio.Closes { prices: [], splits } }
+        let closes = result.field("indicators")?.field("quote")?.index(0)?.field("close")?
+        let out: Vec<portfolio.DayPrice> = []
+        while times.next_elem()? is .Some(time) {
+            let .Some(close) = closes.next_elem()? else { fail portfolio.FetchError.Unreadable { reason: "fewer closes than days" } }
+            let at = time.as_i64()?
+            if close.kind()? is .Null || at >= unfinished { continue }
+            let day = local_day(at, offset)?
+            let price = ledger.Amount.from_decimal(as_traded(decimal.Decimal.parse_bytes(close.raw()?)?, day, splits)?)?
+            if !price.is_positive() { continue }
+            out.push(portfolio.DayPrice { day, price })
+        }
+        portfolio.Closes { prices: out, splits }
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } | ledger.NotAnAmount { .. } | ledger.NotADay { .. } | std.DivByZero { .. } | decimal.InvalidScale { .. } => fail .Unreadable { reason: "not a Yahoo price chart" },
+        _ => ?,
+    }
+}
+
+/// An hour, the most a clock change moves a moment.
+priv const CLOCK_CHANGE: i64 = 3_600
+
+/// The exchange's calendar day of a bar. `gmtoffset` is the exchange's offset now, which is an hour off
+/// for the half of the year on the other side of a clock change. A share's bar is stamped with the
+/// opening of its session, hours from either midnight, but a currency's is stamped with midnight in
+/// London: in summer that is 23:00 UTC, and with winter's offset the day before. So the day is taken an
+/// hour later than the stamp, which moves no session's opening past midnight and puts a midnight stamp
+/// back on its own day in either season.
+priv fn local_day(at: i64, offset: i64) -> ledger.Day fails { ledger.NotADay } {
+    ledger.Day.from_number(std.i64.div_floor(at + offset + CLOCK_CHANGE, 86_400))?
+}
+
+/// The splits Yahoo lists, in order of day. A ratio that is not two positive numbers of at most four
+/// decimals is no chart.
+priv fn splits_of(result: std.json.Cursor, offset: i64) -> Vec<portfolio.Split> fails { std.json.Bad, std.Malformed, std.Overflow, ledger.NotADay, ledger.NotAnAmount } {
+    let out: Vec<portfolio.Split> = []
+    let .Some(events) = result.opt_field("events")? else { return out }
+    let .Some(listed) = events.opt_field("splits")? else { return out }
+    while listed.next_field()? is .Some(entry) {
+        let numerator = ledger.Amount.from_decimal(decimal.Decimal.parse_bytes(entry.value.field("numerator")?.raw()?)?)?
+        let denominator = ledger.Amount.from_decimal(decimal.Decimal.parse_bytes(entry.value.field("denominator")?.raw()?)?)?
+        if !numerator.is_positive() || !denominator.is_positive() { fail std.Malformed { at: entry.value.offset() } }
+        out.push(portfolio.Split { day: local_day(entry.value.field("date")?.as_i64()?, offset)?, numerator, denominator })
+    }
+    out.sort_by { x, y => x.day.cmp(y.day) }
+    out
+}
+
+/// A close of `day` as Yahoo has it, turned back into the price of that day: times the ratio of every
+/// later split, then rounded to four places, halves away from zero.
+priv fn as_traded(close: decimal.Decimal, day: ledger.Day, splits: [portfolio.Split]) -> decimal.Decimal fails { std.Overflow, std.DivByZero, decimal.InvalidScale } {
+    let up = decimal.Decimal.ONE
+    let down = decimal.Decimal.ONE
+    for s in splits {
+        if s.day <= day { continue }
+        up = up.checked_mul(s.numerator.to_decimal())?
+        down = down.checked_mul(s.denominator.to_decimal())?
+    }
+    close.checked_mul(up)?.div_rounded(down, ledger.SCALE, .HalfAwayFromZero)?
+}

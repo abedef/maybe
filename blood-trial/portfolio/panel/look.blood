@@ -1,0 +1,38 @@
+/// Colours and text styles: those of `screen`, which keeps its own to itself.
+namespace portfolio.panel
+
+priv struct Look {
+    theme: ui.tokens.Theme
+    bg: ui.Color
+    card: ui.Color
+    line: ui.Color
+    text: ui.Color
+    quiet: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    on_accent: ui.Color
+    gain: ui.Color
+    warn: ui.Color
+}
+
+priv fn look(dark: bool) -> Look {
+    if dark {
+        Look {
+            theme: .Dark, bg: rgb(0x16181c), card: rgb(0x23272d), line: rgb(0x353a42), text: rgb(0xeceef1), quiet: rgb(0x9aa2ad),
+            faint: rgb(0x6b737e), accent: rgb(0x5b9bf5), on_accent: rgb(0x0b1420), gain: rgb(0x6fcf8f), warn: rgb(0xff9c8a),
+        }
+    } else {
+        Look {
+            theme: .Light, bg: rgb(0xffffff), card: rgb(0xffffff), line: rgb(0xd5d9df), text: rgb(0x1b1f24), quiet: rgb(0x626b77),
+            faint: rgb(0xa3abb5), accent: rgb(0x1f66d1), on_accent: rgb(0xffffff), gain: rgb(0x1a7340), warn: rgb(0xb3261e),
+        }
+    }
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+priv fn ink(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.sized(size, ui.FACE_REGULAR)) }
+priv fn strong(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.sized(size, ui.FACE_SEMIBOLD)) }
+priv fn right(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.aligned(size, ui.FACE_REGULAR, .Right)) }
+
+/// Digits of one width, right-aligned, so that columns of numbers line up.
+priv fn figures(color: ui.Color, size: f32) -> ui.Style { ui.Style.plain().with_color(color).with_font(ui.Font.aligned(size, ui.FACE_TABULAR_MONO, .Right)) }

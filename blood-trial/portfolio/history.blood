@@ -1,0 +1,113 @@
+/// What an account holds from day to day. Quantities, prices and carried prices come from the
+/// `holding` package; what the shares cost and which prices are missing are worked out here.
+namespace portfolio
+
+/// One security held at the end of one day.
+@derive(Eq, Show)
+pub struct Holding {
+    pub security: Security
+    pub shares: Shares
+    /// The latest known price: that day's, or else that of `priced_on`, an earlier day.
+    pub price: ledger.Amount
+    pub priced_on: ledger.Day
+    /// What the shares still held cost, at the average cost of all that were bought.
+    pub cost: decimal.Decimal
+}
+
+/// Shares times price, exact to all eight places.
+pub fn Holding.value(h: Holding) -> decimal.Decimal { times(h.shares, h.price) }
+
+/// How much more the shares are worth than they cost; negative for a loss.
+pub fn Holding.gain(h: Holding) -> decimal.Decimal { minus(h.value(), h.cost) }
+
+/// A day on which a security was held and nobody said what it was worth.
+@derive(Eq, Show)
+pub struct MissingPrice {
+    pub security: SecurityId
+    pub ticker: str
+    pub day: ledger.Day
+    /// The day of the last known price before it.
+    pub last: ledger.Day
+}
+
+/// What an account holds at the end of `day`, in order of ticker.
+@derive(Eq, Show)
+pub struct DayHoldings {
+    pub day: ledger.Day
+    pub holdings: Vec<Holding>
+    /// What all trades up to this day cost, less what sales brought in.
+    pub spent: decimal.Decimal
+}
+
+/// An amount that rests on a price for every security, or says which it lacked.
+@derive(Eq, Show)
+pub enum Worth {
+    Known { total: decimal.Decimal }
+    /// `total` uses the last known price of each security in `missing`.
+    Estimate { total: decimal.Decimal, missing: Vec<MissingPrice> }
+}
+
+pub fn Worth.total(w: Worth) -> decimal.Decimal {
+    match w { .Known { total } => total, .Estimate { total, .. } => total }
+}
+
+pub fn DayHoldings.missing(d: DayHoldings) -> Vec<MissingPrice> {
+    [MissingPrice { security: h.security.id, ticker: h.security.ticker.clone(), day: d.day, last: h.priced_on } for h in d.holdings if h.priced_on != d.day]
+}
+
+/// The holdings and `cash` together.
+pub fn DayHoldings.worth(d: DayHoldings, cash: decimal.Decimal) -> Worth {
+    let total = cash
+    for h in d.holdings { total = plus(total, h.value()) }
+    let missing = d.missing()
+    if missing.is_empty() { .Known { total } } else { .Estimate { total, missing } }
+}
+
+/// What the holdings alone are worth.
+pub fn DayHoldings.value(d: DayHoldings) -> Worth { d.worth(decimal.Decimal.ZERO) }
+
+/// The cash left of `balance`, an account balance that counts deposits and withdrawals but no
+/// trades, once the trades are paid for. It is negative when shares were bought on credit.
+pub fn DayHoldings.cash(d: DayHoldings, balance: ledger.Amount) -> decimal.Decimal { minus(balance.to_decimal(), d.spent) }
+
+/// Consecutive days, oldest first, starting no earlier than the day the account opened.
+@derive(Eq, Show)
+pub struct History {
+    pub account: ledger.AccountId
+    pub days: Vec<DayHoldings>
+}
+
+/// The last day; none for an account that opens later.
+pub fn History.latest(h: History) -> Option<view DayHoldings> { h.days.get_view(h.days.len() - std.num.min(h.days.len(), 1)) }
+
+/// Every security-day in the history without a price of its own, by day and then ticker.
+pub fn History.missing(h: History) -> Vec<MissingPrice> {
+    let out: Vec<MissingPrice> = []
+    for d in h.days { out.append_move(d.missing()) }
+    out
+}
+
+/// A day of the history for which no balance was given.
+@derive(Copy, Eq, Show)
+pub struct NoBalance { pub day: ledger.Day }
+
+@derive(Eq, Show)
+pub struct DayWorth {
+    pub day: ledger.Day
+    pub cash: decimal.Decimal
+    pub worth: Worth
+}
+
+/// What the whole account was worth each day: cash and holdings. `balances` are the ledger's, which
+/// know nothing of trades (`ledger.Statement.history`), so the cost of the trades is taken off here.
+pub fn History.worth(h: History, balances: [ledger.DayBalance]) -> Vec<DayWorth> fails { NoBalance } {
+    let known: Map<i64, ledger.Amount> = Map.new()
+    for b in balances { known.insert(b.day.to_number(), b.balance) }
+    let out: Vec<DayWorth> = []
+    for d in h.days {
+        let balance = known.get_cloned(d.day.to_number()) ?? fail NoBalance { day: d.day }
+        let cash = d.cash(balance)
+        out.push(DayWorth { day: d.day, cash, worth: d.worth(cash) })
+    }
+    out
+}

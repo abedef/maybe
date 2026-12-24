@@ -1,0 +1,83 @@
+/// Numbers and refusals as a person reads them, and what a person typed as numbers.
+namespace portfolio.panel
+
+/// `d` with `places` decimals and commas between thousands.
+priv fn figure_text(d: decimal.Decimal, unit: str, places: u8) -> str {
+    let shape = money.FormatOptions { unit: unit.clone(), precision: money.Precision(std.num.min(places, 8)), delimiter: ",", separator: ".", format: "%u%n" }
+    money.Money.new(d, money.DEFAULT_CURRENCY).format_with(shape) ?? d.to_str()
+}
+
+/// How many decimals `d` needs, `least` at the fewest.
+priv fn places_of(d: decimal.Decimal, least: u8) -> u8 { std.num.max(d.normalize().scale(), least) }
+
+/// `-$1,234.56`, to the cent.
+pub fn value_text(d: decimal.Decimal) -> str { figure_text(d, "$$", 2) }
+
+/// The same with a plus for a gain.
+pub fn gain_text(d: decimal.Decimal) -> str { if d.is_positive() { "+${value_text(d)}" } else { value_text(d) } }
+
+/// A price with cents, or with as many as four decimals when it has them.
+pub fn price_text(p: ledger.Amount) -> str { figure_text(p.to_decimal(), "$$", places_of(p.to_decimal(), 2)) }
+
+/// `1,200` or `0.125`.
+pub fn shares_text(s: portfolio.Shares) -> str { figure_text(s.to_decimal(), "", places_of(s.to_decimal(), 0)) }
+
+priv fn count_text(s: portfolio.Shares) -> str {
+    let one = s.to_decimal() == decimal.Decimal.ONE
+    "${shares_text(s)} ${if one { "share" } else { "shares" }}"
+}
+
+/// What to tell the user about something typed. The text is a whole sentence.
+@derive(Eq, Show)
+pub struct Mistyped { pub message: str }
+
+/// Reads digits with at most four decimals. A sign is refused: buying and selling say which way.
+priv fn typed(text: str, what: str, like: str) -> ledger.Amount fails { Mistyped } {
+    let plain = text.trim()
+    let digits: u64 = 0
+    for i in 0..plain.len() {
+        let c = plain.byte(i)
+        if c >= '0' && c <= '9' { digits += 1 } else if c != '.' { fail Mistyped { message: "Type the $what as digits, like $like." } }
+    }
+    let parts = plain.split(".")
+    if digits == 0 || parts.len() > 2 { fail Mistyped { message: "Type the $what as digits, like $like." } }
+    if parts.len() == 2 && parts[1].len() > 4 { fail Mistyped { message: "The $what can have at most four decimal places." } }
+    ledger.Amount.parse(plain) catch { _ => fail Mistyped { message: refusal_text(.TooLarge) } }
+}
+
+pub fn parse_price(text: str) -> ledger.Amount fails { Mistyped } { typed(text, "price", "187.25")? }
+
+pub fn parse_shares(text: str) -> portfolio.Shares fails { Mistyped } {
+    let n = typed(text, "number of shares", "10 or 2.5")?
+    portfolio.Shares.from_units(n.to_units()) catch { _ => fail Mistyped { message: refusal_text(.TooLarge) } }
+}
+
+/// Why something was refused, and what to do about it.
+pub fn refusal_text(r: portfolio.Refusal) -> str {
+    match r {
+        .UnknownAccount { .. } => "That account is not in the ledger.",
+        .NotInvestment { kind } => "${screen.kind_text(kind)} accounts do not hold shares. Use an investment account.",
+        .UnknownSecurity { .. } => "That security is not in the portfolio.",
+        .UnknownTrade { .. } => "That trade is no longer there.",
+        .NoSuchPrice { day, .. } => "There is no price for ${screen.day_text(day)}.",
+        .BlankTicker => "Type a ticker, like AAPL.",
+        .BadTicker { ticker } => "$ticker is not a ticker. Use letters, digits, dots and dashes, like BRK.B.",
+        .TickerTaken { ticker, exchange } => if exchange.is_empty() { "$ticker is already in the portfolio." } else { "$ticker on $exchange is already in the portfolio." },
+        .AmbiguousTicker { ticker } => "$ticker is listed on more than one exchange here, so the ticker alone does not say which you mean.",
+        .BadCurrency { currency } => "$currency is not a currency code. Use three letters, like USD.",
+        .ForeignCurrency { ticker, currency, account } => "$ticker is priced in $currency and this account is in $account. Trades in another currency are not possible yet.",
+        .NoSuchSplit { day, .. } => "There is no split on ${screen.day_text(day)}.",
+        .BadSplit => "A split needs two numbers above zero, like 2 for 1.",
+        .NoShares => "The number of shares has to be more than zero.",
+        .NoPrice => "The price has to be more than zero.",
+        .BeforeOpening { opened } => "This account opened on ${screen.day_text(opened)}. Use that date or a later one.",
+        .Oversold { ticker, day, held, sold } => oversold_text(ticker, day, held, sold),
+        .TooLarge => "That number is too large for the portfolio.",
+        .Unavailable { detail } => detail.clone(),
+    }
+}
+
+priv fn oversold_text(ticker: str, day: ledger.Day, held: portfolio.Shares, sold: portfolio.Shares) -> str {
+    let had = if held.is_positive() { "only ${count_text(held)}" } else { "no shares" }
+    "There would be $had of $ticker to sell on ${screen.day_text(day)}, not ${shares_text(sold)}."
+}
