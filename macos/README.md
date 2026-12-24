@@ -68,10 +68,11 @@ a real file. The others come from published descriptions, so check the first imp
   same amount on the same day, or up to three days apart if the names are alike or one came from a PDF and the other
   from a CSV. The side of a transfer you added by hand matches up to four days apart. Other rows of the same amount within three days are pointed out but still imported.
 
-RBC statements can also be PDFs. They are read on the Mac: PDFKit gives the text and its positions, and Vision reads
-scanned pages. Nothing is sent anywhere. The app checks that the rows lead from the statement's opening balance to its
-closing balance, and warns before you import if they don't. The credit card layout was checked against a real
-statement; the bank account layout has only been tried on invented ones.
+Statements can also be PDFs: bank accounts of RBC, CIBC and Scotiabank, and credit cards of RBC and CIBC. They are read
+on the Mac: PDFKit gives the text and its positions, and Vision reads scanned pages. Nothing is sent anywhere. The app
+checks that the rows lead from the statement's opening balance to its closing balance. If they don't, it says so and asks
+again before it imports them. Only RBC's credit card layout was checked against a real statement. The others were built
+from published descriptions and tried on invented statements.
 
 ## Claude
 

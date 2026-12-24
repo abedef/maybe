@@ -189,6 +189,101 @@ final class StatementParserTests: XCTestCase {
         }
     }
 
+    func testCIBCBankAccount() throws {
+        var page = Page()
+        page.line(20, (40, "CIBC Account Statement"))
+        page.line(40, (40, "For Dec 15 to Jan 14, 2025"))
+        page.line(60, (40, "Account number"), (120, "12-34567"), (300, "Branch transit number 00123"))
+        page.line(80, (40, "Opening balance on Dec 15, 2024"), (-560, "-$50.00"))
+        page.line(140, (40, "Date"), (110, "Description"), (300, "Withdrawals ($)"), (400, "Deposits ($)"), (500, "Balance ($)"))
+        page.line(155, (40, "Dec 15"), (110, "Opening balance"), (-570, "-$50.00"))
+        page.line(167, (40, "Dec 16"), (110, "PREAUTHORIZED DEBIT"))
+        page.line(179, (110, "RBC INSURANCE"), (-370, "25.00"), (-570, "-75.00"))
+        page.line(191, (110, "(continued on next page)"))
+        var second = Page(number: 1)
+        second.line(20, (40, "Transaction details (continued)"))
+        second.line(40, (40, "Date"), (110, "Description"), (300, "Withdrawals ($)"), (400, "Deposits ($)"), (500, "Balance ($)"))
+        second.line(55, (110, "Balance forward"), (-570, "-$75.00"))
+        second.line(67, (40, "Jan 2"), (110, "DEPOSIT"))
+        second.line(79, (110, "ACME WIDGETS"), (-470, "1,000.00"), (-570, "925.00"))
+        second.line(91, (110, "Closing balance"), (-570, "$925.00"))
+        let statement = try StatementParser.parse(page.words + second.words)
+        XCTAssertEqual(statement.bank, "CIBC")
+        XCTAssertEqual(statement.accountNumber, "4567")
+        XCTAssertEqual(statement.lines.map(\.date), [Day(2024, 12, 16), Day(2025, 1, 2)])
+        XCTAssertEqual(statement.lines.map(\.amount), [25, -1000])
+        XCTAssertEqual(statement.lines.map(\.name), ["PREAUTHORIZED DEBIT RBC INSURANCE", "DEPOSIT ACME WIDGETS"])
+        XCTAssertEqual(statement.openingBalance, -50)
+        XCTAssertEqual(statement.closingBalance, 925)
+        XCTAssertEqual(statement.warnings, [])
+    }
+
+    /// Payments have no sign of their own, and the columns move from page to page.
+    func testCIBCCreditCard() throws {
+        var first = Page()
+        first.line(20, (40, "CIBC Example Visa Card"))
+        first.line(40, (40, "December 10 to January 9, 2025"))
+        first.line(80, (40, "Previous balance"), (-300, "$200.00"))
+        first.line(95, (40, "Total balance"), (-300, "$9.50 CR"))
+        func second(category: Double, end: Double) -> Page {
+            var page = Page(number: 1)
+            page.line(20, (40, "Your payments"))
+            page.line(32, (40, "Trans date"), (100, "Post date"), (160, "Description"), (end - 50, "Amount($)"))
+            page.line(44, (40, "Dec 20"), (100, "Dec 21"), (160, "PAYMENT THANK YOU"), (-end, "200.00"))
+            page.line(56, (40, "Total payments"), (-end, "$200.00"))
+            page.line(80, (40, "Your new charges and credits"))
+            page.line(92, (40, "Trans date"), (100, "Post date"), (160, "Description"), (category, "Spend Categories"), (end - 50, "Amount($)"))
+            page.line(104, (40, "Card number 4500 XXXX XXXX 0199"))
+            page.line(116, (40, "Dec 08"), (100, "Dec 11"), (160, "MAPLE GROCER TORONTO ON"), (category, "Retail and Grocery"), (-end, "40.50"))
+            page.line(128, (40, "Jan 02"), (100, "Jan 03"), (160, "EXAMPLE STORE"), (category, "Retail"), (-end, "-50.00"))
+            page.line(140, (40, "Total for 4500 XXXX XXXX 0199"), (-end, "-$9.50"))
+            return page
+        }
+        for (category, end) in [(330.0, 560.0), (300.0, 520.0)] {
+            let statement = try StatementParser.parse(first.words + second(category: category, end: end).words)
+            XCTAssertEqual(statement.bank, "CIBC")
+            XCTAssertEqual(statement.accountKind, .creditCard)
+            XCTAssertEqual(statement.accountNumber, "0199")
+            XCTAssertEqual(statement.lines.map(\.date), [Day(2024, 12, 20), Day(2024, 12, 8), Day(2025, 1, 2)])
+            XCTAssertEqual(statement.lines.map(\.amount), [-200, d("40.5"), -50])
+            XCTAssertEqual(statement.lines.map(\.name), ["PAYMENT THANK YOU", "MAPLE GROCER TORONTO ON", "EXAMPLE STORE"])
+            XCTAssertEqual(statement.openingBalance, 200)
+            XCTAssertEqual(statement.closingBalance, d("-9.5"))
+            XCTAssertEqual(statement.warnings, [])
+        }
+    }
+
+    func testScotiabankBankAccount() throws {
+        var page = Page()
+        page.line(20, (40, "Scotiabank"))
+        page.line(40, (40, "December 15 2024 to January 14, 2025"))
+        page.line(60, (40, "Your account number:"), (145, "12345 67890 12"))
+        page.line(80, (40, "Opening Balance on December 15, 2024"), (-560, "$100.00"))
+        page.line(92, (40, "Minus total withdrawals"), (-560, "$25.00"))
+        page.line(104, (40, "Plus total deposits"), (-560, "$1,000.00"))
+        page.line(116, (40, "Closing Balance on January 14, 2025"), (-560, "$1,075.00"))
+        page.line(140, (40, "Date"), (110, "Transactions"), (250, "Amounts withdrawn ($)"), (370, "Amounts deposited ($)"), (500, "Balance ($)"))
+        page.line(155, (40, "Dec 15"), (110, "Opening Balance"), (-560, "$100.00"))
+        page.line(167, (40, "Dec 16"), (110, "Point of sale purchase"), (-355, "25.00"), (-560, "75.00"))
+        page.line(179, (110, "MAPLE GROCER"))
+        page.line(191, (40, "Jan 2"), (110, "Payroll dep."), (-475, "1,000.00"), (-560, "1,075.00"))
+        page.line(203, (40, "Jan 14"), (110, "Closing Balance"), (-560, "$1,075.00"))
+        let statement = try StatementParser.parse(page.words)
+        XCTAssertEqual(statement.bank, "Scotiabank")
+        XCTAssertEqual(statement.accountNumber, "9012")
+        XCTAssertEqual(statement.lines.map(\.date), [Day(2024, 12, 16), Day(2025, 1, 2)])
+        XCTAssertEqual(statement.lines.map(\.amount), [25, -1000])
+        XCTAssertEqual(statement.lines.map(\.name), ["Point of sale purchase MAPLE GROCER", "Payroll dep."])
+        XCTAssertEqual(statement.warnings, [])
+    }
+
+    func testScotiabankCreditCardIsRefused() {
+        var page = Page()
+        page.line(20, (40, "Scotiabank Example Visa"))
+        page.line(40, (40, "Dec 20"), (100, "Dec 21"), (160, "MAPLE GROCER"), (-560, "25.00"))
+        XCTAssertThrowsError(try StatementParser.parse(page.words)) { XCTAssertTrue("\($0.localizedDescription)".contains("credit card")) }
+    }
+
     func testOtherFilesAreRefused() {
         var page = Page()
         page.line(20, (40, "Some other bank"))
