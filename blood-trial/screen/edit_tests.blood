@@ -558,6 +558,53 @@ test "the list stays where it is, so the second click of a double click opens th
     }
 }
 
+test "a line above the page comes and goes without moving the list, so a double click that takes it away opens one transaction" {
+    let b = stocked()?
+    for i in 0u64..12 { let _ = b.add_transaction(ledger.NewTransaction { account: CHECKING, day: day("2026-12-22"), name: "Item $i", flow: .Outflow, amount: amount("1") })? }
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        let top = list_top(d)
+        let warning = main_id().child("warning")
+        let notice = main_id().child("notice")
+        // An edit is refused after the user has turned to another transaction and closed that too.
+        click(mut d, row_id(0))
+        retype(mut d, row_field("name"), "")
+        assert d.click(row_button("save")) && d.click(row_id(1)) && d.click(row_button("cancel"))
+        answer_all(mut d)
+        assert d.text(warning) == .Some("Your change was not made. Type a name.") && d.state.row_form.was is .None
+        assert top > 0.0 && list_top(d) == top
+
+        // The first click takes the warning away. The second lands on the same transaction.
+        let .Some(row) = d.scene.rect_of(row_id(7)) else { assert false; return }
+        let x = row.x + 200.0
+        let y = row.y + row.h * 0.5
+        d.send(.Move { x, y })
+        for _ in 0u64..2 {
+            d.send(.Down { x, y })
+            d.send(.Up { x, y })
+            answer_all(mut d)
+            assert d.state.row_form.fields.name == "Item 5" && d.text(warning) is .None && list_top(d) == top
+        }
+
+        // A notice the same, alone, with a warning, and over an edit.
+        click(mut d, row_button("cancel"))
+        tell(mut d, .Answered(.Refused { request: .Show { account: .Some(CHECKING) }, why: .Unavailable { detail: "The disk is gone." } }))
+        assert d.text(notice) == .Some("The disk is gone.") && list_top(d) == top
+        d.state.warning = "Your change was not made. Type a name."
+        d.step()
+        assert d.text(warning) is .Some(_) && d.text(notice) is .Some(_) && list_top(d) == top
+        click(mut d, row_id(3))
+        d.state.warning = "Your change was not made. Type a name."
+        d.step()
+        assert d.state.row_form.was is .Some(_) && d.text(warning) is .Some(_) && d.text(notice) is .Some(_) && list_top(d) == top
+
+        // With a mistake in the edit as well there is no plot left to give: the list moves by that one line.
+        d.state.row_form.fields.error = "Why not"
+        d.step()
+        assert d.text(row_form_id().child("error")) is .Some(_) && list_top(d) == top + ERROR_HEIGHT
+    }
+}
+
 test "clicking the transaction being edited keeps what was typed" {
     provide { ledger.Ledger.Memory(stocked()?) } {
         let d = opened_desk()

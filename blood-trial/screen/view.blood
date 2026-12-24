@@ -8,10 +8,12 @@ priv const CHART_HEIGHT: f32 = 170.0
 /// The line of days under the plot, with its gap.
 priv const CHART_DAYS: f32 = 20.0
 /// The least heights of the form for a new transaction and of the one that edits, and what a line saying
-/// what is wrong adds to either.
+/// what is wrong adds to either, or to the top of the page.
 priv const ENTRY_HEIGHT: f32 = 54.0
 priv const EDIT_HEIGHT: f32 = 128.0
 priv const ERROR_HEIGHT: f32 = 32.0
+/// The plot is never lower than this, whatever stands above and below it.
+priv const PLOT_LEAST: f32 = 32.0
 
 /// Where things are, for focus and for tests.
 pub fn side_id() -> ui.Id { ui.key("root").child("side") }
@@ -224,13 +226,15 @@ priv fn account_page(s: State, statement: ledger.Statement, k: Look, mut v: ui.V
     transactions(s, statement, matching, k, mut v)
 }
 
-/// The plot gives up the room that a form or its error takes. The list then never moves, and the second click of a
-/// double click cannot open a different transaction from the first.
+/// The plot gives up the room that a form, its error, or a line above the page takes. The list then never moves,
+/// and the second click of a double click cannot open a different transaction from the first, whose click took
+/// such a line away. Text long enough to wrap still moves it, and so do all four at once: the plot keeps `PLOT_LEAST`.
 priv fn chart_height(s: State) -> f32 {
     let editing = s.row_form.was is .Some(_)
     // The question has room for its error.
     let wrong = if editing { !s.row_form.deleting && !s.row_form.fields.error.is_empty() } else { !s.entry_form.error.is_empty() }
-    CHART_HEIGHT - (if editing { EDIT_HEIGHT - ENTRY_HEIGHT } else { 0.0 }) - (if wrong { ERROR_HEIGHT } else { 0.0 })
+    let lines = (if wrong { 1.0 } else { 0.0 }) + (if s.notice.is_empty() { 0.0 } else { 1.0 }) + (if s.warning.is_empty() { 0.0 } else { 1.0 })
+    std.f32.max(CHART_HEIGHT - (if editing { EDIT_HEIGHT - ENTRY_HEIGHT } else { 0.0 }) - lines * ERROR_HEIGHT, PLOT_LEAST)
 }
 
 /// How many transactions are dated after today, which the balance counts and the chart does not.

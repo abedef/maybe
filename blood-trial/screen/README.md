@@ -33,8 +33,10 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - Going to another account, or clicking another transaction, drops an edit without asking. Clicking the one
   being edited does not.
 - The chart is lower while a transaction is edited, by as much as that form is taller, and the same for a line
-  saying what is wrong. So **the list never moves under the pointer**: before, the second click of a double
-  click opened a different transaction. Only a notice above the page, or text long enough to wrap, still moves it.
+  saying what is wrong and for a notice or warning above the page. So **the list does not move under the
+  pointer**: before, the second click of a double click opened a different transaction, also when the first
+  click took a warning away. Two things still move it: text long enough to wrap onto a second line, and a
+  notice, a warning and a mistake in an edit all at once, when the plot is at its least height of 32.
 - The filter and the number of rows shown stay as they were. A transaction that no longer matches the
   filter once saved leaves the list.
 - The refresh every minute never touches a form. A form also makes its account the selected one, so a
@@ -60,4 +62,4 @@ input -> Msg -> update(state) -> state.outbox: [ledger.Request]
 - An empty field draws its hint in the field's own colour, so `field_style` picks a faint one.
 - Amounts are typed as plain digits with at most two decimals; `1,234.56` is refused rather than guessed at.
 
-43 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.
+47 tests: `screen_tests.blood`, and `edit_tests.blood` for editing and deleting.
