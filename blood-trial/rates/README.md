@@ -19,15 +19,15 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
 
 | File | Holds |
 |---|---|
-| `rate.blood` | `Rate`: positive, at most 13 significant digits; `convert` |
+| `rate.blood` | `Rate`: positive, at most 13 significant digits; `is_quotable`; `convert` |
 | `quote.blood` | `Quote`, `Pair`, `Refusal`, the `Quotes` store and `Quotes.Memory` |
 | `sqlite.blood` | `Quotes.Sqlite` and `migrations` (version 700, table `rate_quotes`) |
 | `rates.blood` | `Answer`, the `Rates` service and its rules, `Rates.Over(pivot)` |
 | `convert.blood` | `convert` for one amount, `convert_series` for a daily series |
-| `import.blood` | the `Source` service, `Source.Memory`, `import` |
+| `import.blood` | the `Source` service, `Source.Memory`, `import`, waiting for a busy source |
 | `adapters.blood` | the ported packages' rate services on top of `Rates`, and `Gaps` |
 | `currencies.blood`, `currencies_data.blood` | `AllCurrencies`: all 179 currencies, compiled in. The data is written by `tools/currencies.rb` |
-| `frankfurter/` | `Frankfurter`, a `Source` over HTTPS, and a small program to try it by hand |
+| `frankfurter/` | `Frankfurter`, a `Source` over HTTPS, and a small program to try it by hand (`run`, `explain`) |
 
 ## Rules
 
@@ -38,7 +38,12 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
   pivot (EUR) if that is from a later day. On the same day the pair's own goes first. A cross is as
   old as the older of its two quotes. Nothing after the day is ever looked at.
 - **Carrying forward** has no limit, but the answer says how old it is. `answer.within(7)` turns
-  anything older into `.Missing`.
+  anything older into `.Missing`. An age of more days than an `i64` counts is `std.i64.MAX`.
+- **Days.** `Rates.rate` answers for any day at all. `Rates.daily`, and so `convert_series` and
+  `quotes_into`, are refused with `Refusal.BadDay` when a day of the range lies outside `FIRST_DAY` to
+  `LAST_DAY` (1900 to 2199, the days the ledger accepts), also for a currency against itself: an answer
+  never has more than 300 years of days. A range whose last day is before its first is empty, not
+  refused. Quotes are stored only for days within the same bounds.
 - **Missing is `.Missing`**, never 1.
 - **Rounding.** A quote is kept exactly. An inverse is 1 divided by the quote; a cross is one quote
   (or inverse) divided by the other. Divisions are done to 28 decimal places and the result is
@@ -47,6 +52,10 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
   ledger's 4 places. There and back again is off by at most `0.00005 x rate back + 0.00005` plus
   about 1.1e-12 of the amount.
 - **Bounds.** A quote lies between 0.00000001 and 100,000,000, so that every cross keeps its 13 digits.
+  An inverse stays within these bounds, but a cross may leave them by a factor of up to 100,000,000:
+  it is still an answer, `Rate.is_quotable` says it is not a quote, and typing it back in
+  (`Rates.enter`) or storing it (`Quotes.put`) is refused with `Refusal.Unquotable`, in both stores,
+  leaving them unchanged. Zero and negative rates are refused everywhere (`BadRate.OutOfBounds`).
 - **Typed rates** (`Rates.enter`) replace what was there; importing never replaces them;
   `Rates.forget` takes one back, and the next import fetches that day again.
 - **Importing** stores only what the source says: a gap has no row, and reading carries over it. It
@@ -54,6 +63,13 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
   sources revise), 366 days at a time, each stored before the next is asked for. Doing it again changes nothing
   unless the source changed its mind. A currency the source does not know is listed in
   `Report.unserved`.
+- **A busy source** (`SourceError.Busy`, status 429) is waited for and asked again: for as long as it
+  says (`Retry-After`), or 60 seconds when it does not say, at most 3 times for one request. After
+  that, or when it asks for more than 300 seconds, the import fails with `Busy` and keeps the years
+  it has; doing it again continues from there. The wait is `std.sys.Clock.sleep`, so `import` needs
+  `std.sys.Clock` and a test's clock (`std.sys.Clock.Test`) does not really wait. `Report.requests`
+  counts the refused requests too, and `Report.waited` the seconds. Only requests for rates are
+  repeated, not the list of currencies.
 
 ## The source
 
@@ -62,6 +78,27 @@ provide { rates.AllCurrencies, rates.Quotes.Sqlite, balance.Calendar.Utc, rates.
 ZMK). Things to know: its v1 is marked deprecated; one unknown currency fails a whole request with status 422, so the importer
 asks what is served first; today's rate is there but changes during the day; its blended rate is not
 the ECB's reference rate (1.0692 against 1.0678 dollars on 2026-12-23).
+
+**It limits old ranges.** Ranges that start before 2021 are limited to 10 requests a minute for one
+address (its own message, seen on the Mac on 2026-12-24 during a 2015 to 2026 import, which takes 12
+requests). The importer waits and asks again (see Rules), so that import now takes a minute longer
+instead of failing. The limit could not be provoked again from the cloud machine (60 old ranges in
+under a minute were all answered, probably because requests leave it from many addresses), so
+`recorded/rate_limited.json` is the body rebuilt from the message that was seen, in the form of the
+recorded 422, and not a byte-for-byte recording; whether the server sends `Retry-After` is not known.
+
+**It revises its rates, and not only the last week's.** The recording `recorded/rates.json` was
+fetched again a few hours later on 2026-12-24: 21 of its 31 rates had changed. Twenty changed by
+about 0.001% to 0.01% (the last digit), on every day from the 17th to the 24th; bitcoin on the 23rd
+changed by 1.41% (0.000023323 to 0.000022994), a day for which few of its sources had reported yet.
+The rates of 2026-12-10 had not changed between two fetches hours apart. The reason is the blend:
+`/v2/providers` lists 133 sources, and some deliver daily rates late (on 2026-12-24 FBIL had reached
+the 17th and FRED, which publishes weekly, the 18th) or a month at a time (HKMA, SBP and BOU had
+reached 2026-11-30). When such a source reports, the blended rate of each day it covers changes. So
+a day can change weeks later, by a little; `SETTLING_DAYS` (7) asks again only for the last week,
+and the 17th, which changed, was already outside it. `Order { refresh: true }` asks again for
+everything in a range. No test depends on live values: all of them read `recorded/`, and none uses
+the network.
 
     blood build rates.frankfurter.main -o /tmp/fetch-rates
     /tmp/fetch-rates /tmp/rates.db 2025-12-01 2026-12-24 USD GBP JPY BTC
@@ -96,6 +133,9 @@ today's rate, as Rails does; that is decided inside it.
 | USD to EUR and EUR to USD are unrelated rows; no inverses, no crosses | One row, both derived |
 | The end day is clamped to today in New York | Clamped to `balance.Calendar`'s today (UTC) |
 | No rates by hand | `Rates.enter` |
+| A rate of zero or less is valid and saved (`ExchangeRate` validates presence only, and the column has no check) | Refused: `BadRate.OutOfBounds` when read, `Unreadable` from a source |
+| Any rate, any day | A quote lies within the bounds and between 1900 and 2199 |
+| A request that breaks off is made again twice, 50 ms apart (Faraday's retry in `Provider::Synth`); nothing waits for a rate limit (read in the code, not run) | A busy source is waited for and asked again, 3 times at most. A request that breaks off is not repeated here: wrap the client in `http.Client.Retry` |
 
 ## Tests
 
@@ -132,5 +172,15 @@ faults) caught 53; the last, storing currencies nobody asked for, was caught onc
 9. **Speed is not measured.** One lookup is up to three indexed queries. For a calculator that asks thousands of
    times, load `quotes_into` once and give it to the package's own `Memory` layer.
 
-Open questions: whether a carried rate should have an age limit in reports, and whether to prefer the ECB's own
-rates (`&providers=ECB`, fewer currencies, no weekends) to the blended ones.
+Open questions, recorded here and not decided:
+
+- Whether a carried rate should have an age limit in reports.
+- Whether to prefer the ECB's own rates (`&providers=ECB`, fewer currencies, no weekends) to the blended ones.
+  The ECB's are not revised; the blended ones are (see The source).
+- **Rates of zero or less.** Rails accepts them: on 2026-12-24 the running app said `valid?` and saved
+  `ExchangeRate` rows with rates 0 and -1.5 (`bin/dx rails`, test database, rolled back). The port refuses
+  them, because a rate must have an inverse and a conversion at zero or below is never meant. If data is
+  ever brought over from a Rails database, such rows would have to be left out or the rule changed. Which,
+  is for the product to decide.
+- How far back to ask again for revised rates (`SETTLING_DAYS`): a week misses the late sources, a longer
+  span costs no more requests but rewrites more rows.
