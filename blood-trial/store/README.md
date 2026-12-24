@@ -45,15 +45,17 @@ Files: `materialize.blood` (the steps), `ledger.blood` (loading), `holdings.bloo
 
 ### Tests
 
-- `materialize_fixture_tests.blood`: 342 accounts and 469 syncs run by Rails. After each sync every
-  column of every row of both tables is compared as text, generated columns included, with which rows
-  were kept, which were written and whether the account was: 2,528 balances, 3,482 holdings, 79,811 values,
-  all pinned. An account next door and all other tables must not change; a failed sync must leave
+- `materialize_fixture_tests.blood`: 581 accounts and 917 syncs run by Rails, in two files. After each
+  sync every column of every row of both tables is compared as text, generated columns included, with
+  which rows were kept, which were written and whether the account was: 5,681 balances, 8,421 holdings,
+  183,724 values, all pinned. `materialize_edges.json` (239 of the accounts) came later, from a review:
+  spelling and blankness of codes and names, prices no day uses, rounding ties, long rates, extreme
+  amounts, leap days and year ends, up to four syncs in a row. An account next door and all other tables must not change; a failed sync must leave
   nothing behind. Also the 4 cases of the Ruby tests, and a comparison of `schema.blood` with what
   Postgres says of the Rails tables: 104 columns, their types, defaults and generated expressions,
   unique indexes and foreign keys.
-- Four cases are refused here and not by Rails; they are listed with reasons, and must fail as listed
-  and change nothing (differences 1 and 2).
+- Five cases are refused here and not by Rails; they are listed with reasons, and must fail as listed
+  and change nothing (differences 1, 2 and 9).
 - `materialize_tests.blood`: what each failure carries, the number of statements, a sync inside a
   caller's transaction, ties, and three laws over generated ledgers: a forward sync does not depend on
   what was saved before and repeats exactly; after it the account equals its newest balance and nothing
@@ -65,8 +67,10 @@ Files: `materialize.blood` (the steps), `ledger.blood` (loading), `holdings.bloo
 ### Differences from Ruby
 
 1. **Rates of zero or less are refused** (`UnusableRate`) where Rails multiplies by them: `balance.Rate`
-   must be positive and `money.Rate` not negative. A zero rate for a price is used, as in Rails. Only the
-   rates a sync needs are read.
+   must be positive and `money.Rate` not negative. A zero rate for a price is used, as in Rails. Only
+   stored rates between a currency of the ledger and the account's, on the days in question, are read;
+   but a bad rate of today for a trade or holding whose price is hidden by a market price still stops the
+   sync, where Rails never looks at it.
 2. **Every trade's currency is checked**, also when a market price hides the trade's own.
 3. **No rate or price is fetched** from a provider, and no market data import runs first.
 4. **`created_at` of a new row is `now`**, like its `updated_at`. Rails leaves it to Postgres's clock. The
@@ -77,6 +81,11 @@ Files: `materialize.blood` (the steps), `ledger.blood` (loading), `holdings.bloo
 7. **`materialize`**, for given rows, does not check the account's name; the others do, as `update!` does.
 8. An overflow while adding up (beyond 28 digits) is `std.Overflow`; one in a column is
    `sql.Error.Decode`, Postgres's 22003. Rails has one error for both.
+9. **A rate with more than 28 significant digits** is `sql.Error.Decode`: `decimal.Decimal` cannot hold it
+   and nothing here rounds what it reads. `exchange_rates.rate` has no limit, and Rails uses every digit.
+10. **Of what `account.update!` validates only the name and the currency are checked** (not NULL, not
+    white space alone). Rails also refuses to save a forward sync of an account whose `accountable_id` is
+    NULL or whose `status` is not one of the four it knows.
 
 The surprises in the Ruby itself, all reproduced, are in the specification: foreign holdings counted
 twice, reverse syncs that feed on their own output, stale holdings that no sync removes.
@@ -118,12 +127,13 @@ rows arrive with those of `balance` and `holding`).
 | `blood lint store` | 0 findings |
 | `blood lint --dead store` | 2, the two `bench_*` functions; everything else is used by tests only, since no app calls this package yet |
 | `blood map --smells store` | Highest complexity 8, `calculate_holdings` |
-| `blood test store --guard`, `--asan`, `--release` | 49 passed each |
+| `blood test store --guard`, `--asan`, `--release` | 51 passed each |
 | `blood test store/materialize_tests.blood --seeds 0:60` | the three laws pass |
 | `blood test store --slowest 5` | The three oracle tests, 15 to 18 s each on a machine with a load of 65; all 342 cases took about 10 s together on a quieter one. They are split because the runner stops a test at 60 s (30 s with `--release`) |
 | `blood bench store` | The two codec benchmarks, unchanged. The sync itself waits on Postgres; its time is above |
 
-Mutation check: 44 one-line changes to `materialize.blood`, `ledger.blood` and `holdings.blood` (each
+Mutation check: 104 one-line changes to `materialize.blood`, `ledger.blood`, `holdings.blood`,
+`balances.blood`, `accounts.blood` and `schema.blood` (each
 condition, sort order, `SET` line, purge bound and rate or price lookup). Every one fails at least one test.
 
 # The Postgres layer
@@ -206,7 +216,7 @@ Two conventions the caller must know:
 
 ```sh
 export DATABASE_URL='postgres://postgres:postgres@127.0.0.1:15708/blood_dev'
-blood test store            # 49 tests; run it from `bin/dx test`, or after `eval "$(bin/dx env)"`
+blood test store            # 51 tests; run it from `bin/dx test`, or after `eval "$(bin/dx env)"`
 blood lint store            # ok: 0 lint findings
 blood bench store           # two codec benchmarks
 ```

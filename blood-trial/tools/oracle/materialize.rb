@@ -1,7 +1,7 @@
 # Reference data for the materializers of the Blood `store` package, produced by the real Ruby code.
 #
 #   bin/dx oracle test/models/balance/materializer_test.rb test/models/holding/materializer_test.rb   # once: loads the schema
-#   bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb           # writes materialize_oracle.json and materialize_schema.json
+#   bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb           # writes materialize_oracle.json, materialize_edges.json and materialize_schema.json
 #   bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb verify    # runs materialize.json (from the Ruby tests) through Rails
 #
 # A case is an account with its ledger and the rows already saved for it, and one or more syncs.
@@ -409,6 +409,172 @@ class MaterializeOracle
     end
   end
 
+  # --- edges the first set leaves out ----------------------------------------
+
+  # These go to `materialize_edges.json`; the format is the same.
+  def edges
+    buy = [ opening(-3, "1000"), trade("A", -2, "4", "10") ]
+    cash = [ opening(-2, "100"), txn(-1, "40") ]
+
+    # Text the account row may hold: what counts as blank, and how codes are spelled
+    { "empty" => "", "tab" => "\t\n", "nbsp" => "\u00a0", "ideographic" => "\u3000 ", "nel" => "\u0085", "narrow" => "\u202f\u2009" }.each do |n, name|
+      define "edge-name-#{n}", "a name of nothing but white space is blank (#{n})", "Depository", account: { name: }, entries: cash
+    end
+    define "edge-name-zero-width", "a zero-width space is not white space", "Depository", account: { name: "\u200b" }, entries: cash
+    define "edge-name-mixed", "a letter between spaces", "Depository", account: { name: "\u00a0a\u3000" }, entries: cash
+    define "edge-name-nbsp-linked", "a blank name does not matter to a linked account", "Depository", linked: true, account: { name: "\u00a0" }, entries: [ current(0, "100") ]
+    [ "", "  ", "\u00a0" ].each_with_index do |code, i|
+      define "edge-currency-blank-#{i}", "a blank currency and nothing to convert: the account cannot be saved", "Depository", currency: code, balance: "3"
+      define "edge-currency-blank-linked-#{i}", "the same linked: it is not saved", "Depository", currency: code, linked: true, balance: "3"
+      define "edge-currency-blank-entries-#{i}", "the same with entries: no such currency", "Depository", currency: code, entries: [ txn(-1, "5") ]
+    end
+    define "edge-currency-mixed-case", "an account in Usd, an entry in uSD, a holding in usD", currency: "Usd", entries: [ opening(-3, "1000", "uSD"), trade("A", -2, "4", "10", "USd") ], holdings: [ held("A", -1, "4", "9", "usD") ]
+    define "edge-currency-mixed-case-linked", "the same going back", linked: true, currency: "Usd", entries: [ current(0, "1000", "uSD"), trade("A", -2, "4", "10", "USd") ], holdings: [ held("A", 0, "4", "9", "usD") ]
+    [ "%", "U_D", "US", "USD ", "USDD", "'; --", "{USD}", "US,EUR" ].each_with_index do |code, i|
+      define "edge-code-#{i}", "a code that is none: #{code.inspect}", "Depository", entries: [ opening(-1, "100"), txn(0, "10", code) ]
+      define "edge-code-rate-#{i}", "a rate filed under it is nobody's: #{code.inspect}", "Depository", entries: [ opening(-1, "100"), txn(0, "10", "EUR") ], exchange_rates: [ rate(code, "USD", 0, "3"), rate("EUR", code, 0, "5") ]
+    end
+    define "edge-code-lowercase-price", "market prices and trades in small letters", entries: [ opening(-3, "1000"), trade("A", -2, "4", "10", "USD", price_currency: "eur") ], prices: [ price("A", 0, "12", "gbp") ], exchange_rates: [ rate("EUR", "USD", 0, "1.1"), rate("GBP", "USD", 0, "1.3") ]
+
+    # Prices no day uses
+    define "edge-price-today-linked", "going back, today's market price is not looked at, nor its currency", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "4", "12") ], prices: [ price("A", 0, "9", "ZZZ"), price("A", -1, "11") ]
+    define "edge-price-today-linked-no-holding", "the same without a holding today", linked: true, entries: buy + [ current(0, "900") ], prices: [ price("A", 0, "9", "ZZZ") ]
+    define "edge-price-today-linked-rate", "nor its rate", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "4", "12") ], prices: [ price("A", 0, "9", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "-1") ]
+    define "edge-price-yesterday-linked", "yesterday's is", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "4", "12") ], prices: [ price("A", -1, "9", "ZZZ") ]
+    define "edge-price-first-day", "the first day covered", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "4", "12") ], prices: [ price("A", -4, "9", "ZZZ") ]
+    define "edge-price-before-first-day", "and the day before that", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "4", "12") ], prices: [ price("A", -5, "9", "ZZZ") ]
+    define "edge-price-tomorrow", "and tomorrow", entries: buy, prices: [ price("A", 1, "9", "ZZZ") ]
+    define "edge-price-untraded", "a price of a security the account does not have", entries: buy + [ trade("B", -1, "1", "1") ], prices: [ price("B", -1, "3") ], syncs: [ {}, { remove_entries: [ 2 ], prices: [ price("B", 0, "9", "ZZZ") ] } ]
+
+    # Rounding: ties go away from zero, once per product
+    %w[0.0001 -0.0001 0.0003 -0.0003 2.0001 -2.0001 1000000.0001].each_with_index do |amount, i|
+      define "edge-round-entry-#{i}", "#{amount} at a half", "Depository", entries: [ opening(-2, "1"), txn(-1, amount, "EUR") ], exchange_rates: [ rate("EUR", "USD", -1, "0.5") ]
+      define "edge-round-entry-below-#{i}", "#{amount} just under a half", "CreditCard", entries: [ opening(-2, "1"), txn(-1, amount, "EUR") ], exchange_rates: [ rate("EUR", "USD", -1, "0.49999999999999999999") ]
+    end
+    define "edge-round-price-then-amount", "a price is rounded before it is multiplied", entries: [ trade("A", -1, "10000", "0.0001", "USD", price_currency: "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "0.5") ]
+    define "edge-round-price-to-zero", "a price that rounds to nothing", entries: [ trade("A", -1, "10000", "0.0001", "USD", price_currency: "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "0.4999") ]
+    define "edge-round-many", "many small foreign entries, each rounded alone", "Depository", entries: [ opening(-2, "1") ] + Array.new(9) { |i| txn(-1, i.even? ? "0.0001" : "-0.0001", "EUR") } + [ txn(-1, "0.0005", "EUR") ], exchange_rates: [ rate("EUR", "USD", -1, "0.5") ]
+    define "edge-round-holding", "a foreign holding counted in the balance", linked: true, entries: [ current(0, "10") ], holdings: [ held("A", 0, "1", "0.0001", "EUR"), held("B", 0, "-1", "0.0003", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "0.5") ]
+    define "edge-rate-tiny", "a rate of a hundred-millionth", "Depository", entries: [ opening(-1, "1"), txn(0, "123456789012.3456", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "0.00000001") ]
+    define "edge-rate-huge", "a rate of a hundred million", "Loan", entries: [ opening(-1, "1"), txn(0, "-0.0001", "EUR"), txn(0, "123.4567", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "100000000.00000001") ]
+    define "edge-rate-28-digits", "as many digits as a decimal here holds", "Depository", entries: [ opening(-1, "1"), txn(0, "12345678901.2345", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "1.234567890123456789012345678") ]
+    define "edge-rate-40-digits", "a rate with more digits than a decimal here holds", "Depository", entries: [ opening(-1, "1"), txn(0, "3", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "0.3333333333333333333333333333333333333333") ]
+
+    # Nothing, and next to nothing
+    define "edge-zero-amounts", "entries of zero are outflows of zero", entries: [ opening(-3, "0"), txn(-2, "0"), trade("A", -1, "0", "10"), trade("B", -1, "3", "0") ]
+    define "edge-zero-price", "a market price of zero is a price", entries: buy, prices: [ price("A", -1, "0") ]
+    define "edge-zero-qty-holding", "a bank that reports zero shares", linked: true, entries: buy + [ current(0, "900") ], holdings: [ held("A", 0, "0", "12") ]
+    define "edge-only-opening", "an opening anchor alone, years ago to the day", "Depository", entries: [ opening(-365, "12.3456") ]
+    define "edge-only-recon", "a reconciliation alone", entries: [ recon(-2, "12.3456") ]
+    define "edge-only-current-forward", "a current anchor alone on an account that is not linked", "Property", entries: [ current(-1, "12.3456") ]
+    define "edge-only-future", "one entry tomorrow", "Depository", entries: [ txn(1, "5") ]
+    define "edge-only-future-linked", "the same linked", "Depository", linked: true, balance: "9", entries: [ txn(1, "5") ]
+    define "edge-only-far-future-linked", "one entry next week, linked: the account opens after today", linked: true, balance: "9", entries: [ trade("A", 7, "1", "5") ], holdings: [ held("A", 0, "1", "5") ], balances: [ saved(-1), saved(9) ]
+    define "edge-no-entries-linked-holdings", "linked with holdings and no entries", linked: true, balance: "500", holdings: [ held("A", 0, "3", "50"), held("B", -5, "2", "7"), held("C", 4, "1", "9") ]
+    define "edge-holding-future-only-linked", "the newest holding counts as today's, even one after today", linked: true, balance: "500", entries: [ trade("A", -2, "1", "9") ], holdings: [ held("A", 3, "8", "10"), held("A", -1, "2", "9") ]
+
+    define "edge-no-entries-linked-foreign", "foreign holdings and no entries, linked: converted at their own day's rate", linked: true, balance: "500", holdings: [ held("A", 0, "3", "50", "EUR"), held("A", -1, "3", "40", "EUR") ], exchange_rates: [ rate("EUR", "USD", 0, "1.5"), rate("EUR", "USD", -1, "3") ]
+    define "edge-no-entries-linked-bad-currency", "holdings and no entries in an account whose currency does not exist", linked: true, currency: "ZZZ", balance: "500", holdings: [ held("A", 0, "3", "50") ]
+    define "edge-rate-to-itself", "a rate from a currency to itself is not looked at", entries: buy + [ txn(-1, "5") ], exchange_rates: [ rate("USD", "USD", -1, "-1"), rate("USD", "USD", 0, "0") ]
+    { "from" => [ "eur", "USD" ], "to" => [ "EUR", "usd" ] }.each do |side, (from, to)|
+      define "edge-rate-lowercase-#{side}", "a rate filed in small letters (#{side}) is not found, for entries or for prices", entries: buy + [ txn(-1, "5", "EUR") ], prices: [ price("A", -1, "9", "EUR") ], exchange_rates: [ rate(from, to, -1, "3"), rate(from, to, 0, "3") ]
+      define "edge-rate-lowercase-#{side}-bad", "nor does it matter that it is a bad one (#{side})", entries: buy + [ txn(-1, "5", "EUR") ], prices: [ price("A", -1, "9", "EUR") ], exchange_rates: [ rate(from, to, -1, "0"), rate(from, to, 0, "-3") ]
+    end
+
+    # Anchors
+    define "edge-open-and-current-same-day", "opened and current on one day", linked: true, entries: [ opening(-1, "300"), current(-1, "500"), txn(-1, "20") ]
+    define "edge-current-in-future", "a current anchor ahead of today", linked: true, entries: [ current(2, "500"), txn(1, "20"), trade("A", -1, "2", "10") ]
+    define "edge-current-in-past", "a current anchor days old, with entries since", linked: true, entries: [ current(-3, "500"), txn(-1, "20"), txn(-5, "7") ], balances: [ saved(-2), saved(-3) ]
+    define "edge-opening-after-entries-linked", "entries before the opening anchor", "CreditCard", linked: true, entries: [ txn(-6, "20"), opening(-3, "100"), txn(-2, "5"), current(0, "105") ]
+    define "edge-recon-and-flows", "a reconciliation on a day with entries", entries: [ opening(-4, "1000"), recon(-2, "2500"), txn(-2, "30"), txn(-2, "-4.5"), trade("A", -2, "5", "20"), txn(-1, "1") ]
+    KINDS.each do |kind|
+      define "edge-recon-foreign-#{kind.downcase}", "a foreign reconciliation on a day with foreign entries: #{kind}", kind, entries: [ opening(-3, "1000"), recon(-1, "2500", "GBP"), txn(-1, "30", "EUR"), txn(-1, "-4.5", "GBP") ], exchange_rates: [ rate("GBP", "USD", -1, "1.33335"), rate("EUR", "USD", -1, "1.08885"), rate("GBP", "USD", 0, "9") ]
+    end
+
+    # Very large, and signs
+    define "edge-large", "the largest amount a column holds", "Depository", entries: [ opening(-2, "999999999999999.9999"), txn(-1, "0.0001") ]
+    define "edge-large-negative", "and the smallest", "Loan", entries: [ opening(-2, "-999999999999999.9999"), txn(-1, "0.0001") ]
+    define "edge-large-cancels", "two large entries that cancel out in the balance but not in the columns", "Depository", entries: [ opening(-2, "0"), txn(-1, "900000000000000"), txn(-1, "-900000000000000") ]
+    define "edge-large-column", "a day's outflows too large for their column", "Depository", entries: [ opening(-2, "0"), txn(-1, "900000000000000"), txn(-1, "900000000000000"), txn(-1, "-900000000000000"), txn(-1, "-900000000000000") ], balances: [ saved(-1) ]
+    define "edge-large-times-small", "many shares of little worth", entries: [ trade("A", -1, "999999999999999.9999", "0.0001") ]
+    define "edge-short", "a short sale bought back", entries: [ opening(-5, "100"), trade("A", -4, "-3", "10"), trade("A", -2, "5", "8"), trade("A", -1, "-2", "9") ], prices: [ price("A", -3, "11") ]
+
+    # Calendar: today moved to a leap day, a month end and a new year
+    { "leap" => 624, "after-leap" => 625, "new-year" => 200, "month-end" => 76 }.each do |n, d|
+      ledger = [ opening(d - 3, "1000"), trade("A", d - 1, "4", "10"), txn(d, "5", "EUR") ]
+      rates = [ rate("EUR", "USD", d, "1.5"), rate("EUR", "USD", d - 1, "7") ]
+      define "edge-day-#{n}", "forward over #{TODAY + d}", entries: ledger, exchange_rates: rates, balances: [ saved(d - 4), saved(d + 1) ], syncs: [ { days_later: d }, { days_later: d + 1 } ]
+      define "edge-day-#{n}-linked", "and back", linked: true, balance: "950", entries: ledger, exchange_rates: rates, holdings: [ held("A", d, "4", "11") ], syncs: [ { days_later: d }, { days_later: d + 1 } ]
+    end
+
+    # More of one sync after another
+    define "seq-edge-earlier-today", "the clock set back a day", entries: buy, syncs: [ {}, { days_later: -1 } ]
+    define "seq-edge-earlier-today-linked", "the same linked", linked: true, balance: "900", entries: buy, holdings: [ held("A", 0, "4", "12") ], syncs: [ {}, { days_later: -1 } ]
+    define "seq-edge-back-and-forth", "linked, unlinked and linked again", balance: "900", entries: buy + [ txn(-1, "3") ], syncs: [ { linked: true }, { linked: false }, { linked: true }, { linked: false } ]
+    define "seq-edge-first-entry-removed", "the first entry removed: the days before go", entries: [ txn(-6, "5") ] + buy.drop(1), syncs: [ {}, { remove_entries: [ 0 ] } ]
+    define "seq-edge-first-entry-removed-linked", "the same linked: the balances go, the holdings stay", linked: true, balance: "900", entries: [ txn(-6, "5") ] + buy.drop(1), holdings: [ held("A", 0, "4", "12") ], syncs: [ {}, { remove_entries: [ 0 ] } ]
+    define "seq-edge-currency-case", "the account's currency respelled: every row doubles", entries: buy, syncs: [ {}, { currency: "usd" } ]
+  end
+
+  # Wider than `random`: more currencies and spellings, long rates, zeros and extremes, days around
+  # month ends, and up to four syncs. What Postgres would decide stays out: two valuations on a day,
+  # and a reverse sync over holdings of one security and day in two currencies.
+  def random_edges(count, base)
+    codes = %w[USD USD EUR GBP JPY KWD CHF usd eur Gbp]
+    count.times do |i|
+      r = Random.new(base + i)
+      linked = r.rand(2).zero?
+      foreign = r.rand(3).zero?
+      shift = [ 0, 0, 15, 16, 199, 200, 624, 625 ].sample(random: r)
+      at = ->(range) { shift + r.rand(range) }
+      size = lambda do
+        case r.rand(8)
+        when 0 then "0"
+        when 1 then "0.000#{r.rand(1..9)}"
+        when 2 then num(BigDecimal(r.rand(1..10**15)) / 10_000)
+        else num(BigDecimal(r.rand(1..5_000_000)) / 10_000)
+        end
+      end
+      signed = ->(s) { s != "0" && r.rand(2).zero? ? "-#{s}" : s }
+      type = KINDS.sample(random: r)
+      type = %w[Investment Crypto].sample(random: r) if r.rand(2).zero?
+      currency = %w[USD USD EUR JPY usd].sample(random: r)
+      names = %w[A B C D].first(r.rand(1..4))
+      entry = lambda do |days|
+        case r.rand(6)
+        when 0, 1, 2 then txn(at.(days), signed.(size.()), codes.sample(random: r))
+        when 3 then trade(names.sample(random: r), at.(days), signed.(num(BigDecimal(r.rand(0..300_000)) / 10_000)), size.(), codes.sample(random: r), price_currency: r.rand(2).zero? ? codes.sample(random: r) : nil)
+        when 4 then trade(names.sample(random: r), at.(days), %w[0.5 -0.5 1.5 0.0001].sample(random: r), "0.000#{r.rand(1..9)}")
+        when 5 then recon(at.(days), signed.(size.()), codes.sample(random: r))
+        end
+      end
+      entries = Array.new(r.rand(0..9)) { entry.(-9..2) }
+      entries << opening(at.(-12..-2), signed.(size.()), codes.sample(random: r)) if r.rand(2).zero?
+      entries << current(at.(-2..1), signed.(size.()), codes.sample(random: r)) if r.rand(linked ? 4 : 2) > 0
+      days = []
+      entries.reject! { |e| e[:type] !~ /trade|transaction/ && (days.include?(e[:day]) || !days.push(e[:day])) }
+      prices = names.product((-13..1).to_a).select { r.rand < 0.3 }.map { |n, d| price(n, shift + d, size.(), codes.sample(random: r)) }
+      upper = codes.map(&:upcase).uniq
+      rates = upper.product(upper, (-13..2).to_a).select { |f, t, _| f != t && t == currency.upcase || r.rand < 0.01 && f != t }.select { r.rand < 0.6 }
+        .map { |f, t, d| rate(f, t, shift + d, [ num(BigDecimal(r.rand(1..30_000)) / 10_000), "0.5", num(BigDecimal(r.rand(1..10**14)) / 10**13), "0.00000#{r.rand(1..99)}" ].sample(random: r)) }
+      holdings = names.product([ -14, -6, -2, -1, 0, 1 ]).select { r.rand < 0.3 }.map { |n, d| held(n, shift + d, signed.(num(BigDecimal(r.rand(0..200_000)) / 10_000)), num(BigDecimal(r.rand(0..900_000)) / 10_000), foreign ? codes.sample(random: r) : currency) }
+      balances = [ -16, -7, -1, 0, 1, 4 ].select { r.rand < 0.3 }.map { |d| saved(shift + d, signed.(size.()), r.rand(3).zero? ? "GBP" : currency) }
+      syncs = [ { days_later: shift } ]
+      now_linked = linked
+      # A reverse sync reads the holdings: with foreign ones only a forward sync may follow.
+      r.rand(0..3).times do
+        change = { days_later: shift += r.rand(0..1), entries: [ entry.(-6..0) ].reject { |e| e[:type] == "reconciliation" } }
+        if foreign && now_linked
+          change[:linked] = now_linked = false
+        elsif !foreign && r.rand(4).zero?
+          change[:linked] = now_linked = !now_linked
+        end
+        syncs << change
+      end
+      define format("edge-random-%03d", i), "generated ledger #{i}, wider", type, linked:, currency:, balance: signed.(size.()), cash: size.(), entries:, prices:, exchange_rates: rates, holdings:, balances:, syncs:
+    end
+  end
+
   # --- output ----------------------------------------------------------------
 
   def write
@@ -416,16 +582,26 @@ class MaterializeOracle
     random(90, 6000, linked: false, prefix: "fwd")
     random(90, 7000, linked: true, prefix: "rev")
     random(30, 8000, linked: true, foreign_holdings: true, prefix: "mix")
+    save_cases("materialize_oracle.json")
+    @cases = []
+    edges
+    random_edges(120, 9000)
+    save_cases("materialize_edges.json")
+    save("materialize_schema.json", { "schema_version" => 1, "layer" => "oracle", "generated_by" => GENERATED_BY, "conventions" => "what Postgres says of the tables Rails made (db/schema.rb)" }, tables, "tables")
+  end
+
+  GENERATED_BY = "bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb".freeze
+
+  def save_cases(file)
     header = {
       "schema_version" => 1, "layer" => "oracle",
-      "generated_by" => "bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb",
+      "generated_by" => GENERATED_BY,
       "conventions" => "see spec/materialize.md: days count from today, amounts are Postgres's own text, `origin` is the sync that first saved a row and `written` the last one that wrote it (0: before the first)",
       "balance_columns" => BALANCE_COLUMNS, "holding_columns" => HOLDING_COLUMNS
     }
-    save("materialize_oracle.json", header, @cases)
+    save(file, header, @cases)
     syncs = @cases.flat_map { |c| c["expected"] }
-    puts "#{@cases.size} cases, #{syncs.size} syncs (#{syncs.filter_map { |s| s["error"] }.tally}), #{syncs.sum { |s| s["balances"].size }} balances, #{syncs.sum { |s| s["holdings"].size }} holdings"
-    save("materialize_schema.json", { "schema_version" => 1, "layer" => "oracle", "generated_by" => header["generated_by"], "conventions" => "what Postgres says of the tables Rails made (db/schema.rb)" }, tables, "tables")
+    puts "#{file}: #{@cases.size} cases, #{syncs.size} syncs (#{syncs.filter_map { |s| s["error"] }.tally}), #{syncs.sum { |s| s["balances"].size }} balances, #{syncs.sum { |s| s["holdings"].size }} holdings"
   end
 
   def save(file, header, items, key = "cases")

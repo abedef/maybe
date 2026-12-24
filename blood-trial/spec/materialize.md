@@ -3,8 +3,9 @@
 Source: `app/models/balance/materializer.rb`, `app/models/holding/materializer.rb`,
 `app/models/account/syncer.rb`, and the tables in `db/schema.rb`.
 Fixtures: `fixtures/materialize.json` (4 cases from the Ruby tests), `fixtures/materialize_oracle.json`
-(342 accounts, 469 syncs run by Rails) and `fixtures/materialize_schema.json` (what Postgres says of
-the nine tables Rails made).
+(342 accounts, 469 syncs run by Rails), `fixtures/materialize_edges.json` (239 more accounts, 448
+syncs, in the same format) and `fixtures/materialize_schema.json` (what Postgres says of the nine tables
+Rails made).
 
 A sync recalculates an account's whole history and makes the `holdings` and `balances` tables say it.
 The calculations are `holding.md`, `balance_forward.md` and `balance_reverse.md`; this is what
@@ -53,7 +54,16 @@ Any failure undoes the whole sync, holdings included. The fixtures name them:
 | `numeric_overflow` | `ActiveRecord::RangeError` | a stored or generated column over `numeric(19,4)` |
 | `nil_amount` | `NoMethodError` | reverse, no current anchor and `accounts.balance` NULL |
 | `no_currency`, `not_null` | `ArgumentError`, `NotNullViolation` | `accounts.currency` NULL, with and without entries |
-| `invalid_account` | `RecordInvalid` | forward, and the account's name is blank: `update!` validates even when nothing changes |
+| `invalid_account` | `RecordInvalid` | forward, and the account's name or currency is blank (NULL, empty, or Unicode white space alone): `update!` validates even when nothing changes |
+
+Also seen in Rails, but not in the fixtures: a forward sync fails with `RecordInvalid` when
+`accounts.accountable_id` is NULL ("Accountable must exist") or `status` is unknown, and any sync fails with
+`NoMethodError` when a trade entry has no `trades` row. A valuation entry without its `valuations` row counts
+as a reconciliation.
+
+Going back, today is priced by today's saved holdings only. A market price dated today is never looked at,
+so one in an unknown currency does not matter [`edge-price-today-linked`]; one of yesterday does
+[`edge-price-yesterday-linked`].
 
 An account in an unknown currency with no entries and no holdings is synced: nothing looks at it.
 
@@ -111,7 +121,7 @@ Ids of the cases that pin them are in brackets.
 
 ## Fixture format
 
-`materialize_oracle.json`: each case has `account` (`type`, `currency`, `balance`, `cash_balance`,
+`materialize_oracle.json` and `materialize_edges.json`: each case has `account` (`type`, `currency`, `balance`, `cash_balance`,
 `linked`, optional `name`), what is saved at the start (`entries`, `prices`, `exchange_rates`,
 `holdings`, `balances`), `securities` (their names sort as their ids do) and `syncs`. Every `day` counts
 from today, 2026-06-15. Ids and `created_at` rise in the order listed.
@@ -133,7 +143,7 @@ a sync touches another account or writes market data.
 
 ```sh
 bin/dx oracle test/models/balance/materializer_test.rb test/models/holding/materializer_test.rb  # once: loads the schema
-bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb         # both oracle files
+bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb         # the three oracle files
 bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/materialize.rb verify  # materialize.json against Rails
 blood-trial/tools/oracle/materialize_interop.sh   # Rails and Blood on the same tables, both ways
 ```

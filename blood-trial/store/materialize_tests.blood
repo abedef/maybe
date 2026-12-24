@@ -88,6 +88,7 @@ test "a sync that cannot be done says which row or column is to blame" {
                 ("UPDATE accounts SET accountable_type = 'Yacht'", "UPDATE accounts SET accountable_type = 'Investment'", .UnknownKind { column: "accounts.accountable_type", name: "Yacht" }),
                 ("UPDATE accounts SET accountable_type = NULL", "UPDATE accounts SET accountable_type = 'Investment'", .Missing { column: "accounts.accountable_type" }),
                 ("UPDATE accounts SET currency = NULL", "UPDATE accounts SET currency = 'USD'", .Missing { column: "accounts.currency" }),
+                ("UPDATE entries SET entryable_id = gen_random_uuid() WHERE entryable_type = 'Trade'", "UPDATE entries SET entryable_id = (SELECT id FROM trades) WHERE entryable_type = 'Trade'", .Missing { column: "trades.security_id" }),
                 ("UPDATE accounts SET name = ' '", "UPDATE accounts SET name = 'Brokerage'", .Missing { column: "accounts.name" }),
             ]
             for (damage, repair, fault) in broken {
@@ -238,7 +239,11 @@ test "holdings are written in one statement that takes all rows or none" {
             let unknown = holding.Row { security: "123e4567-e89b-42d3-a456-426614174000", ..row.clone() }
             assert (try Holding.upsert_all(account, "usd", [unknown], noon(on, 2, 0))).err() == .Some(sql.Error.ForeignKeyViolation)
 
-            // `purge_stale` alone: nothing was ever traded, so everything goes.
+            // `purge_stale` alone. A trade of the security keeps its holdings, but only while its entry
+            // says that it is one. With nothing traded, everything goes.
+            add_trade(account, Uuid.parse(row.security)?, on, num("1")?, num("2")?)?
+            assert Holding.purge_stale(account, Date.from_days(on - 100)?)? == 0
+            let _ = sql"UPDATE entries SET entryable_type = 'Transaction'".exec()?
             assert Holding.purge_stale(account, Date.from_days(on - 100)?)? == 1
         }
     }

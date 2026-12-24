@@ -62,8 +62,9 @@ pub fn materialize_account(account_id: Uuid, strategy: Strategy, now: Timestamp)
             let rows = calculate_balances(account, strategy, today)?
             let balances = save_balances(account_id, rows, now)?
             if strategy is .Forward {
-                // Rails refuses to save an account without a name, changed or not.
-                if present(account.name, "accounts.name")?.trim().is_empty() { fail LedgerError.Missing { column: "accounts.name" } }
+                // Rails refuses to save an account without a name or a currency, changed or not.
+                let _ = filled(account.name, "accounts.name")?
+                let _ = filled(account.currency, "accounts.currency")?
                 update_account_info(account_id, now)?
             }
             Report { holdings, balances }
@@ -147,7 +148,13 @@ priv fn calculate_holdings(account: Account, strategy: Strategy, opened: Option<
         wanted.insert(RateKey { from: h.currency.to_str(), date: today })
     }
     let first = ledger.first_day(trades, today)
-    let prices = load_prices(securities, Date.from_days(first)?, Date.from_days(today)?)?
+    // Going back, today is priced by today's holdings alone. Its market prices are left unread, as
+    // nothing about them, such as a currency that does not exist, may stop the sync.
+    let last: i64 = match strategy {
+        .Forward => today,
+        .Reverse => today - 1,
+    }
+    let prices = load_prices(securities, Date.from_days(first)?, Date.from_days(last)?)?
     prices.for_each { _, listed =>
         for p in listed { wanted.insert(RateKey { from: p.value.currency.to_str(), date: today }) }
     }

@@ -9,8 +9,8 @@ namespace store
 pub enum LedgerError {
     /// There is no account with this id.
     NoAccount { id: Uuid }
-    /// A column the calculation needs is NULL, or is a blank name, with which Rails refuses to
-    /// save an account.
+    /// A column the calculation needs is NULL (`trades.security_id`: the entry's trade is gone), or
+    /// is a blank name or currency, with which Rails refuses to save an account.
     Missing { column: str }
     /// A type name in `column` that the calculators do not know.
     UnknownKind { column: str, name: str }
@@ -25,31 +25,43 @@ priv fn present<T: std.Clone>(value: Option<T>, column: str) -> T fails { Ledger
     found.clone()
 }
 
+/// The text of a column Rails validates the presence of: not NULL, and not white space alone, in
+/// Unicode's sense of it.
+priv fn filled(value: Option<str>, column: str) -> str fails { LedgerError } {
+    let found = present(value, column)?
+    for c in found.chars() {
+        if !std.text.is_whitespace(c) { return found }
+    }
+    fail LedgerError.Missing { column: column.clone() }
+}
+
 // --- trades, entries and holdings ----------------------------------------------------------------
 
 @derive(sql.Row)
 priv struct TradeRow {
-    security_id: Uuid
+    security_id: Option<Uuid>
     date: Option<Date>
     qty: Option<Numeric>
     price: Option<Numeric>
     currency: Option<str>
 }
 
-/// The account's trades, oldest first; those of one day in the order they were created.
+/// The account's trades, oldest first; those of one day in the order they were created. An entry
+/// that says it is a trade and has no `trades` row is refused, as in Rails.
 priv fn load_trades(account_id: Uuid) -> Vec<holding.Trade> needs { sql.Db, money.Currencies } fails { sql.Error, LedgerError, money.UnknownCurrency } {
     let rows = sql"""
         SELECT t.security_id, e.date, t.qty, t.price, t.currency
-        FROM entries e JOIN trades t ON t.id = e.entryable_id
+        FROM entries e LEFT JOIN trades t ON t.id = e.entryable_id
         WHERE e.account_id = $account_id AND e.entryable_type = 'Trade'
         ORDER BY e.date, e.created_at, e.id
         """.query_as<TradeRow>()?
     let trades: Vec<holding.Trade> = Vec.with_capacity(rows.len())
     for row in rows {
+        let security = present(row.security_id, "trades.security_id")?
         let price = present(row.price, "trades.price")?.value
         let currency = money.Code.of(present(row.currency, "trades.currency")?)?
         trades.push(holding.Trade {
-            security: row.security_id.value.to_text(),
+            security: security.value.to_text(),
             date: present(row.date, "entries.date")?.days(),
             qty: present(row.qty, "trades.qty")?.value,
             price: money.Money.new(price, currency),

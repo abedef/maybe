@@ -1,9 +1,9 @@
 namespace store
 
-// Runs every case of ../fixtures/materialize.json (from the Ruby tests) and
-// ../fixtures/materialize_oracle.json (from running the Ruby materializers) against Postgres. The
-// ledger and the rows the account starts with are inserted, each sync is run, and after each the
-// whole contents of `balances` and `holdings` are compared with what Rails left behind: every
+// Runs every case of ../fixtures/materialize.json (from the Ruby tests), and of
+// ../fixtures/materialize_oracle.json and ../fixtures/materialize_edges.json (from running the Ruby
+// materializers), against Postgres. The ledger and the rows the account starts with are inserted,
+// each sync is run, and after each the whole contents of `balances` and `holdings` are compared with what Rails left behind: every
 // column, as Postgres prints it, the generated ones included, and which rows were kept, written or
 // new. The format is described in ../spec/materialize.md.
 
@@ -21,6 +21,7 @@ priv fn refusals() -> Vec<Refusal> {
         Refusal { id: "load-negative-rate-entry", error: "unusable_rate", reason: "`balance.Rate` is above zero; Rails multiplies by it" },
         Refusal { id: "load-negative-rate-price", error: "unusable_rate", reason: "`money.Rate` is not negative; Rails multiplies by it" },
         Refusal { id: "err-trade-currency-unused", error: "unknown_currency", reason: "every trade's currency is read; Rails raises only when a day uses the price" },
+        Refusal { id: "edge-rate-40-digits", error: "unreadable", reason: "`decimal.Decimal` holds 28 digits and does not round what it reads; Rails has no limit" },
     ]
 }
 
@@ -134,9 +135,10 @@ priv fn insert_listed(mut b: Bench, account: Uuid, v: std.json.Value) needs { sq
         todo.push(sql"INSERT INTO security_prices (id, security_id, date, price, currency, created_at, updated_at) VALUES ($id, $security, $on, $price, $currency, $at, $at)")
     }
     for r in listed(v, "exchange_rates")? {
-        let (id, from, to, on, rate) = (next_id(mut b)?, text(r, "from")?, text(r, "to")?, date_of(b, r)?, num_of(r, "rate")?)
+        // The rate goes as text: the column holds more digits than `Numeric` does.
+        let (id, from, to, on, rate) = (next_id(mut b)?, text(r, "from")?, text(r, "to")?, date_of(b, r)?, text(r, "rate")?)
         let at = noon(b.today, 0, b.serial)
-        todo.push(sql"INSERT INTO exchange_rates (id, from_currency, to_currency, date, rate, created_at, updated_at) VALUES ($id, $from, $to, $on, $rate, $at, $at)")
+        todo.push(sql"INSERT INTO exchange_rates (id, from_currency, to_currency, date, rate, created_at, updated_at) VALUES ($id, $from, $to, $on, $rate::text::numeric, $at, $at)")
     }
     for e in listed(v, "entries")? {
         let kind = text(e, "type")?
@@ -526,7 +528,7 @@ priv fn column_names(root: std.json.Value, key: str) -> Vec<str> fails { NotFoun
 /// Which cases of a file a test runs. The file is split so that no test comes near the runner's
 /// limit of a minute, and so that its parts run side by side.
 @derive(Copy)
-priv enum Part { All, Chosen, RandomForward, RandomReverse }
+priv enum Part { All, Chosen, RandomForward, RandomReverse, Edges, EdgesRandom }
 
 priv fn Part.takes(p: Part, id: str) -> bool {
     match p {
@@ -534,6 +536,8 @@ priv fn Part.takes(p: Part, id: str) -> bool {
         .Chosen => !id.contains("-random-"),
         .RandomForward => id.starts_with("fwd-random-"),
         .RandomReverse => id.starts_with("rev-random-") || id.starts_with("mix-random-"),
+        .Edges => !id.starts_with("edge-random-"),
+        .EdgesRandom => id.starts_with("edge-random-"),
     }
 }
 
@@ -580,6 +584,24 @@ test "fixture: the same for generated ledgers of linked accounts" {
         provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
             let tally = run_file("materialize_oracle.json", .RandomReverse)?
             assert tally == Compared { cases: 120, syncs: 177, balances: 1159, holdings: 2480, cells: 43551 }
+        }
+    }
+}
+
+test "fixture: edge cases, chosen" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_edges.json", .Edges)?
+            assert tally == Compared { cases: 119, syncs: 136, refused: 1, balances: 354, holdings: 179, cells: 8917, unknown_currency: 14, overflow: 1, missing: 9 }
+        }
+    }
+}
+
+test "fixture: edge cases, generated ledgers with up to four syncs" {
+    provide { std.sys.Host } {
+        provide { sql.pg.Open(one_connection()?), Sandbox, money.Currencies.File(fixture_path("currencies_full.json")) } {
+            let tally = run_file("materialize_edges.json", .EdgesRandom)?
+            assert tally == Compared { cases: 120, syncs: 312, balances: 2799, holdings: 4760, cells: 94996 }
         }
     }
 }
