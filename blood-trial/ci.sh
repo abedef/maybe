@@ -20,8 +20,12 @@ BLOOD_NO_VERDICT_CACHE=1 blood test "$@"
 
 # Tests never link the desktop program, and some faults only show when it is built. Its window
 # needs macOS frameworks, so only a Mac builds it here; everything above runs on both systems.
-# The browser build needs a wasm-ld that neither CI nor the Linux image has: `bin/dx web` makes it.
 if [ "$(uname)" = Darwin ]; then
   mkdir -p .blood/bin
   blood build app.main -o .blood/bin/maybe
 fi
+
+# The page in a browser: the WebAssembly build and page/*.js, which nothing above touches. It needs
+# LLVM 23, node, Playwright and a browser; where one is missing it says so and passes (web/smoke.sh).
+# A run narrowed by arguments is about some tests only, so it leaves this out.
+[ $# -gt 0 ] || web/smoke.sh

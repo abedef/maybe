@@ -61,6 +61,17 @@ pub fn read_ledger(page: u64, mut out: [u8]) -> u32 {
     n.to_u32()
 }
 
+/// The length of the ledger's text, changed or not, for a file the user keeps. `read_ledger` copies it out.
+@export("export_ledger")
+pub fn export_ledger(page: u64) -> u32 { on_page(page) { mut p => p.pack_all().to_u32() } }
+
+/// `Page.load_text`: 1 when the ledger in `text` replaced the page's, 0 when it was refused and nothing changed.
+@export("load_ledger")
+pub fn load_ledger(page: u64, text: [u8]) -> u32 {
+    let loaded = on_page(page) { mut p => p.load_text(text) }
+    if loaded { 1 } else { 0 }
+}
+
 @export("read_surface_quads")
 pub fn read_surface_quads(page: u64, mut out: [ui.engine.QuadInst]) -> u32 {
     let p = std.hot.box_take<Page>(page)

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Builds the page into .blood/web/ (or the folder given). Run by `bin/dx web`; needs a wasm-ld, see README.md.
+# Builds the page into .blood/web/ (or the folder given). Run by `bin/dx web` and `bin/dx web-test`; needs a
+# wasm-ld, see README.md.
 set -eu
 cd "$(dirname "$0")/.."
 site=${1:-.blood/web}
@@ -9,9 +10,28 @@ blood pkg fetch >/dev/null
 web=$(cached ui.web); ui=$(cached ui)
 [ -d "$web/js" ] && [ -d "$ui/linux" ] || { echo "web: the ui.web and ui packages are not in the cache" >&2; exit 1; }
 
-if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null; then
-  export BLOOD_WASM_LD="$PWD/web/tools/wasm-ld-old.sh"
-  "$BLOOD_WASM_LD" --version >/dev/null || { echo "web: no wasm-ld: install lld (brew install lld) or set BLOOD_WASM_LD" >&2; exit 1; }
+# Blood hands the linker, and on Linux the C compiler too, LLVM 23 bitcode and text. A distribution's own
+# `wasm-ld` and `clang` are usually older (Ubuntu 24.04 has 18), so versioned names are tried as well.
+# Exit status 3 means "this machine cannot build the page", which `smoke.sh` takes as a reason to skip.
+major() { "$1" --version 2>/dev/null | sed -n -e 's/.*LLD \([0-9][0-9]*\)\..*/\1/p' -e 's/.*version \([0-9][0-9]*\)\..*/\1/p' | head -1; }
+newest() {
+  for tool in "$1" "$1-25" "$1-24" "$1-23"; do
+    if command -v "$tool" >/dev/null && [ "$(major "$tool")" -ge 23 ] 2>/dev/null; then echo "$tool"; return; fi
+  done
+}
+if [ -z "${BLOOD_WASM_LD:-}" ]; then
+  BLOOD_WASM_LD=$(newest wasm-ld)
+  if [ -z "$BLOOD_WASM_LD" ] && [ "$(uname)" = Darwin ]; then
+    if command -v wasm-ld >/dev/null; then BLOOD_WASM_LD=wasm-ld
+    elif "$PWD/web/tools/wasm-ld-old.sh" --version >/dev/null 2>&1; then BLOOD_WASM_LD="$PWD/web/tools/wasm-ld-old.sh"; fi
+  fi
+  [ -n "$BLOOD_WASM_LD" ] || { echo "web: no wasm-ld 23 or newer: install lld (brew install lld; on Ubuntu lld-23 from apt.llvm.org) or set BLOOD_WASM_LD" >&2; exit 3; }
+  export BLOOD_WASM_LD
+fi
+if [ -z "${BLOOD_CC:-}" ] && [ "$(uname)" = Linux ]; then
+  BLOOD_CC=$(newest clang)
+  [ -n "$BLOOD_CC" ] || { echo "web: no clang 23 or newer: install clang-23 from apt.llvm.org or set BLOOD_CC" >&2; exit 3; }
+  export BLOOD_CC
 fi
 
 mkdir -p "$site"

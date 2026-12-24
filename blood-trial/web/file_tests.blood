@@ -135,3 +135,17 @@ test "the demo ledger adds up to the figures worked out by hand, to the last pla
     // And with 150, where they do not cancel.
     assert demo(some_day(0), 150).overview()?.accounts[0].balance == ledger.Amount.parse("21146.75")?
 }
+
+test "the check on earlier days ends on the account's own last day, whatever other accounts hold" {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Quiet", kind: .Checking, opening: ledger.Amount.ZERO, opened: some_day(-30) })?
+    let _ = b.create_account(ledger.NewAccount { name: "Busy", kind: .Savings, opening: ledger.Amount.ZERO, opened: some_day(-20) })?
+    for (account, on) in [(1i64, -25i64), (2, 40_000), (1, -28)] {
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: account }, day: some_day(on), name: "x", flow: .Inflow, amount: ledger.Amount.parse("1")? })?
+    }
+    assert last_day(b, b.accounts[0]) == some_day(-25) && last_day(b, b.accounts[1]) == some_day(40_000)
+    // An account nothing was recorded in is checked on its opening day alone.
+    let _ = b.create_account(ledger.NewAccount { name: "New", kind: .Loan, opening: ledger.Amount.ZERO, opened: some_day(5) })?
+    assert last_day(b, b.accounts[2]) == some_day(5)
+    assert read_book(write_book(b))?.transactions == b.transactions
+}

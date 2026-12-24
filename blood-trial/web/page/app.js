@@ -1,5 +1,5 @@
 // Starts Blood's browser host and does what a WebAssembly module cannot do itself: says what day it is,
-// and keeps the ledger in this browser's localStorage.
+// keeps the ledger in this browser's localStorage, and writes it to a file or reads it from one.
 import { start } from './host.js'
 import { EV } from './abi.js'
 import { drawStrokes } from './strokes.js'
@@ -19,6 +19,9 @@ const say = text => {
 // Exported for measuring from the console: `(await import('/app.js')).host`.
 export let host = null
 let storing = !query.has('rows')
+// The stored text as this tab last read or wrote it. A change is stored only while that is still what is
+// stored: otherwise another tab stored something this one has not shown, and writing would undo it.
+let known = null
 
 document.querySelector('[data-surface]').id = 'surface'
 host = await start({
@@ -57,11 +60,28 @@ hint()
 setInterval(newDay, 60_000)
 document.addEventListener('visibilitychange', newDay)
 
-// Another tab stored a change: show that ledger, so that this tab's next change does not undo it.
+// Another tab stored a change: show that ledger. What is stored now is read, not what the event carries:
+// when two tabs store at once, each gets the other's event, and both must end on the one that stayed.
 addEventListener('storage', e => {
   if (!storing || e.key !== KEY || !e.newValue) return
-  if (begin(e.newValue)) host.send()
-  else stop('Another tab stored a ledger this one cannot read.')
+  const text = localStorage.getItem(KEY)
+  if (text === null || text === known) return
+  if (begin(text)) {
+    known = text
+    host.send()
+  } else stop('Another tab stored a ledger this one cannot read.')
+})
+
+const note = document.getElementById('note')
+const file = document.getElementById('file')
+document.getElementById('download').addEventListener('click', download)
+document.getElementById('load').addEventListener('click', () => file.click())
+// `?rows=` is for trying long lists and stores nothing, so there is nothing a file could replace.
+document.getElementById('load').disabled = query.has('rows')
+file.addEventListener('change', async () => {
+  const chosen = file.files[0]
+  file.value = ''
+  if (chosen) load(chosen.name, await chosen.text().catch(() => null))
 })
 
 document.addEventListener('keydown', e => {
@@ -99,6 +119,7 @@ function open() {
   } catch {
     stop('This browser does not let the page store anything.')
   }
+  known = text
   if (text !== null && begin(text)) return
   if (text !== null) stop('The ledger stored in this browser cannot be read. It was left as it is, and this is the demo ledger.')
   if (query.get('start') === 'empty') call('begin_empty', today())
@@ -128,11 +149,83 @@ function save() {
     // The module counts this change as stored, so say that it is not.
     return stop('The last change could not be written out for storing, probably for lack of memory.')
   }
+  let now
+  try {
+    now = localStorage.getItem(KEY)
+  } catch {
+    return stop('The browser refused to store the last change.')
+  }
+  if (now !== known) return overtaken(now)
   try {
     localStorage.setItem(KEY, text)
+    known = text
+    if (passed) say(passed = '')
   } catch {
     stop('The browser refused to store the last change, probably because the ledger is too large for it.')
   }
+}
+
+// Another tab stored a ledger after this one last read it, and its event has not arrived yet. Storing
+// now would undo that tab's change without a word, so this tab's change gives way and is named as lost.
+let passed = ''
+function overtaken(now) {
+  if (now === null || !begin(now)) {
+    return stop('The ledger stored in this browser was changed from outside this tab, and the last change made here was not stored.')
+  }
+  known = now
+  say(passed = 'Another tab changed the ledger first, so the last change made here was not kept. This is the ledger as it is stored now.')
+  // This runs while a frame is being painted; the stored ledger is drawn in the next one.
+  setTimeout(() => host.ui.dead || host.send())
+}
+
+// The ledger on screen, as the text that is stored, in a file the browser saves.
+function download() {
+  let text
+  try {
+    const n = call('export_ledger') >>> 0
+    text = withBytes(Math.max(n, 1), (at, memory) => {
+      if (!n || call('read_ledger', at, n) >>> 0 !== n) throw Error('short')
+      return new TextDecoder().decode(new Uint8Array(memory.buffer, at, n))
+    })
+  } catch {
+    return void (note.textContent = 'The ledger could not be written out.')
+  }
+  const now = new Date()
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }))
+  link.download = `maybe-ledger-${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}.json`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+  note.textContent = `Downloaded ${link.download}.`
+}
+
+// Replaces the ledger with one from a file, if the module accepts it by the check it makes on a stored one.
+function load(name, text) {
+  if (host.ui.dead) return void (note.textContent = 'The window has stopped; reload the page first.')
+  if (!confirm(`Replace the ledger in this browser with the one in ${name}? Download the present one first if you may want it back.`)) {
+    return void (note.textContent = 'Nothing was changed.')
+  }
+  const bytes = new TextEncoder().encode(text ?? '')
+  let loaded = false
+  try {
+    loaded = !!bytes.length && withBytes(bytes.length, (at, memory) => {
+      new Uint8Array(memory.buffer, at, bytes.length).set(bytes)
+      return !!call('load_ledger', at, bytes.length)
+    })
+  } catch {
+    // Out of memory, or a trap: `host.ui.dead` says which, and nothing was replaced.
+  }
+  if (!loaded) return void (note.textContent = `${name} does not hold a ledger this page can read. Nothing was changed.`)
+  // The user chose to replace what is stored, readable or not, so this tab stores again.
+  try {
+    known = localStorage.getItem(KEY)
+    storing = true
+    say(passed = '')
+  } catch {
+    // `open` has said that nothing can be stored here.
+  }
+  note.textContent = `Loaded ${name}.`
+  host.send()
 }
 
 function stop(why) {

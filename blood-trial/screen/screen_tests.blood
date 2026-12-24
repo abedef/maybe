@@ -376,3 +376,21 @@ test "money, dates and typed amounts as text" {
     for text in ["", "-", ".", "1e3", "+4", "$$5", "1 000", "1.2.3", "--1"] { assert (try parse_money(text)).is_err() }
     assert contains_fold("Whole Foods", "FOOD") && contains_fold("Café Ünal", "ünal") && !contains_fold("Shell", "shells")
 }
+
+test "Enter submits from a field only: on the Money in button it adds nothing" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        fill(mut d, entry_field("name"), "Refund")
+        fill(mut d, entry_field("amount"), "0.75")
+        assert d.click(flow_id(.Inflow)) && d.focused() == flow_id(.Inflow)
+        d.press(.Enter, ui.Mods {})
+        assert d.state.outbox.is_empty() && d.state.entry_form.flow == .Inflow
+        answer_all(mut d)
+        assert d.rows().len() == 3 && d.state.entry_form.name == "Refund"
+        // The same form, from its last field, is submitted.
+        assert d.click(entry_field("amount"))
+        d.press(.Enter, ui.Mods {})
+        answer_all(mut d)
+        assert d.rows().len() == 4 && d.rows()[0] == "Dec 23, 2026 | Refund | $$0.75"
+    }
+}

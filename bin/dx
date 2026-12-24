@@ -34,7 +34,10 @@ Blood
   app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the
                    window there, without opening one
   web              build the app for the browser and serve it on 127.0.0.1:$DX_WEB_PORT until
-                   Ctrl+C (needs a wasm-ld, see blood-trial/web/README.md)
+                   Ctrl+C (needs LLVM 23's wasm-ld, see blood-trial/web/README.md)
+  web-test [args]  build the page and try it in a headless browser with Playwright (web/smoke.sh);
+                   skipped, with the reason, where LLVM 23, node, Playwright or a browser is missing.
+                   args go to the test: --only=TEXT runs the checks whose name has TEXT, --headed
   linux            the same checks in a Linux container on a clean copy, as CI runs them
   linux-sh [-p] [-o DIR] '<cmd>'
                    run a shell command in that container, in a writable copy of blood-trial/
@@ -119,7 +122,7 @@ load_env() {
 
 dc() { docker compose --project-directory "$ROOT" -f "$ROOT/compose.dev.yml" "$@"; }
 
-need_docker() { docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop and retry."; }
+need_docker() { docker info >/dev/null 2>&1 || die "Docker is not running. Start it (Docker Desktop, or dockerd on Linux) and retry."; }
 
 # --- commands ----------------------------------------------------------------
 
@@ -355,6 +358,7 @@ main() {
     test) cmd_test "$@" ;;
     mutate) services_up; exec python3 "$ROOT/blood-trial/tools/mutate.py" "$@" ;;
     web) cmd_web ;;
+    web-test) exec "$BLOOD_DIR/web/smoke.sh" "$@" ;;
     linux) cmd_linux ;;
     linux-sh) cmd_linux_sh "$@" ;;
     linux-build) cmd_linux_build "$@" ;;

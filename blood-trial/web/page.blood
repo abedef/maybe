@@ -120,3 +120,20 @@ pub fn Page.copy_packed(mut p: Page, mut out: [u8]) -> u64 {
     p.packed = []
     n
 }
+
+/// Writes the whole ledger out, changed or not, for the user to keep as a file, and returns the length;
+/// `copy_packed` hands it over. What counts as stored stays as it was.
+pub fn Page.pack_all(mut p: Page) -> u64 {
+    p.packed = std.bytes.of_str(write_book(p.shelf.book))
+    p.packed.len()
+}
+
+/// Replaces the ledger with the one in `text`, a file the user chose, as a change still to be stored.
+/// False, and nothing changes, when `read_book` refuses `text` or the page has not begun.
+pub fn Page.load_text(mut p: Page, text: [u8]) -> bool {
+    let .Some(day) = p.today else { return false }
+    let book = try { read_book(std.text.from_utf8_slice(text)?)? } catch { Unreadable { .. } => return false, std.Malformed => return false }
+    p.begin(move book, day)
+    p.shelf.revision += 1
+    true
+}

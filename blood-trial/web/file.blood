@@ -53,14 +53,21 @@ pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
     let _ = b.overview() catch { _ => fail Unreadable { why: "its balances do not fit" } }
     // A `Book` also refuses a change that leaves any earlier day with a balance that does not fit.
     for a in b.accounts {
-        let last = a.opened
-        for t in b.transactions {
-            if t.account == a.id && t.day > last { last = t.day }
-        }
+        let last = last_day(b, a)
         let days = (last.to_number() - a.opened.to_number() + 1).to_u64()
         let _ = b.statement(a.id, last, days) catch { _ => fail Unreadable { why: "its balances do not fit" } }
     }
     b
+}
+
+/// The last day on which the balance of `a` changes: after it, every day has the latest balance, which
+/// `overview` has checked. Another account's later days would only make the check above longer.
+priv fn last_day(b: ledger.Book, a: ledger.Account) -> ledger.Day {
+    let last = a.opened
+    for t in b.transactions {
+        if t.account == a.id && t.day > last { last = t.day }
+    }
+    last
 }
 
 /// Names of the file format's own, so that renaming a `Kind` cannot make a stored ledger unreadable.

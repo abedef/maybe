@@ -237,3 +237,55 @@ test "the exports JavaScript calls reach the same page" {
     assert pack_ledger(changed) == 0 && read_ledger(changed, mut out) == 0
     close_surface(changed)
 }
+
+test "the ledger is written out for a file whenever asked, and a file read back in is a change to store" {
+    let t = Tab.open()
+    // Before the page has a date there is no ledger to replace.
+    assert !t.page.load_text(std.bytes.of_str(write_book(ledger.Book {})))
+    assert t.page.begin_text(TODAY, 0, [])
+    let n = t.page.pack_all()
+    let demo_text: Vec<u8> = [0u8 for _ in 0..n]
+    assert n > 0 && t.page.copy_packed(mut demo_text) == n
+    assert std.text.from_utf8_lossy(demo_text) == write_book(demo(day(), 0))
+    // Writing a file out stores nothing, and can be done again.
+    assert t.stored() == "" && t.page.pack_all() == n
+
+    let other = Tab.open()
+    assert other.page.begin_empty(TODAY)
+    other.fill(screen.account_field("name"), "Mine")
+    let _ = other.event(ui.engine.EV_KEY, 13, 0)
+    let mine = other.stored()
+    // A file that is no ledger, by the same check as a stored one: nothing changes, nothing to store.
+    for bad in ["", "{}", "null", mine.replace("USD", "EUR"), demo_text_with_overflow()] {
+        assert !other.page.load_text(std.bytes.of_str(bad))
+        assert (try read_book(bad)).is_err() && other.seen() == ["$$0.00", "Mine $$0.00"] && other.stored() == ""
+    }
+    assert !other.page.load_text([0xffu8, 0xfe])
+    // The demo ledger from the first page's file: shown, an account that is not in it is left, and it is stored.
+    assert other.page.load_text(demo_text)
+    assert other.seen() == t.seen() && other.page.state.selected == .Some(ledger.AccountId { n: 1 })
+    assert other.stored() == std.text.from_utf8_lossy(demo_text) && other.stored() == ""
+}
+
+/// A ledger whose balance does not fit: every line of it is well formed.
+priv fn demo_text_with_overflow() -> str {
+    write_book(demo(day(), 0)).replace("\"opening\":\"2450.0000\"", "\"opening\":\"922337203685477.0000\"")
+}
+
+test "the exports for a file reach the same page" {
+    let page = open_surface(1120.0, 760.0, 1)
+    assert load_ledger(page, std.bytes.of_str(write_book(ledger.Book {}))) == 0
+    assert begin_ledger(page, TODAY.to_i32(), 0, []) == 1
+    let n = export_ledger(page)
+    let out: Vec<u8> = [0u8 for _ in 0..n]
+    assert n > 0 && read_ledger(page, mut out) == n && std.text.from_utf8_lossy(out) == write_book(demo(day(), 0))
+    assert pack_ledger(page) == 0 && load_ledger(page, std.bytes.of_str("{}")) == 0 && pack_ledger(page) == 0
+    let one = ledger.Book {}
+    let _ = one.create_account(ledger.NewAccount { name: "Only", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })?
+    assert load_ledger(page, std.bytes.of_str(write_book(one))) == 1
+    assert on_page(page) { mut p => p.shelf.book.accounts.len() } == 1
+    let m = pack_ledger(page)
+    let stored: Vec<u8> = [0u8 for _ in 0..m]
+    assert m > 0 && read_ledger(page, mut stored) == m && std.text.from_utf8_lossy(stored) == write_book(one)
+    close_surface(page)
+}
