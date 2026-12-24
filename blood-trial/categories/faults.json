@@ -1,0 +1,1178 @@
+[
+ {
+  "file": "categories/book.blood",
+  "find": "if b.categories[i].id == id { return i }",
+  "replace": "if b.categories[i].id != id { return i }",
+  "note": "wrong category found"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if b.tags[i].id == id { return i }",
+  "replace": "if b.tags[i].id == id { return 0 }",
+  "note": "always the first tag"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if b.merchants[i].id == id { return i }",
+  "replace": "if b.merchants[i].id != id { return i }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "std.text.cmp(std.text.lower(a), std.text.lower(b)).then(std.text.cmp(a, b))",
+  "replace": "std.text.cmp(a, b)",
+  "note": "case-sensitive order"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "std.text.cmp(std.text.lower(a), std.text.lower(b)).then(std.text.cmp(a, b))",
+  "replace": "std.text.cmp(std.text.lower(a), std.text.lower(b))",
+  "note": "no tie-break"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "tags.sort_by { x, y => by_name(x.name, y.name) }",
+  "replace": "tags.sort_by { x, y => by_name(y.name, x.name) }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "merchants.sort_by { x, y => by_name(x.name, y.name) }",
+  "replace": "merchants.sort_by { x, y => by_name(y.name, x.name) }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if a.details.category == .Some(categories[i].id) { uses[i] += 1 }",
+  "replace": "if a.details.category == .Some(categories[i].id) { uses[i] += 2 }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c == 0x20 || c == 0x85 || c == 0xa0",
+  "replace": "c == 0x20 || c == 0xa0",
+  "note": "NEL not blank"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "|| c == 0xa0 ||",
+  "replace": "||",
+  "note": "no-break space not blank"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "(c >= 0x2000 && c <= 0x200d)",
+  "replace": "(c >= 0x2000 && c <= 0x200a)",
+  "note": "zero-width space and joiners not blank"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c == 0x3000 || c == 0xfeff",
+  "replace": "c == 0xfeff",
+  "note": "ideographic space not blank"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "|| c == 0x3000 || c == 0xfeff",
+  "replace": "|| c == 0x3000",
+  "note": "byte order mark not blank"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c == 0x2029 || c == 0x202f || c == 0x205f",
+  "replace": "c == 0x2029 || c == 0x205f",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "(c >= 0x09 && c <= 0x0d)",
+  "replace": "(c >= 0x09 && c < 0x0d)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "is_blank(c) || c < 0x20",
+  "replace": "is_blank(c) || c < 0x1f",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "(c >= 0x7f && c <= 0x9f)",
+  "replace": "(c > 0x7f && c <= 0x9f)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c == 0x200e || c == 0x200f",
+  "replace": "c == 0x200e",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "(c >= 0x202a && c <= 0x202e)",
+  "replace": "(c >= 0x202a && c < 0x202e)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "(c >= 0x2061 && c <= 0x206f)",
+  "replace": "(c >= 0x2061 && c <= 0x2069)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c == 0x3164 || c == 0xffa0",
+  "replace": "c == 0x3164",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "to = at + wide",
+  "replace": "to = at + 1",
+  "note": "end of a multi-byte character"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if !shows_nothing(c) { return false }",
+  "replace": "if !shows_nothing(c) { return true }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if unseen(name) { fail .BlankName }\n    let icon = tidy(draft.icon)",
+  "replace": "let icon = tidy(draft.icon)",
+  "note": "blank category names accepted"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "let icon = tidy(draft.icon)",
+  "replace": "let icon = draft.icon.clone()",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if unseen(icon) { fail .BlankIcon }",
+  "replace": "if icon.is_empty() { fail .BlankIcon }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "let name = tidy(draft.name)\n    if unseen(name) { fail .BlankName }\n    let icon",
+  "replace": "let name = draft.name.trim()\n    if unseen(name) { fail .BlankName }\n    let icon",
+  "note": "the original defect, categories"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if other.id != id && other.name == name { fail .NameTaken { name } }",
+  "replace": "if other.name == name { fail .NameTaken { name } }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if other.parent == .Some(id) { count += 1 }",
+  "replace": "if other.parent == .Some(id) { count += 2 }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if above == id { fail .OwnParent }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if parent.parent is .Some(_) { fail .TooDeep { parent: above } }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if count > 0 { fail .HasSubcategories { count } }",
+  "replace": "if count > 1 { fail .HasSubcategories { count } }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "fail .OtherSide { parent: parent.side }",
+  "replace": "fail .OtherSide { parent: draft.side }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "color = parent.color",
+  "replace": "color = draft.color",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c.side = made.side",
+  "replace": "c.side = c.side",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c.color = made.color",
+  "replace": "c.color = c.color",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "let _ = category_at(b, to)?",
+  "replace": "",
+  "note": "unknown replacement category"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "a.details.category = replacement",
+  "replace": "a.details.category = .None",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "done.transactions += 1",
+  "replace": "done.transactions += 2",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "            done.subcategories += 1\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "c.parent = .None",
+  "replace": "c.parent = replacement",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if !(b.categories.any { c => c.name == draft.name })",
+  "replace": "if true",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if (b.tags.any { t => t.id != id && t.name == name }) { fail .NameTaken { name } }",
+  "replace": "if (b.tags.any { t => t.name == name }) { fail .NameTaken { name } }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "Tag { id, name, color: draft.color }",
+  "replace": "Tag { id, name, color: PALETTE[0] }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "        had += 1\n        let kept",
+  "replace": "        had += 2\n        let kept",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if replacement is .Some(to) { kept.push(to) }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "a.details.tags = each_once(kept)",
+  "replace": "a.details.tags = kept",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if to == id { fail .ReplacesItself }\n        let _ = tag_at(b, to)?",
+  "replace": "if to == id { fail .ReplacesItself }",
+  "note": "unknown replacement tag"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if to == id { fail .ReplacesItself }\n        let _ = tag_at(b, to)?",
+  "replace": "let _ = tag_at(b, to)?",
+  "note": "a tag replaces itself"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "sorted.sort_by { x, y => x.n.cmp(y.n) }",
+  "replace": "sorted.sort_by { x, y => y.n.cmp(x.n) }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if out.is_empty() || out[out.len() - 1] != t { out.push(t) }",
+  "replace": "out.push(t)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if (b.merchants.any { m => m.id != id && m.name == name }) { fail .NameTaken { name } }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "let name = tidy(typed)",
+  "replace": "let name = typed.trim()",
+  "note": "the original defect, merchants"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "a.details.merchant = .None",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "            had += 1\n        }\n    }\n    drop_at(mut b.merchants, at)",
+  "replace": "            had += 2\n        }\n    }\n    drop_at(mut b.merchants, at)",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if b.assignments[mid].transaction < transaction { continue(mid + 1, hi) }",
+  "replace": "if b.assignments[mid].transaction <= transaction { continue(mid + 1, hi) }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if !b.transactions.contains(transaction) { fail .UnknownTransaction { transaction } }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if asked.category is .Some(id) { let _ = category_at(b, id)? }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if asked.merchant is .Some(id) { let _ = merchant_at(b, id)? }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "for id in asked.tags { let _ = tag_at(b, id)? }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "tags: each_once(asked.tags), note: tidy(asked.note)",
+  "replace": "tags: each_once(asked.tags), note: asked.note.trim()",
+  "note": "the original defect, notes"
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "tags: each_once(asked.tags),",
+  "replace": "tags: asked.tags.clone(),",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "for t in transactions { known(b, t)? }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "Details { category, ..b.details_of(t) }",
+  "replace": "Details { category }",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if c.parent == .Some(id) { wanted.push(c.id) }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if reach is .WithSubcategories {",
+  "replace": "if reach is .Itself {",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "[a.transaction for a in b.assignments if a.details.tags.contains(id)]",
+  "replace": "[a.transaction for a in b.assignments if !a.details.tags.is_empty()]",
+  "note": ""
+ },
+ {
+  "file": "categories/book.blood",
+  "find": "if a.details.merchant == .Some(id)]",
+  "replace": "if a.details.merchant is .Some(_)]",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "if r.parent_id is .Some(n) { .Some(CategoryId { n }) } else { .None }",
+  "replace": "if r.parent_id is .Some(_) { .None } else { .None }",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "last_tag: last.tag, last_merchant: last.merchant",
+  "replace": "last_tag: last.tag, last_merchant: last.tag",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "if r.merchant_id is .Some(n) { details.merchant = .Some(MerchantId { n }) }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "    found.rows.sort_by { x, y => x.entry_id.cmp(y.entry_id) }\n",
+  "replace": "",
+  "note": "rows of several categories left unsorted"
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "x.entry_id.cmp(y.entry_id).then(x.tag_id.cmp(y.tag_id))",
+  "replace": "x.entry_id.cmp(y.entry_id)",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "let found = Found {}\n    if ids.len() > ONE_BY_ONE {",
+  "replace": "let found = Found {}\n    if ids.len() > 2 {",
+  "note": "a few transactions read as a range"
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM assignments WHERE entry_id >= $lo AND entry_id <= $hi",
+  "replace": "FROM assignments WHERE entry_id >= $lo AND entry_id < $hi",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM assignment_tags WHERE entry_id >= $lo AND entry_id <= $hi",
+  "replace": "FROM assignment_tags WHERE entry_id > $lo AND entry_id <= $hi",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM assignment_tags WHERE entry_id = $id",
+  "replace": "FROM assignment_tags WHERE entry_id = $id AND tag_id > 1",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM assignment_tags WHERE tag_id = $tag",
+  "replace": "FROM assignment_tags WHERE tag_id > $tag",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "ON a.entry_id = t.entry_id WHERE t.tag_id = $tag",
+  "replace": "ON a.entry_id = t.entry_id WHERE t.tag_id >= $tag",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM assignments WHERE merchant_id = $merchant",
+  "replace": "FROM assignments WHERE merchant_id >= $merchant",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "SELECT id FROM entries WHERE id >= $lo AND id <= $hi",
+  "replace": "SELECT id FROM entries WHERE id > $lo AND id <= $hi",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "FROM entries WHERE id = $id\")? == 1 { out.push(id) }",
+  "replace": "FROM entries WHERE id = $id\")? == 0 { out.push(id) }",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "if c.parent == .Some(category) { find_in(tx, c.id.n, mut found)? }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "book.transactions = existing(tx, asked)?",
+  "replace": "book.transactions = [n for n in asked]",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "WHERE category_id = $id\")?.to_u64()",
+  "replace": "WHERE category_id = $id\")?.to_u64() + 1",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "    let _ = tx.exec(sql\"UPDATE category_last_ids SET category = ${c.id.n}\")?\n",
+  "replace": "",
+  "note": "category ids given out again"
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "if !d.tags.contains(TagId { n: r.tag_id }) {",
+  "replace": "if d.tags.contains(TagId { n: r.tag_id }) {",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "merchant_id = excluded.merchant_id, note = excluded.note",
+  "replace": "merchant_id = excluded.merchant_id",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "category_id = excluded.category_id, merchant_id = excluded.merchant_id, note",
+  "replace": "category_id = excluded.category_id, note",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "                tx.exec(sql\"UPDATE categories SET color = ${c.color.to_text()}, side = ${side_name(c.side)} WHERE parent_id = ${c.id.n}\")?\n",
+  "replace": "",
+  "note": "subcategories do not follow in the file"
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "SET category_id = ${number(replacement)} WHERE category_id = ${id.n}",
+  "replace": "SET category_id = NULL WHERE category_id = ${id.n}",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "SELECT entry_id, ${to.n} FROM assignment_tags WHERE tag_id = ${id.n}",
+  "replace": "SELECT entry_id, ${id.n} FROM assignment_tags WHERE tag_id = ${id.n}",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "                tx.exec(sql\"UPDATE category_last_ids SET tag = ${t.id.n}\")?\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "                tx.exec(sql\"UPDATE category_last_ids SET merchant = ${m.id.n}\")?\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "VALUES ($t, ${number(category)}, '') ON CONFLICT (entry_id) DO UPDATE SET category_id = excluded.category_id",
+  "replace": "VALUES ($t, ${number(category)}, '') ON CONFLICT (entry_id) DO UPDATE SET category_id = excluded.category_id, note = excluded.note",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "UPDATE tags SET name = ${t.name}, color = ${t.color.to_text()} WHERE id",
+  "replace": "UPDATE tags SET name = ${t.name} WHERE id",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "let book = load(tx, .Of(transactions.clone()), transactions)?",
+  "replace": "let book = load(tx, .Nothing, transactions)?",
+  "note": "equivalent: the file is written by upsert"
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "read(.Under { category, reach })?.transactions_in(category, reach)?",
+  "replace": "read(.Under { category, reach: .Itself })?.transactions_in(category, reach)?",
+  "note": ""
+ },
+ {
+  "file": "categories/sqlite.blood",
+  "find": "UPDATE merchants SET name = ${m.name} WHERE id = ${m.id.n}",
+  "replace": "UPDATE merchants SET name = ${m.name} WHERE id > ${m.id.n}",
+  "note": ""
+ },
+ {
+  "file": "categories/memory.blood",
+  "find": "b.delete_tag(id, replacement)?",
+  "replace": "b.delete_tag(id, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/memory.blood",
+  "find": "b.delete_category(id, replacement)?",
+  "replace": "b.delete_category(id, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/memory.blood",
+  "find": "b.transactions_in(category, reach)?",
+  "replace": "b.transactions_in(category, .Itself)?",
+  "note": ""
+ },
+ {
+  "file": "categories/memory.blood",
+  "find": "b.categorize(transactions, category)?",
+  "replace": "b.categorize(transactions, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "name TEXT NOT NULL UNIQUE CHECK (name <> ''),\n            color TEXT NOT NULL,\n            icon",
+  "replace": "name TEXT NOT NULL CHECK (name <> ''),\n            color TEXT NOT NULL,\n            icon",
+  "note": "category names not unique in the file"
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "icon TEXT NOT NULL CHECK (icon <> ''),",
+  "replace": "icon TEXT NOT NULL,",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "CHECK (side IN ('income', 'expense'))",
+  "replace": "CHECK (side IN ('income', 'expense', 'other'))",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "parent_id INTEGER REFERENCES categories(id) CHECK (parent_id <> id)",
+  "replace": "parent_id INTEGER REFERENCES categories(id)",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,",
+  "replace": "entry_id INTEGER PRIMARY KEY REFERENCES entries(id),",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "category_id INTEGER REFERENCES categories(id),",
+  "replace": "category_id INTEGER,",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "merchant_id INTEGER REFERENCES merchants(id),",
+  "replace": "merchant_id INTEGER,",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "tag_id INTEGER NOT NULL REFERENCES tags(id),",
+  "replace": "tag_id INTEGER NOT NULL,",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "        CREATE INDEX assignments_by_category ON assignments (category_id);\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "        CREATE INDEX assignments_by_merchant ON assignments (merchant_id);\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "        CREATE INDEX assignment_tags_by_tag ON assignment_tags (tag_id);\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "if side_name(side) == name { return SideColumn { value: side } }",
+  "replace": "if side_name(side) == name { return SideColumn { value: .Expense } }",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": ".Income => \"income\", .Expense => \"expense\"",
+  "replace": ".Income => \"expense\", .Expense => \"income\"",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "Color.parse(text) catch { _ => fail sql.Error.Decode }",
+  "replace": "Color.parse(text) ?? UNCATEGORIZED",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "name TEXT NOT NULL UNIQUE CHECK (name <> ''),\n            color TEXT NOT NULL\n",
+  "replace": "name TEXT NOT NULL CHECK (name <> ''),\n            color TEXT NOT NULL\n",
+  "note": "tag names not unique in the file"
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "name TEXT NOT NULL UNIQUE CHECK (name <> '')\n",
+  "replace": "name TEXT NOT NULL CHECK (name <> '')\n",
+  "note": "merchant names not unique in the file"
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "VALUES (1, 0, 0, 0)",
+  "replace": "VALUES (1, 1, 0, 0)",
+  "note": ""
+ },
+ {
+  "file": "categories/schema.blood",
+  "find": "CHECK (name <> ''),\n            color TEXT NOT NULL\n",
+  "replace": "CHECK (name <> 'x'),\n            color TEXT NOT NULL\n",
+  "note": "an empty tag name in the file"
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "if text.len() != 7 || text.byte(0) != '#'",
+  "replace": "if text.len() != 7",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "c >= 'a' && c <= 'f'",
+  "replace": "c >= 'a' && c <= 'g'",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "c - 'A' + 10",
+  "replace": "c - 'A' + 11",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "(20 - 4 * i)",
+  "replace": "(4 * i)",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "Color { rgb: 0x805dee }",
+  "replace": "Color { rgb: 0x805def }",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "Color { rgb: 0x737373 }",
+  "replace": "Color { rgb: 0x737374 }",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "c >= '0' && c <= '9'",
+  "replace": "c >= '0' && c <= ':'",
+  "note": ""
+ },
+ {
+  "file": "categories/color.blood",
+  "find": "c >= 'A' && c <= 'F'",
+  "replace": "c >= '@' && c <= 'F'",
+  "note": ""
+ },
+ {
+  "file": "categories/types.blood",
+  "find": "if c.categories[i].id == id { return c.uses[i] }",
+  "replace": "if c.categories[i].id == id { return c.uses[0] }",
+  "note": ""
+ },
+ {
+  "file": "categories/types.blood",
+  "find": "if top.side == side && top.parent is .None",
+  "replace": "if top.parent is .None",
+  "note": ""
+ },
+ {
+  "file": "categories/types.blood",
+  "find": "if x.parent == .Some(id)]",
+  "replace": "if x.parent is .Some(_)]",
+  "note": ""
+ },
+ {
+  "file": "categories/types.blood",
+  "find": "if c.tags[i].id == id { return .Some(c.tags[i]) }",
+  "replace": "if c.tags[i].id == id { return .Some(c.tags[0]) }",
+  "note": ""
+ },
+ {
+  "file": "categories/types.blood",
+  "find": "if c.categories[i].id == id { return .Some(c.categories[i]) }",
+  "replace": "if c.categories[i].id == id { return .Some(c.categories[0]) }",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": "if written is .Err(why) { return Reply.Refused { request, why: why.clone() } }",
+  "replace": "if written is .Err(why) { return Reply.SavedUnread { request, why: why.clone() } }",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": "catch { why => Reply.SavedUnread { request, why } }",
+  "replace": "catch { why => Reply.Refused { request, why } }",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": "Categories.delete_category(id, replacement)?",
+  "replace": "Categories.delete_category(id, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": "Categories.delete_tag(id, replacement)?",
+  "replace": "Categories.delete_tag(id, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": "Categories.categorize(transactions, category)?",
+  "replace": "Categories.categorize(transactions, .None)?",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": ".EditTag { id, draft } => { let _ = Categories.edit_tag(id, draft)? }",
+  "replace": ".EditTag { draft, .. } => { let _ = Categories.create_tag(draft)? }",
+  "note": ""
+ },
+ {
+  "file": "categories/request.blood",
+  "find": ".RenameMerchant { id, name } => { let _ = Categories.rename_merchant(id, name)? }",
+  "replace": ".RenameMerchant { name, .. } => { let _ = Categories.create_merchant(name)? }",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "(\"Travel\", 0xdf4e92, \"plane\")",
+  "replace": "(\"Travel\", 0xdf4e92, \"plain\")",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "if name == \"Income\" { .Income } else { .Expense }",
+  "replace": "if name == \"Income\" { .Expense } else { .Expense }",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "(\"Fees\", 0x6471eb, \"credit-card\")",
+  "replace": "(\"Fees\", 0x6471ec, \"credit-card\")",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "\"bus\", \"circle-dollar-sign\", \"ambulance\"",
+  "replace": "\"circle-dollar-sign\", \"bus\", \"ambulance\"",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "pub const PLAIN_ICON: str = \"shapes\"",
+  "replace": "pub const PLAIN_ICON: str = \"shape\"",
+  "note": ""
+ },
+ {
+  "file": "categories/defaults.blood",
+  "find": "        (\"Rent & Utilities\", 0xdb5a54, \"lightbulb\"),\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if s.form.id is .Some(id) && !all.subcategories(id).is_empty() { return [] }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "x.parent is .None && x.side == s.form.side && s.form.id != .Some(x.id)",
+  "replace": "x.parent is .None && s.form.id != .Some(x.id)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "x.parent is .None && x.side == s.form.side && s.form.id != .Some(x.id)",
+  "replace": "x.parent is .None && x.side == s.form.side",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if s.removal.id != .Some(x.id)]",
+  "replace": "if true]",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "categories.PALETTE[made % categories.PALETTE.len()]",
+  "replace": "categories.PALETTE[0]",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "parent: CategoryPicker { chosen: x.parent } }",
+  "replace": "parent: CategoryPicker {} }",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if side != s.form.side { s.form.parent = CategoryPicker {} }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if pick is .Toggle && s.form.parent.open { return .Some(.ParentFilter) }",
+  "replace": "if pick is .Toggle && s.form.parent.open { return .Some(.Name) }",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "            s.form = Form {}\n        },\n        .Replacement",
+  "replace": "        },\n        .Replacement",
+  "note": "asking leaves the form open"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if s.removal.sent { return .None }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "replacement: s.removal.replacement.chosen })",
+  "replace": "replacement: .None })",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if s.form.sent { return }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "s.outbox.push(if s.form.id is .Some(id) { .EditCategory { id, draft } } else { .CreateCategory(draft) })",
+  "replace": "s.outbox.push(.CreateCategory(draft))",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "    s.form.sent = true\n    s.form.error = \"\"",
+  "replace": "    s.form.sent = true",
+  "note": "an old error stays"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "            finish(mut s, request)\n            show(mut s, catalog)",
+  "replace": "            show(mut s, catalog)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "                    s.form.sent = false\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "                    s.removal.sent = false\n",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "_ => s.notice = text,",
+  "replace": "_ => {},",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "s.notice = \"Your change was saved. ${refusal_text(why)}\"",
+  "replace": "s.notice = refusal_text(why)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "=> { if s.form.sent { s.form = Form {} } },",
+  "replace": "=> { s.form = Form {} },",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "=> { if s.removal.sent { s.removal = Removal {} } },",
+  "replace": "=> { s.removal = Removal {} },",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if s.removal.id is .Some(id) && catalog.category(id) is .None { s.removal = Removal {} }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "State { outbox: [.Show] }",
+  "replace": "State {}",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": ".Refresh => s.outbox.push(.Show),",
+  "replace": ".Refresh => {},",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": ".KeepIt => s.removal = Removal {},",
+  "replace": ".KeepIt => {},",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": ".CloseForm => s.form = Form {},",
+  "replace": ".CloseForm => s.form.open = false,",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "if pick is .Toggle && s.removal.replacement.open { return .Some(.ReplacementFilter) }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "            s.removal.sent = true\n            s.removal.error = \"\"",
+  "replace": "            s.removal.sent = true",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "            s.notice = \"\"\n            finish(mut s, request)",
+  "replace": "            finish(mut s, request)",
+  "note": "a notice stays after a change"
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "let needle = categories.tidy(filter)",
+  "replace": "let needle = filter.trim()",
+  "note": "the original defect, category picker"
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "let all = categories.tidy(p.filter).is_empty()",
+  "replace": "let all = p.filter.trim().is_empty()",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "let name = categories.tidy(p.filter)",
+  "replace": "let name = p.filter.trim()",
+  "note": "the original defect, tag picker"
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "if categories.unseen(name) { return .None }",
+  "replace": "if name.is_empty() { return .None }",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "let needle = categories.tidy(p.filter)",
+  "replace": "let needle = p.filter.trim()",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "if !categories.unseen(needle) && !exact {",
+  "replace": "if !needle.is_empty() && !exact {",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "v.text_box(\"name\", short(x.name, NAME_CELLS), .Fill, .Hug, v.style(ink(k.text, 13.5)))",
+  "replace": "v.text_box(\"name\", x.name, .Fill, .Hug, v.style(ink(k.text, 13.5)))",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "v.row_at(\"tag\", n, ui.Box { min_h: 28.0",
+  "replace": "v.row_at(\"tag\", n, ui.Box { h: .Fixed(28.0)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "v.row_at(\"choice\", n, ui.Box { min_h: 28.0",
+  "replace": "v.row_at(\"choice\", n, ui.Box { h: .Fixed(28.0)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "v.row(\"current\", ui.Box { min_h: 34.0",
+  "replace": "v.row(\"current\", ui.Box { h: .Fixed(34.0)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "fitted(mut v, name, BUTTON_FONT, 130.0)",
+  "replace": "name",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "fitted(mut v, needle, BUTTON_FONT, 100.0)",
+  "replace": "needle",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "if f.sent { \"Saving…\" } else if",
+  "replace": "if false { \"Saving…\" } else if",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "if s.removal.sent { \"Deleting…\" } else if",
+  "replace": "if false { \"Deleting…\" } else if",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": ".Choose(id) => p = CategoryPicker { chosen: id },",
+  "replace": ".Choose(id) => p.chosen = id,",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "            p.open = !p.open\n            p.filter = \"\"",
+  "replace": "            p.open = !p.open",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "if p.chosen.contains(id) { p.chosen.retain { t => t != id } } else { p.chosen.push(id) }",
+  "replace": "p.chosen.push(id)",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/tag_picker.blood",
+  "find": "p.chosen.retain { id => catalog.tag(id) is .Some(_) }",
+  "replace": "",
+  "note": ""
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "let letter = initial(x.name)",
+  "replace": "let letter = x.name[0..x.name.floor_char_boundary(first_len(x.name))].clone()",
+  "note": "half an emoji in the badge"
+ },
+ {
+  "file": "categories/panel/category_picker.blood",
+  "find": "short(choices[i].name, 14), .Hug, .Hug",
+  "replace": "choices[i].name, .Hug, .Hug",
+  "note": "a long parent name beside a found subcategory"
+ }
+]
