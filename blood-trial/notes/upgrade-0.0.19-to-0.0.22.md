@@ -29,7 +29,7 @@ tests of `serverproof`. The workspaces under `spikes/` still have 0.0.19 locks a
 ## What touched us
 
 Three things. The rehearsal took about an hour and a half in all, most of it re-testing the problems below and
-waiting for a busy machine; the edits themselves are 18 lines.
+waiting for a busy machine; the edits to Blood source are 17 lines.
 
 1. **Every package lock is refused** until `blood pkg update` rewrites it: 26 packages, no manifest change.
 2. **`sql.sqlite.Memory`, `MemoryWith` and `Open` need `std.sys.Clock`** (since 0.0.20). SQLite's own idea of
