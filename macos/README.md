@@ -1,0 +1,71 @@
+# Perhaps
+
+A native macOS version of the [Maybe](https://github.com/maybe-finance/maybe) personal finance app.
+Everything runs on your Mac: the calculations are written in Swift, the data is one SQLite file, and
+there is no server and no account. It needs macOS 14 or later.
+
+Perhaps is a fork of Maybe under the same [AGPLv3 license](../LICENSE). It is not affiliated with or
+endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so the app has its own name.
+
+![Dashboard](docs/screenshots/dashboard.png)
+
+| Transactions | Budgets | Investments |
+| --- | --- | --- |
+| ![Transactions](docs/screenshots/transactions.png) | ![Budgets, in dark mode](docs/screenshots/budgets-dark.png) | ![An investment account](docs/screenshots/account-investment.png) |
+
+## Build and run
+
+With Xcode 16 or its command line tools:
+
+```sh
+cd macos
+swift run Perhaps         # run from source
+swift test                # run the tests
+./build-app.sh      # make dist/Perhaps.app
+```
+
+The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
+
+Two environment variables help while developing:
+
+- `PERHAPS_FOLDER` keeps the ledger in another folder, so your own data stays out of it.
+- `PERHAPS_SCREENSHOTS` fills the app with demo data, saves a picture of each screen to that folder and quits.
+
+## Your data
+
+The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
+exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
+
+The only network requests are for exchange rates, to frankfurter.dev, and only when you use more than
+one currency. They hold currency codes and dates.
+
+## How it is organized
+
+- `Sources/LedgerCore` has no interface code. `Book` is everything the user entered. `Store` saves it.
+  `Snapshot` works out balances, holdings and reports from a book, and none of that is stored.
+- `Sources/Perhaps` is the SwiftUI app. `AppModel.perform` is the one way to change the book: it applies
+  the change to a copy, saves it, then shows it, and makes it undoable.
+- `Tests/LedgerCoreTests` holds cases taken from the Rails tests, with their expected numbers.
+
+As in the Rails app, a negative amount is money coming into an account.
+
+## What is not here
+
+Bank connections through Plaid, the AI chat, sign-in and family sharing, billing, and the web API.
+Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
+prices you enter.
+
+## Differences from the Rails app
+
+- A payment matched to a loan account counts as a loan payment, so it stays in spending.
+- Trades in another currency convert at the rate of the day of the price, not today's.
+- A day without a rate uses the last earlier one. If a pair has no rate at all, amounts count 1:1 and
+  the app shows a warning.
+- Medians and averages leave out inactive accounts.
+- A budget category's usual month includes its subcategories.
+- Average cost is weighted by the number of shares.
+- Transactions dated before an account's opening balance move the opening balance back.
+- Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
+  type column.
+- Search covers names, notes and merchants.
+- Rules run on new and imported transactions, or when you ask.

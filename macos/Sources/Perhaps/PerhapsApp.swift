@@ -1,0 +1,64 @@
+import AppKit
+import LedgerCore
+import SwiftUI
+
+@main
+struct PerhapsApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var model = AppModel.launch()
+
+    var body: some Scene {
+        Window("Perhaps", id: "main") {
+            RootView()
+                .environment(model)
+                .frame(minWidth: 940, minHeight: 600)
+        }
+        .defaultSize(width: 1240, height: 800)
+        .commands { AppCommands(model: model) }
+
+        Settings {
+            SettingsView()
+                .environment(model)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Needed when started with `swift run`, which has no app bundle.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate()
+        if let folder = Screenshots.requestedFolder { Screenshots.run(into: folder) }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+struct AppCommands: Commands {
+    let model: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Transaction…") { model.sheet = .newTransaction(accountID: model.selectedAccountID) }
+                .keyboardShortcut("n")
+                .disabled(!model.hasAccounts)
+            Button("New Account…") { model.sheet = .newAccount }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(model.snapshot == nil)
+            Divider()
+            Button("Import CSV…") { model.sheet = .importFile }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .disabled(model.snapshot == nil)
+            Button("Export Data…") { model.exportData() }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(model.snapshot == nil)
+        }
+        CommandGroup(after: .sidebar) {
+            Button("Dashboard") { model.section = .dashboard }.keyboardShortcut("1")
+            Button("Transactions") { model.section = .transactions }.keyboardShortcut("2")
+            Button("Budgets") { model.section = .budgets }.keyboardShortcut("3")
+            Button("Rules") { model.section = .rules }.keyboardShortcut("4")
+            Divider()
+        }
+    }
+}

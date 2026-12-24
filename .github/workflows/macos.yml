@@ -1,0 +1,31 @@
+name: macOS
+
+on:
+  push:
+    paths:
+      - "macos/**"
+      - ".github/workflows/macos.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: macos
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift --version
+      - name: Build
+        run: |
+          set -o pipefail
+          swift build --build-tests 2>&1 | tee build.log | grep -E "error:|warning:|Compiling|Build" | sort -u | tail -80
+      - name: Test
+        run: |
+          set -o pipefail
+          swift test --skip-build 2>&1 | grep -vE "^Test Case.*(started|passed)" | tail -80
