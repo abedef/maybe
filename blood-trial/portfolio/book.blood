@@ -1,0 +1,368 @@
+namespace portfolio
+
+/// A whole portfolio in memory. It makes every decision, so each place a portfolio is kept gives the
+/// same answers and refusals. Accounts belong to the ledger: whoever calls passes the account in.
+pub struct Book {
+    /// In order of id, like the trades.
+    pub securities: Vec<Security> = []
+    pub trades: Vec<Trade> = []
+    pub prices: Vec<Price> = []
+}
+
+/// A trade as recorded, with the security it brought along if its ticker was new.
+pub struct Recorded {
+    pub trade: Trade
+    pub added: Option<Security>
+}
+
+pub fn Book.security(b: Book, id: SecurityId) -> view Security fails { Refusal } {
+    for i in 0..b.securities.len() {
+        if b.securities[i].id == id { return b.securities[i] }
+    }
+    fail .UnknownSecurity { security: id }
+}
+
+pub fn Book.sorted_securities(b: Book) -> Vec<Security> {
+    let out = b.securities.clone()
+    out.sort_by { x, y => std.text.cmp(x.ticker, y.ticker).then(std.text.cmp(x.exchange, y.exchange)) }
+    out
+}
+
+pub fn Book.trade(b: Book, id: TradeId) -> Trade fails { Refusal } { b.trades[place_of(b, id)?] }
+
+priv fn place_of(b: Book, id: TradeId) -> u64 fails { Refusal } {
+    for i in 0..b.trades.len() {
+        if b.trades[i].id == id { return i }
+    }
+    fail .UnknownTrade { trade: id }
+}
+
+pub fn Book.trades_of(b: Book, account: ledger.AccountId) -> Vec<Trade> {
+    let out = [t for t in b.trades if t.account == account]
+    out.sort_by { x, y => y.day.cmp(x.day).then(y.id.n.cmp(x.id.n)) }
+    out
+}
+
+pub fn Book.prices_of(b: Book, id: SecurityId) -> Vec<Price> fails { Refusal } {
+    let _ = b.security(id)?
+    let out = [p for p in b.prices if p.security == id]
+    out.sort_by { x, y => x.day.cmp(y.day) }
+    out
+}
+
+/// Adds a security, or changes nothing.
+pub fn Book.add_security(mut b: Book, new: NewSecurity) -> Security fails { Refusal } {
+    let ticker = std.text.upper(new.ticker.trim())
+    if ticker.is_empty() { fail .BlankTicker }
+    if !is_ticker(ticker) { fail .BadTicker { ticker } }
+    let exchange = std.text.upper(new.exchange.trim())
+    let currency = std.text.upper(new.currency.trim())
+    if !is_currency(currency) { fail .BadCurrency { currency } }
+    for s in b.securities {
+        if s.ticker == ticker && s.exchange == exchange { fail .TickerTaken { ticker, exchange } }
+    }
+    let last: i64 = 0
+    for s in b.securities { last = std.num.max(last, s.id.n) }
+    let name = new.name.trim()
+    let security = Security {
+        id: SecurityId { n: last + 1 }
+        name: if name.is_empty() { ticker.clone() } else { name }
+        ticker
+        exchange
+        currency
+    }
+    b.securities.push(security.clone())
+    security
+}
+
+priv fn is_ticker(text: str) -> bool {
+    if text.len() > 20 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '^' || c == '='
+        if !plain { return false }
+    }
+    true
+}
+
+priv fn is_currency(text: str) -> bool {
+    if text.len() != 3 { return false }
+    for i in 0..3 {
+        if text.byte(i) < 'A' || text.byte(i) > 'Z' { return false }
+    }
+    true
+}
+
+/// Records a trade, or changes nothing.
+pub fn Book.add_trade(mut b: Book, account: ledger.Account, new: NewTrade) -> Recorded fails { Refusal } {
+    let last: i64 = 0
+    for t in b.trades { last = std.num.max(last, t.id.n) }
+    let known = b.securities.len()
+    try {
+        let recorded = b.settle(TradeId { n: last + 1 }, account, new)?
+        b.trades.push(recorded.trade)
+        b.check(account.id)?
+        recorded
+    } catch { why => {
+        b.trades.retain { t => t.id.n <= last }
+        b.securities.truncate(known)
+        fail why
+    } }
+}
+
+/// Makes trade `id` say what `new` says, or changes nothing. `account` is the account `new` names.
+pub fn Book.edit_trade(mut b: Book, id: TradeId, account: ledger.Account, new: NewTrade) -> Recorded fails { Refusal } {
+    let at = place_of(b, id)?
+    let before = b.trades[at]
+    let known = b.securities.len()
+    try {
+        let recorded = b.settle(id, account, new)?
+        b.trades[at] = recorded.trade
+        b.check(account.id)?
+        if before.account != account.id { b.check(before.account)? }
+        recorded
+    } catch { why => {
+        b.trades[at] = before
+        b.securities.truncate(known)
+        fail why
+    } }
+}
+
+/// Removes a trade, or changes nothing: a buy whose shares were sold later has to stay.
+pub fn Book.delete_trade(mut b: Book, id: TradeId) -> Trade fails { Refusal } {
+    let at = place_of(b, id)?
+    let before = b.trades.clone()
+    let gone = b.trades[at]
+    b.trades.retain { t => t.id != id }
+    b.check(gone.account) catch { why => {
+        b.trades = before
+        fail why
+    } }
+    gone
+}
+
+/// The trade `new` asks for, after every rule that concerns it alone. May add a security.
+priv fn Book.settle(mut b: Book, id: TradeId, account: ledger.Account, new: NewTrade) -> Recorded fails { Refusal } {
+    if !(account.kind is .Investment) { fail .NotInvestment { kind: account.kind } }
+    if !new.shares.is_positive() { fail .NoShares }
+    if !new.price.is_positive() { fail .NoPrice }
+    if new.day < account.opened { fail .BeforeOpening { opened: account.opened } }
+    let known = b.securities.len()
+    let security: SecurityId = match new.security {
+        .Known(id) => b.security(id)?.id,
+        .Ticker(text) => b.resolve(text, account.currency)?,
+    }
+    let s = b.security(security)?
+    if s.currency != account.currency {
+        fail .ForeignCurrency { ticker: s.ticker.clone(), currency: s.currency.clone(), account: account.currency.clone() }
+    }
+    let added: Option<Security> = if b.securities.len() > known { .Some(b.securities[known].clone()) } else { .None }
+    Recorded { trade: Trade { id, account: account.id, security, day: new.day, side: new.side, shares: new.shares, price: new.price }, added }
+}
+
+/// The security with a typed ticker, added when there is none.
+priv fn Book.resolve(mut b: Book, typed: str, currency: str) -> SecurityId fails { Refusal } {
+    let ticker = std.text.upper(typed.trim())
+    let found = [s.id for s in b.securities if s.ticker == ticker]
+    if found.len() > 1 { fail .AmbiguousTicker { ticker } }
+    if found.len() == 1 { return found[0] }
+    b.add_security(NewSecurity { ticker, currency: currency.clone() })?.id
+}
+
+/// Types in a price, or changes nothing.
+pub fn Book.set_price(mut b: Book, security: SecurityId, day: ledger.Day, price: ledger.Amount) -> Price fails { Refusal } {
+    let _ = b.security(security)?
+    if !price.is_positive() { fail .NoPrice }
+    let new = Price { security, day, price, origin: .Typed }
+    b.put([new])?
+    new
+}
+
+pub fn Book.delete_price(mut b: Book, security: SecurityId, day: ledger.Day) -> Price fails { Refusal } {
+    let _ = b.security(security)?
+    for i in 0..b.prices.len() {
+        let p = b.prices[i]
+        if p.security == security && p.day == day {
+            b.prices.retain { x => x.security != security || x.day != day }
+            return p
+        }
+    }
+    fail .NoSuchPrice { security, day }
+}
+
+/// Takes in fetched prices for days nobody typed one for, and returns those. Of two for one day the
+/// last counts. All or nothing.
+pub fn Book.keep_fetched(mut b: Book, security: SecurityId, prices: [DayPrice]) -> Vec<Price> fails { Refusal } {
+    let typed: Set<i64> = Set.new()
+    for p in b.prices_of(security)? {
+        if p.origin is .Typed { typed.insert(p.day.to_number()) }
+    }
+    let kept: Map<i64, Price> = Map.new()
+    for p in prices {
+        if !p.price.is_positive() { fail .NoPrice }
+        if typed.contains(p.day.to_number()) { continue }
+        kept.insert(p.day.to_number(), Price { security, day: p.day, price: p.price, origin: .Fetched })
+    }
+    let out = kept.values()
+    b.put(out)?
+    out
+}
+
+/// Puts prices of one security in place of any on the same days, if every value still fits.
+priv fn Book.put(mut b: Book, new: [Price]) fails { Refusal } {
+    if new.is_empty() { return }
+    let before = b.prices.clone()
+    let days: Set<i64> = Set.new()
+    for p in new { days.insert(p.day.to_number()) }
+    let security = new[0].security
+    b.prices.retain { p => p.security != security || !days.contains(p.day.to_number()) }
+    for p in new { b.prices.push(p) }
+    let holders: Vec<ledger.AccountId> = []
+    for t in b.trades {
+        if t.security == security && !holders.contains(t.account) { holders.push(t.account) }
+    }
+    for account in holders {
+        b.check(account) catch { why => {
+            b.prices = before
+            fail why
+        } }
+    }
+}
+
+/// Shares held and their cost once a day's trades are done.
+@derive(Copy)
+priv struct Step { day: ledger.Day, shares: Shares, cost: decimal.Decimal }
+
+/// What `account` held of `security` after each day it traded it, oldest first. Buys of a day count
+/// before its sales, whatever order they were recorded in.
+priv fn steps(b: Book, account: ledger.AccountId, security: Security) -> Vec<Step> fails { Refusal } {
+    let trades = [t for t in b.trades if t.account == account && t.security == security.id]
+    trades.sort_by { x, y => x.day.cmp(y.day).then(turn(x.side).cmp(turn(y.side))).then(x.id.n.cmp(y.id.n)) }
+    let out: Vec<Step> = []
+    let shares = Shares.ZERO
+    let cost = decimal.Decimal.ZERO
+    for t in trades {
+        match t.side {
+            .Buy => {
+                shares = Shares { units: std.i64.checked_add(shares.units, t.shares.units) catch { _ => fail .TooLarge } }
+                cost = plus(cost, times(t.shares, t.price))
+            },
+            .Sell => {
+                if t.shares > shares { fail .Oversold { ticker: security.ticker.clone(), day: t.day, held: shares, sold: t.shares } }
+                cost = cost_left(cost, shares, t.shares)?
+                shares = Shares { units: shares.units - t.shares.units }
+            },
+        }
+        let done = Step { day: t.day, shares, cost }
+        if !out.is_empty() && out[out.len() - 1].day == t.day { out[out.len() - 1] = done } else { out.push(done) }
+    }
+    out
+}
+
+priv fn turn(s: Side) -> u64 { match s { .Buy => 0, .Sell => 1 } }
+
+/// Whether an account never sells what it does not hold and nothing it can be worth, or have paid,
+/// outgrows `LIMIT`.
+priv fn Book.check(b: Book, account: ledger.AccountId) fails { Refusal } {
+    let most = decimal.Decimal.ZERO
+    let moved = decimal.Decimal.ZERO
+    for t in b.trades {
+        if t.account == account { moved = plus(moved, times(t.shares, t.price)) }
+    }
+    if moved.gt(LIMIT) { fail .TooLarge }
+    for s in b.securities {
+        let held = Shares.ZERO
+        for step in steps(b, account, s)? { held = std.num.max(held, step.shares) }
+        if held == Shares.ZERO { continue }
+        let price = ledger.Amount.ZERO
+        for t in b.trades { if t.security == s.id { price = std.num.max(price, t.price) } }
+        for p in b.prices { if p.security == s.id { price = std.num.max(price, p.price) } }
+        most = plus(most, times(held, price))
+    }
+    if most.gt(LIMIT) { fail .TooLarge }
+}
+
+/// One security's part in a history: rows of the `holding` package, a day each without a gap.
+priv struct Thread {
+    security: Security
+    rows: Vec<holding.Row>
+    steps: Vec<Step>
+    /// The days somebody gave a price for, in a trade or otherwise.
+    priced: Vec<i64>
+}
+
+/// The holdings at the end of each of the `days` days ending on `until`.
+pub fn Book.history(b: Book, account: ledger.Account, until: ledger.Day, days: u64) -> History fails { Refusal } {
+    if !(account.kind is .Investment) { fail .NotInvestment { kind: account.kind } }
+    let trades = [t for t in b.trades if t.account == account.id && t.day <= until]
+    let threads = b.threads(account.id, trades, until)?
+    let out: Vec<DayHoldings> = []
+    let window = std.num.min(days, 200_000).to_i64()
+    let first = std.num.max(account.opened.to_number(), until.to_number() - window + 1)
+    for n in first..=until.to_number() {
+        let day = day_of(n)?
+        let spent = decimal.Decimal.ZERO
+        for t in trades {
+            if t.day > day { continue }
+            let size = times(t.shares, t.price)
+            spent = match t.side { .Buy => plus(spent, size), .Sell => minus(spent, size) }
+        }
+        let holdings: Vec<Holding> = []
+        for thread in threads {
+            if holding_on(thread, day)? is .Some(h) { holdings.push(h) }
+        }
+        out.push(DayHoldings { day, holdings, spent })
+    }
+    History { account: account.id, days: out }
+}
+
+/// Runs the `holding` calculator over trades up to `until`. Accounts and securities share one
+/// currency (`settle`), so what it is called makes no difference to the numbers.
+priv fn Book.threads(b: Book, account: ledger.AccountId, trades: [Trade], until: ledger.Day) -> Vec<Thread> fails { Refusal } {
+    let currency = money.DEFAULT_CURRENCY
+    let made = [holding.Trade {
+        security: "${t.security.n}"
+        date: t.day.to_number()
+        qty: match t.side { .Buy => t.shares.to_decimal(), .Sell => t.shares.to_decimal().neg() }
+        price: money.Money.new(t.price.to_decimal(), currency)
+    } for t in trades]
+    let quotes = [holding.Quote { security: "${p.security.n}", date: p.day.to_number(), price: money.Money.new(p.price.to_decimal(), currency) } for p in b.prices]
+    let rows = holding.forward_at(holding.Account { currency }, made, quotes, [], until.to_number()) catch { std.Overflow {} => fail .TooLarge }
+    let threads: Vec<Thread> = []
+    for s in b.sorted_securities() {
+        let name = "${s.id.n}"
+        let own = [r.clone() for r in rows if r.security == name]
+        if own.is_empty() { continue }
+        let priced = [t.day.to_number() for t in trades if t.security == s.id]
+        for p in b.prices { if p.security == s.id { priced.push(p.day.to_number()) } }
+        priced.sort()
+        threads.push(Thread { steps: steps(b, account, s)?, security: s.clone(), rows: own, priced })
+    }
+    threads
+}
+
+priv fn holding_on(t: Thread, day: ledger.Day) -> Option<Holding> fails { Refusal } {
+    let at = day.to_number() - t.rows[0].date
+    if at < 0 || at >= t.rows.len().to_i64() { return .None }
+    let row = t.rows[at.to_u64()]
+    if row.qty.is_zero() { return .None }
+    let cost = decimal.Decimal.ZERO
+    for s in t.steps { if s.day <= day { cost = s.cost } }
+    let priced_on = t.rows[0].date
+    for n in t.priced { if n <= day.to_number() { priced_on = n } }
+    .Some(Holding {
+        security: t.security.clone()
+        shares: Shares { units: fitted(row.qty)?.to_units() }
+        price: fitted(row.price)?
+        priced_on: day_of(priced_on)?
+        cost
+    })
+}
+
+priv fn fitted(d: decimal.Decimal) -> ledger.Amount fails { Refusal } {
+    ledger.Amount.from_decimal(d) catch { _ => fail .TooLarge }
+}
+
+priv fn day_of(n: i64) -> ledger.Day fails { Refusal } {
+    ledger.Day.from_number(n) catch { _ => fail .Unavailable { detail: "Day $n is outside the years the ledger knows." } }
+}

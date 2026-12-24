@@ -1,0 +1,267 @@
+/// One body of expectations, run against the portfolio in memory and the portfolio in SQLite.
+namespace portfolio.file
+
+priv fn amount(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+priv fn shares(text: str) -> portfolio.Shares { portfolio.Shares.parse(text) ?? portfolio.Shares.ZERO }
+priv fn day(text: str) -> ledger.Day { ledger.Day.parse(text) ?? ledger.Day.EPOCH }
+priv fn dec(text: str) -> decimal.Decimal { decimal.Decimal.parse_exact(text) ?? decimal.Decimal.MIN }
+
+priv const BROKER: ledger.AccountId = ledger.AccountId { n: 1 }
+priv const CHECKING: ledger.AccountId = ledger.AccountId { n: 2 }
+priv const SECOND: ledger.AccountId = ledger.AccountId { n: 3 }
+
+/// Two investment accounts and one that is not.
+priv fn accounts() needs { ledger.Ledger } fails { ledger.Refusal } {
+    for (name, kind) in [("Broker", ledger.Kind.Investment), ("Checking", .Checking), ("Second", .Investment)] {
+        let _ = ledger.Ledger.create_account(ledger.NewAccount { name: name.clone(), kind, opening: amount("5000"), opened: day("2026-12-01") })?
+    }
+}
+
+priv fn deal(side: portfolio.Side, ticker: str, on: str, count: str, price: str) -> portfolio.NewTrade {
+    portfolio.NewTrade { account: BROKER, security: .Ticker(ticker.clone()), day: day(on), side, shares: shares(count), price: amount(price) }
+}
+
+/// Everything an account's page and the other operations can show, to see whether anything changed.
+@derive(Eq, Show)
+priv struct Everything {
+    securities: Vec<portfolio.Security>
+    prices: Vec<portfolio.Price>
+    trades: Vec<portfolio.Trade>
+    second_trades: Vec<portfolio.Trade>
+    history: portfolio.History
+    second_history: portfolio.History
+}
+
+priv fn everything() -> Everything
+    needs { portfolio.Portfolio }
+    fails { portfolio.Refusal }
+{
+    let prices: Vec<portfolio.Price> = []
+    let securities = portfolio.Portfolio.securities()?
+    for s in securities { prices.append_move(portfolio.Portfolio.prices(s.id)?) }
+    Everything {
+        securities
+        prices
+        trades: portfolio.Portfolio.trades(BROKER)?
+        second_trades: portfolio.Portfolio.trades(SECOND)?
+        history: portfolio.Portfolio.history(BROKER, day("2026-12-12"), 90)?
+        second_history: portfolio.Portfolio.history(SECOND, day("2026-12-12"), 90)?
+    }
+}
+
+/// One day of one holding.
+@derive(Eq, Show)
+priv struct Line { day: ledger.Day, shares: portfolio.Shares, price: ledger.Amount, priced_on: ledger.Day, cost: decimal.Decimal }
+
+priv fn line(on: str, count: str, price: str, priced_on: str, cost: str) -> Line {
+    Line { day: day(on), shares: shares(count), price: amount(price), priced_on: day(priced_on), cost: dec(cost) }
+}
+
+priv fn check_portfolio() needs { portfolio.Portfolio, std.test.Asserts } fails { portfolio.Refusal } {
+    assert portfolio.Portfolio.securities()?.is_empty() && portfolio.Portfolio.trades(BROKER)?.is_empty()
+    let none = portfolio.Portfolio.history(BROKER, day("2026-12-03"), 90)?
+    assert none.days.len() == 3 && none.days[2].holdings.is_empty() && none.days[2].spent.is_zero()
+
+    let acme = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: " acme ", name: " Acme \"Corp\"; -- ", exchange: "xnas", currency: "usd" })?
+    assert acme == portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: "ACME", name: "Acme \"Corp\"; --", exchange: "XNAS", currency: "USD" }
+    let euro = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "EURO", currency: "EUR" })?
+    assert euro.name == "EURO" && euro.exchange == "" && euro.id == portfolio.SecurityId { n: 2 }
+
+    // Ten at 10, then thirty at 20: 700 for forty, 17.50 each. Ten sold leave 525 for thirty.
+    let first = portfolio.Portfolio.add_trade(deal(.Buy, "acme", "2026-12-02", "10", "10"))?
+    assert first == portfolio.Trade { id: portfolio.TradeId { n: 1 }, account: BROKER, security: acme.id, day: day("2026-12-02"), side: .Buy, shares: shares("10"), price: amount("10") }
+    let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { security: .Known(acme.id), ..deal(.Buy, "", "2026-12-04", "30", "20") })?
+    let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-07", "10", "25"))?
+    // A ticker nobody has used yet brings its security along.
+    let _ = portfolio.Portfolio.add_trade(deal(.Buy, " bolt", "2026-12-07", "0.0003", "0.0007"))?
+    assert [s.ticker.clone() for s in portfolio.Portfolio.securities()?] == ["ACME", "BOLT", "EURO"]
+    assert [t.id.n for t in portfolio.Portfolio.trades(BROKER)?] == [4, 3, 2, 1]
+
+    let typed = portfolio.Portfolio.set_price(acme.id, day("2026-12-05"), amount("22.5"))?
+    assert typed == portfolio.Price { security: acme.id, day: day("2026-12-05"), price: amount("22.5"), origin: .Typed }
+    let _ = portfolio.Portfolio.set_price(acme.id, day("2026-12-08"), amount("99"))?
+    let _ = portfolio.Portfolio.set_price(acme.id, day("2026-12-08"), amount("26"))?
+    // Fetched prices never replace a typed one, and the later of two for a day counts.
+    let closes = [(day("2026-12-05"), "1"), (day("2026-12-09"), "2"), (day("2026-12-09"), "27.25")]
+    assert portfolio.Portfolio.keep_fetched(acme.id, [portfolio.DayPrice { day: c.0, price: amount(c.1) } for c in closes])? == 1
+    assert [(p.day.to_text(), p.price, p.origin) for p in portfolio.Portfolio.prices(acme.id)?] == [("2026-12-05", amount("22.5"), portfolio.Origin.Typed), ("2026-12-08", amount("26"), .Typed), ("2026-12-09", amount("27.25"), .Fetched)]
+
+    let h = portfolio.Portfolio.history(BROKER, day("2026-12-10"), 90)?
+    assert h.days.len() == 10 && h.days[0].day == day("2026-12-01") && h.days[0].holdings.is_empty()
+    let seen: Vec<Line> = []
+    for d in h.days { for x in d.holdings { if x.security.ticker == "ACME" { seen.push(Line { day: d.day, shares: x.shares, price: x.price, priced_on: x.priced_on, cost: x.cost }) } } }
+    assert seen == [
+        line("2026-12-02", "10", "10", "2026-12-02", "100"),
+        line("2026-12-03", "10", "10", "2026-12-02", "100"),
+        line("2026-12-04", "40", "20", "2026-12-04", "700"),
+        line("2026-12-05", "40", "22.5", "2026-12-05", "700"),
+        line("2026-12-06", "40", "22.5", "2026-12-05", "700"),
+        line("2026-12-07", "30", "25", "2026-12-07", "525"),
+        line("2026-12-08", "30", "26", "2026-12-08", "525"),
+        line("2026-12-09", "30", "27.25", "2026-12-09", "525"),
+        line("2026-12-10", "30", "27.25", "2026-12-09", "525"),
+    ]
+    assert [(m.ticker.clone(), m.day.to_text(), m.last.to_text()) for m in h.missing()] == [
+        ("ACME", "2026-12-03", "2026-12-02"), ("ACME", "2026-12-06", "2026-12-05"),
+        ("BOLT", "2026-12-08", "2026-12-07"), ("BOLT", "2026-12-09", "2026-12-07"),
+        ("ACME", "2026-12-10", "2026-12-09"), ("BOLT", "2026-12-10", "2026-12-07"),
+    ]
+    let last = h.days[9].clone()
+    assert last.holdings[0].value() == dec("817.5") && last.holdings[0].gain() == dec("292.5")
+    // Eight places, none lost.
+    assert last.holdings[1].value().to_str() == "0.00000021" && last.holdings[1].gain().is_zero()
+    assert last.spent == dec("450.00000021") && last.cash(amount("5000")) == dec("4549.99999979")
+    assert last.worth(last.cash(amount("5000"))) is .Estimate { missing, total } && total == dec("5367.5") && missing.len() == 2
+    assert h.days[4].value() == .Known { total: dec("900") }
+
+    // Later trades and prices do not reach back.
+    assert portfolio.Portfolio.history(BROKER, day("2026-12-05"), 2)?.days == [h.days[3].clone(), h.days[4].clone()]
+    assert portfolio.Portfolio.history(BROKER, day("2026-11-30"), 90)?.days.is_empty()
+
+    // Refusals, none of which changes anything, a security brought along included.
+    let before = everything()?
+    let nobody = ledger.AccountId { n: 99 }
+    let good = deal(.Buy, "NEWCO", "2026-12-09", "1", "1")
+    for (new, why) in [
+        (portfolio.NewTrade { account: nobody, ..good.clone() }, portfolio.Refusal.UnknownAccount { account: nobody }),
+        (portfolio.NewTrade { account: CHECKING, ..good.clone() }, .NotInvestment { kind: .Checking }),
+        (portfolio.NewTrade { security: .Known(portfolio.SecurityId { n: 77 }), ..good.clone() }, .UnknownSecurity { security: portfolio.SecurityId { n: 77 } }),
+        (deal(.Buy, "  ", "2026-12-09", "1", "1"), .BlankTicker),
+        (deal(.Buy, "a b", "2026-12-09", "1", "1"), .BadTicker { ticker: "A B" }),
+        (deal(.Buy, "euro", "2026-12-09", "1", "1"), .ForeignCurrency { ticker: "EURO", currency: "EUR", account: "USD" }),
+        (deal(.Buy, "NEWCO", "2026-12-09", "0", "1"), .NoShares),
+        (deal(.Sell, "ACME", "2026-12-09", "-1", "1"), .NoShares),
+        (deal(.Buy, "NEWCO", "2026-12-09", "1", "0"), .NoPrice),
+        (deal(.Buy, "NEWCO", "2026-12-09", "1", "-3"), .NoPrice),
+        (deal(.Buy, "NEWCO", "2026-11-30", "1", "1"), .BeforeOpening { opened: day("2026-12-01") }),
+        (deal(.Sell, "NEWCO", "2026-12-09", "1", "1"), .Oversold { ticker: "NEWCO", day: day("2026-12-09"), held: portfolio.Shares.ZERO, sold: shares("1") }),
+        (deal(.Sell, "ACME", "2026-12-09", "30.0001", "1"), .Oversold { ticker: "ACME", day: day("2026-12-09"), held: shares("30"), sold: shares("30.0001") }),
+        // Enough on the day, but the ten sold on the 7th would then be missing.
+        (deal(.Sell, "ACME", "2026-12-04", "31", "1"), .Oversold { ticker: "ACME", day: day("2026-12-07"), held: shares("9"), sold: shares("10") }),
+        (deal(.Buy, "NEWCO", "2026-12-09", "900000000000000", "2"), .TooLarge),
+        // Affordable at a cent, but not at the 27.25 the shares were worth.
+        (deal(.Buy, "ACME", "2026-12-09", "900000000000000", "0.01"), .TooLarge),
+        (deal(.Buy, "ACME", "2026-12-09", "922337203685477.5807", "0.0001"), .TooLarge),
+    ] {
+        assert (try portfolio.Portfolio.add_trade(new)).err() == .Some(why.clone())
+        assert (try portfolio.Portfolio.edit_trade(portfolio.TradeId { n: 4 }, new)).err() is .Some(_)
+    }
+    let trade = portfolio.TradeId { n: 41 }
+    assert (try portfolio.Portfolio.edit_trade(trade, good)).err() == .Some(portfolio.Refusal.UnknownTrade { trade })
+    assert (try portfolio.Portfolio.delete_trade(trade)).err() == .Some(portfolio.Refusal.UnknownTrade { trade })
+    // Turned into a sale of five, the thirty bought on the 4th are missing on the 7th.
+    let short = portfolio.Refusal.Oversold { ticker: "ACME", day: day("2026-12-07"), held: shares("5"), sold: shares("10") }
+    assert (try portfolio.Portfolio.edit_trade(portfolio.TradeId { n: 2 }, deal(.Sell, "ACME", "2026-12-04", "5", "20"))).err() == .Some(short)
+    for (new, why) in [
+        (portfolio.NewSecurity { ticker: "acme", exchange: "XNAS", currency: "USD" }, portfolio.Refusal.TickerTaken { ticker: "ACME", exchange: "XNAS" }),
+        (portfolio.NewSecurity { ticker: "", currency: "USD" }, .BlankTicker),
+        (portfolio.NewSecurity { ticker: "ABCDEFGHIJKLMNOPQRSTU", currency: "USD" }, .BadTicker { ticker: "ABCDEFGHIJKLMNOPQRSTU" }),
+        (portfolio.NewSecurity { ticker: "X", currency: "US" }, .BadCurrency { currency: "US" }),
+        (portfolio.NewSecurity { ticker: "X", currency: "U5D" }, .BadCurrency { currency: "U5D" }),
+    ] { assert (try portfolio.Portfolio.add_security(new)).err() == .Some(why.clone()) }
+    let ghost = portfolio.SecurityId { n: 9 }
+    assert (try portfolio.Portfolio.prices(ghost)).err() == .Some(portfolio.Refusal.UnknownSecurity { security: ghost })
+    assert (try portfolio.Portfolio.set_price(ghost, day("2026-12-09"), amount("1"))).err() == .Some(portfolio.Refusal.UnknownSecurity { security: ghost })
+    assert (try portfolio.Portfolio.set_price(acme.id, day("2026-12-09"), amount("0"))).err() == .Some(portfolio.Refusal.NoPrice)
+    assert (try portfolio.Portfolio.set_price(acme.id, day("2026-12-09"), amount("900000000000000"))).err() == .Some(portfolio.Refusal.TooLarge)
+    assert (try portfolio.Portfolio.keep_fetched(acme.id, [portfolio.DayPrice { day: day("2026-12-10"), price: amount("28") }, portfolio.DayPrice { day: day("2026-12-11"), price: amount("0") }])).err() == .Some(portfolio.Refusal.NoPrice)
+    assert (try portfolio.Portfolio.delete_price(acme.id, day("2026-12-11"))).err() == .Some(portfolio.Refusal.NoSuchPrice { security: acme.id, day: day("2026-12-11") })
+    assert (try portfolio.Portfolio.trades(nobody)).err() == .Some(portfolio.Refusal.UnknownAccount { account: nobody })
+    assert (try portfolio.Portfolio.history(nobody, day("2026-12-12"), 90)).err() == .Some(portfolio.Refusal.UnknownAccount { account: nobody })
+    assert (try portfolio.Portfolio.history(CHECKING, day("2026-12-12"), 90)).err() == .Some(portfolio.Refusal.NotInvestment { kind: .Checking })
+    assert everything()? == before
+
+    // An edit is recalculated from its day on: twenty at 40 instead of ten at 10.
+    let edited = portfolio.Portfolio.edit_trade(first.id, deal(.Buy, "ACME", "2026-12-03", "20", "40"))?
+    assert edited.id == first.id && edited.shares == shares("20")
+    let after = portfolio.Portfolio.history(BROKER, day("2026-12-10"), 90)?
+    assert after.days[1].holdings.is_empty() && after.days[2].holdings[0].cost == dec("800")
+    // 1400 for fifty is 28 each, and ten sold leave 1120 for forty.
+    assert after.days[9].holdings[0].cost == dec("1120") && after.days[9].holdings[0].shares == shares("40")
+    assert after.days[9].spent == dec("1150.00000021")
+    // An edit can bring a security along too, and move a trade to another account.
+    let moved = portfolio.Portfolio.edit_trade(portfolio.TradeId { n: 4 }, portfolio.NewTrade { account: SECOND, ..deal(.Buy, "cog", "2026-12-08", "2", "3") })?
+    assert moved.account == SECOND && portfolio.Portfolio.trades(SECOND)?.len() == 1 && portfolio.Portfolio.trades(BROKER)?.len() == 3
+    assert [s.ticker.clone() for s in portfolio.Portfolio.securities()?] == ["ACME", "BOLT", "COG", "EURO"]
+    // One account's shares cannot be sold from another.
+    assert (try portfolio.Portfolio.add_trade(deal(.Sell, "COG", "2026-12-09", "1", "3"))).err() is .Some(portfolio.Refusal.Oversold { .. })
+
+    // Deleting the edited trade is as if it had never been.
+    assert portfolio.Portfolio.delete_trade(first.id)?.price == amount("40")
+    let less = portfolio.Portfolio.history(BROKER, day("2026-12-10"), 90)?
+    assert less.days[2].holdings.is_empty() && less.days[9].holdings[0].shares == shares("20") && less.days[9].holdings[0].cost == dec("400")
+    assert portfolio.Portfolio.delete_price(acme.id, day("2026-12-08"))?.price == amount("26")
+    let unpriced = portfolio.Portfolio.history(BROKER, day("2026-12-08"), 1)?
+    assert unpriced.days[0].holdings[0].priced_on == day("2026-12-07") && unpriced.days[0].holdings[0].price == amount("25")
+
+    // Sold out: gone from the holdings, still in the list of trades.
+    let _ = portfolio.Portfolio.add_trade(deal(.Sell, "ACME", "2026-12-10", "20", "30"))?
+    let empty = portfolio.Portfolio.history(BROKER, day("2026-12-11"), 1)?
+    assert empty.days[0].holdings.is_empty() && empty.days[0].spent == dec("-250") && portfolio.Portfolio.trades(BROKER)?.len() == 3
+
+    // The same ticker on two exchanges has to be told apart.
+    let other = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", exchange: "XLON", currency: "USD" })?
+    assert (try portfolio.Portfolio.add_trade(deal(.Buy, "acme", "2026-12-11", "1", "1"))).err() == .Some(portfolio.Refusal.AmbiguousTicker { ticker: "ACME" })
+    let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { security: .Known(other.id), ..deal(.Buy, "", "2026-12-11", "1", "1") })?
+    assert [(s.ticker.clone(), s.exchange.clone()) for s in portfolio.Portfolio.securities()?][0] == ("ACME", "XLON")
+}
+
+test "contract: the portfolio in memory" {
+    provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+        accounts()?
+        check_portfolio()?
+    }
+}
+
+test "contract: the portfolio in SQLite" {
+    provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+        let _ = db.prepare()?
+        assert sql.migrate(migrations())? == 1
+        accounts()?
+        check_portfolio()?
+    }
+}
+
+/// Generated work, most of it admitted and some refused; every answer is kept.
+priv fn replies(seed: u64) -> Vec<portfolio.Reply> needs { portfolio.Portfolio } {
+    let t = std.tape.fresh(seed)
+    let today = day("2026-12-20")
+    let out: Vec<portfolio.Reply> = []
+    for _ in 0..12 {
+        let new = portfolio.NewTrade {
+            account: if t.pick(5) == 0 { SECOND } else { BROKER }
+            security: .Ticker(["AAA", "BBB", "CCC"][t.pick(3)].clone())
+            day: today.plus(t.int_span(-20, 2))
+            side: if t.pick(3) == 0 { .Sell } else { .Buy }
+            shares: portfolio.Shares.from_units(t.int_span(0, 500_000)) ?? portfolio.Shares.ZERO
+            price: ledger.Amount.from_units(t.int_span(1, 3_000_000)) ?? ledger.Amount.ZERO
+        }
+        let id = portfolio.TradeId { n: t.int_span(1, 8) }
+        out.push(portfolio.answer(match t.pick(6) {
+            0 => .DeleteTrade { id, account: BROKER },
+            1 => .EditTrade { id, trade: new },
+            _ => .AddTrade(new),
+        }, today))
+    }
+    out
+}
+
+test "contract: both portfolios answer generated work alike" {
+    let changed: u64 = 0
+    let refused: u64 = 0
+    for seed in 0u64..25 {
+        let memory = provide { ledger.Ledger.Memory(ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}) } {
+            accounts()?
+            replies(seed)
+        }
+        let file = provide { sql.sqlite.Memory, db.Sqlite, Sqlite } {
+            let _ = db.prepare()?
+            let _ = sql.migrate(migrations())?
+            accounts()?
+            replies(seed)
+        }
+        assert memory == file
+        for r in memory { if r is .Changed(_) { changed += 1 } else { refused += 1 } }
+    }
+    assert changed > 100 && refused > 40
+}

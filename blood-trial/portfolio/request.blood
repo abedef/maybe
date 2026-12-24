@@ -1,0 +1,78 @@
+/// Portfolio calls as data, as `ledger.Request` is for the ledger: a window queues a `Request` and
+/// is later handed the `Reply`.
+namespace portfolio
+
+/// Days of holdings a reply carries.
+pub const HISTORY_DAYS: u64 = 90
+
+@derive(Eq, Show)
+pub enum Request {
+    Show { account: ledger.AccountId }
+    AddTrade(NewTrade)
+    EditTrade { id: TradeId, trade: NewTrade }
+    /// `account` is the one to show afterwards.
+    DeleteTrade { id: TradeId, account: ledger.AccountId }
+}
+
+pub fn Request.account(r: Request) -> ledger.AccountId {
+    match r {
+        .Show { account } => account,
+        .AddTrade(t) => t.account,
+        .EditTrade { trade, .. } => trade.account,
+        .DeleteTrade { account, .. } => account,
+    }
+}
+
+/// What a window shows of one account, all read after the request was carried out.
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub today: ledger.Day
+    pub account: ledger.AccountId
+    /// Every security there is, which includes all those in `trades`.
+    pub securities: Vec<Security>
+    pub trades: Vec<Trade>
+    pub history: History
+}
+
+@derive(Eq, Show)
+pub enum Reply {
+    Shown(Snapshot)
+    /// A trade was added, edited or deleted.
+    Changed(Snapshot)
+    /// Nothing changed.
+    Refused { request: Request, why: Refusal }
+    /// The change was saved, but reading the portfolio back failed.
+    SavedUnread { why: Refusal }
+}
+
+/// Carries out one request. `today` is where the history ends.
+pub fn answer(move request: Request, today: ledger.Day) -> Reply needs { Portfolio } {
+    let changes = !(request is .Show { .. })
+    try {
+        write(request)?
+        let shown = snapshot(request.account(), today) catch { why => {
+            if changes { return Reply.SavedUnread { why } }
+            fail why
+        } }
+        if changes { Reply.Changed(shown) } else { Reply.Shown(shown) }
+    } catch { why => Reply.Refused { request, why } }
+}
+
+priv fn write(request: Request) needs { Portfolio } fails { Refusal } {
+    match request {
+        .Show { .. } => {},
+        .AddTrade(new) => { let _ = Portfolio.add_trade(new)? },
+        .EditTrade { id, trade } => { let _ = Portfolio.edit_trade(id, trade)? },
+        .DeleteTrade { id, .. } => { let _ = Portfolio.delete_trade(id)? },
+    }
+}
+
+priv fn snapshot(account: ledger.AccountId, today: ledger.Day) -> Snapshot needs { Portfolio } fails { Refusal } {
+    Snapshot {
+        today
+        account
+        securities: Portfolio.securities()?
+        trades: Portfolio.trades(account)?
+        history: Portfolio.history(account, today, HISTORY_DAYS)?
+    }
+}

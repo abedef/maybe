@@ -1,0 +1,28 @@
+/// Exact sums and products. `Book` admits a change only while every share count times the highest
+/// price ever seen, summed over an account, stays within `LIMIT`; below it a product has at most
+/// 15 digits before the point and 8 behind, well inside the 28 a `Decimal` holds exactly.
+namespace portfolio
+
+/// Decimal places of a product of `Shares` and a price.
+priv const VALUE_SCALE: u8 = 8
+
+/// The most a `ledger.Amount` can say, in whole units of money.
+priv const LIMIT: decimal.Decimal = decimal.Decimal.from_i64(922_337_203_685_477)
+
+priv fn times(shares: Shares, price: ledger.Amount) -> decimal.Decimal {
+    // Two numbers of 15 digits before the point cannot overflow; one past `LIMIT` is refused by `Book`.
+    shares.to_decimal().saturating_mul(price.to_decimal())
+}
+
+priv fn plus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_add(b) }
+priv fn minus(a: decimal.Decimal, b: decimal.Decimal) -> decimal.Decimal { a.saturating_sub(b) }
+
+/// What `held` shares that cost `cost` still cost once `sold` of them are gone: the rest of an even
+/// split, to eight places, halves away from zero. Nothing is left over when all are sold.
+priv fn cost_left(cost: decimal.Decimal, held: Shares, sold: Shares) -> decimal.Decimal fails { Refusal } {
+    if sold == held { return decimal.Decimal.ZERO }
+    try {
+        let gone = cost.checked_mul(sold.to_decimal())?.div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)?
+        cost.checked_sub(gone)?
+    } catch { _ => fail .TooLarge }
+}

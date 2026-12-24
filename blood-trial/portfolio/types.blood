@@ -1,0 +1,162 @@
+/// The words of a portfolio: securities, trades and prices, what can be asked and how it can be
+/// refused. Nothing here knows about SQL, the network or windows.
+namespace portfolio
+
+@derive(Copy, Eq, Show)
+pub struct SecurityId { pub n: i64 }
+
+@derive(Copy, Eq, Show)
+pub struct TradeId { pub n: i64 }
+
+/// A number of shares in whole ten-thousandths, as Rails' `qty` column keeps them.
+@derive(Copy, Eq, Ord, Show)
+pub struct Shares { priv units: i64 }
+
+pub const Shares.ZERO: Shares = Shares { units: 0 }
+
+/// Reads plain decimal text; more than four places or too many digits is refused, never rounded.
+pub fn Shares.parse(text: str) -> Shares fails { ledger.NotAnAmount } {
+    Shares { units: ledger.Amount.parse(text)?.to_units() }
+}
+
+pub fn Shares.from_units(units: i64) -> Shares fails { ledger.NotAnAmount } {
+    Shares { units: ledger.Amount.from_units(units)?.to_units() }
+}
+
+/// The count of ten-thousandths, for storage.
+pub fn Shares.to_units(s: Shares) -> i64 { s.units }
+
+pub fn Shares.to_decimal(s: Shares) -> decimal.Decimal {
+    // `ledger.SCALE` is a valid scale, so the fallback is never taken.
+    decimal.Decimal.from_i64_scale(s.units, ledger.SCALE) ?? decimal.Decimal.ZERO
+}
+
+pub fn Shares.is_positive(s: Shares) -> bool { s.units > 0 }
+
+/// Something that can be held. `ticker` is in capitals; no two securities share a ticker and an
+/// exchange. `exchange` is a market identifier such as `XNAS`, or empty.
+@derive(Eq, Show)
+pub struct Security {
+    pub id: SecurityId
+    pub ticker: str
+    pub name: str
+    pub exchange: str
+    pub currency: str
+}
+
+/// Asks for a security to be added. A blank name becomes the ticker.
+@derive(Eq, Show)
+pub struct NewSecurity {
+    pub ticker: str
+    pub name: str = ""
+    pub exchange: str = ""
+    pub currency: str
+}
+
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Side { Buy, Sell }
+
+/// Which security a trade is in: one already known, or whatever a person typed.
+@derive(Eq, Show)
+pub enum Pick {
+    Known(SecurityId)
+    /// A ticker nobody has used yet adds a security in the account's currency along with the trade.
+    Ticker(str)
+}
+
+/// Shares bought or sold in one account. `shares` and `price` are both more than zero.
+@derive(Copy, Eq, Show)
+pub struct Trade {
+    pub id: TradeId
+    pub account: ledger.AccountId
+    pub security: SecurityId
+    pub day: ledger.Day
+    pub side: Side
+    pub shares: Shares
+    /// What one share cost or fetched.
+    pub price: ledger.Amount
+}
+
+/// Asks for a trade to be recorded, or for one to become this.
+@derive(Eq, Show)
+pub struct NewTrade {
+    pub account: ledger.AccountId
+    pub security: Pick
+    pub day: ledger.Day
+    pub side: Side
+    pub shares: Shares
+    pub price: ledger.Amount
+}
+
+/// Who said what a price was.
+@derive(Copy, Eq, Show, std.Draw)
+pub enum Origin { Typed, Fetched }
+
+/// What one share was worth at the end of a day. A security has at most one a day.
+@derive(Copy, Eq, Show)
+pub struct Price {
+    pub security: SecurityId
+    pub day: ledger.Day
+    pub price: ledger.Amount
+    pub origin: Origin
+}
+
+/// A day and a price, for a security known from elsewhere.
+@derive(Copy, Eq, Show)
+pub struct DayPrice {
+    pub day: ledger.Day
+    pub price: ledger.Amount
+}
+
+/// Everything a portfolio can refuse, wherever it is kept.
+@derive(Eq, Show)
+pub enum Refusal {
+    UnknownAccount { account: ledger.AccountId }
+    /// Only an investment account holds securities.
+    NotInvestment { kind: ledger.Kind }
+    UnknownSecurity { security: SecurityId }
+    UnknownTrade { trade: TradeId }
+    NoSuchPrice { security: SecurityId, day: ledger.Day }
+    BlankTicker
+    /// Letters, digits and `. - ^ =` make a ticker, 20 of them at most.
+    BadTicker { ticker: str }
+    TickerTaken { ticker: str, exchange: str }
+    /// More than one exchange lists the typed ticker.
+    AmbiguousTicker { ticker: str }
+    /// Not three letters.
+    BadCurrency { currency: str }
+    /// The security is priced in another currency than the account's; nothing here converts yet.
+    ForeignCurrency { ticker: str, currency: str, account: str }
+    NoShares
+    NoPrice
+    /// The account did not exist yet on that day.
+    BeforeOpening { opened: ledger.Day }
+    /// A sale of `sold` on `day` when only `held` were there.
+    Oversold { ticker: str, day: ledger.Day, held: Shares, sold: Shares }
+    /// A value would no longer fit an `ledger.Amount`.
+    TooLarge
+    /// The portfolio could not be read or written.
+    Unavailable { detail: str }
+}
+
+/// The seam between a portfolio and everything that uses it. A refused operation changes nothing.
+pub service Portfolio {
+    /// In order of ticker, then exchange.
+    fn securities() -> Vec<Security> fails { Refusal };
+    fn add_security(security: NewSecurity) -> Security fails { Refusal };
+    /// One account's trades, newest first.
+    fn trades(account: ledger.AccountId) -> Vec<Trade> fails { Refusal };
+    fn add_trade(trade: NewTrade) -> Trade fails { Refusal };
+    /// Replaces everything about a trade but its id.
+    fn edit_trade(id: TradeId, trade: NewTrade) -> Trade fails { Refusal };
+    fn delete_trade(id: TradeId) -> Trade fails { Refusal };
+    /// The prices of a security in order of day.
+    fn prices(security: SecurityId) -> Vec<Price> fails { Refusal };
+    /// Types in a price, in place of any that day has.
+    fn set_price(security: SecurityId, day: ledger.Day, price: ledger.Amount) -> Price fails { Refusal };
+    fn delete_price(security: SecurityId, day: ledger.Day) -> Price fails { Refusal };
+    /// Keeps fetched prices, all or none, but never in place of a typed one. Returns how many were kept.
+    fn keep_fetched(security: SecurityId, prices: Vec<DayPrice>) -> u64 fails { Refusal };
+    /// The holdings of an account at the end of each of the `days` days ending on `until`.
+    fn history(account: ledger.AccountId, until: ledger.Day, days: u64) -> History fails { Refusal };
+}
