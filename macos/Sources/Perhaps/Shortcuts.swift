@@ -313,7 +313,7 @@ struct DeleteTransactionIntent: AppIntent {
     @MainActor func perform() async throws -> some IntentResult {
         let id = transaction.id
         guard try openSnapshot().book.entries[id]?.transaction != nil else { throw LedgerError("That transaction no longer exists.") }
-        try await requestConfirmation(result: .result(dialog: "Delete \(transaction.name)?"))
+        try await requestConfirmation(dialog: "Delete \(transaction.name)?")
         try AppModel.shared.change("Delete Transaction") { $0.deleteEntries([id]) }
         return .result()
     }

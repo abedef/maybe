@@ -40,6 +40,8 @@ final class AppModel {
     /// Requests already answered, so that a coin with gaps is not asked about after every edit.
     @ObservationIgnored private var answeredPriceRequests: Set<PriceService.Request> = []
     @ObservationIgnored private var dayObserver: NSObjectProtocol?
+    /// nil when the app runs without a file, as for screenshots.
+    private(set) var cloud: CloudSync?
 
     init(store: Store?, book: Book?) {
         self.store = store
@@ -71,6 +73,8 @@ final class AppModel {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let store = try Store(path: folder.appending(path: "Ledger.sqlite").path(percentEncoded: false))
             let model = AppModel(store: store, book: try store.load())
+            model.cloud = CloudSync(file: try SyncFile(path: folder.appending(path: "Sync.sqlite").path(percentEncoded: false)), model: model)
+            model.cloud?.resume()
             model.updateRates()
             return model
         } catch {
@@ -109,6 +113,7 @@ final class AppModel {
     /// The same, for callers that report the error themselves.
     func change(_ name: String, _ change: (inout Book) throws -> Void) throws {
         guard let old = snapshot?.book else { throw LedgerError("Set up your ledger first.") }
+        if let reason = cloud?.reasonNotToEdit { throw LedgerError(reason) }
         var book = old
         try change(&book)
         guard book != old else { return }
@@ -116,9 +121,10 @@ final class AppModel {
         registerUndo(name, old: old)
     }
 
-    private func replace(_ old: Book?, with book: Book) throws {
+    private func replace(_ old: Book?, with book: Book, fromCloud: Bool = false) throws {
         try store?.save(book, replacing: old)
         snapshot = Snapshot(book: book, previous: snapshot)
+        if !fromCloud, let old { cloud?.bookChanged(from: old, to: book) }
         if let id = selectedAccountID, book.accounts[id] == nil { section = .dashboard }
     }
 
@@ -143,10 +149,24 @@ final class AppModel {
         undoManager?.setActionName(name)
     }
 
+    /// Shows what came in from iCloud. Undo would take other people's changes back too, so it starts over.
+    func replaceFromCloud(with book: Book) throws {
+        try replace(snapshot?.book, with: book, fromCloud: true)
+        undoManager?.removeAllActions()
+    }
+
+    /// Keeps a copy of the ledger next to it, before another one takes its place.
+    func keepCopy() throws {
+        guard let store, snapshot != nil else { return }
+        let time = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.omitted))
+        try store.backUp(to: AppModel.folder.appending(path: "Before iCloud \(time).sqlite").path(percentEncoded: false))
+    }
+
     /// Replaces everything: first launch, demo data, or data brought over from Maybe.
     @discardableResult
     func open(_ book: Book) -> Bool {
         do {
+            guard cloud?.isOn != true else { throw LedgerError("This ledger is in iCloud. Turn off iCloud in Settings before replacing it.") }
             try replace(snapshot?.book, with: book)
             undoManager?.removeAllActions()
             answeredPriceRequests = []

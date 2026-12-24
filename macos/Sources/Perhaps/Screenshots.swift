@@ -98,7 +98,7 @@ enum Screenshots {
                 piece.close()
             }
         }
-        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-data", .data)] {
+        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-icloud", .cloud), ("settings-data", .data)] {
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
             settings.title = "Settings"
