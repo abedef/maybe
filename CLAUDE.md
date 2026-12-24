@@ -44,6 +44,9 @@ The app is being rebuilt in [Blood](https://blood-lang.org), a pre-alpha languag
 ### Commands (`bin/dx help` lists all)
 - `bin/dx test [-k TEXT]` - check, lint and test the Blood workspace (starts Postgres and Redis if needed)
 - `bin/dx mutate FAULTS.json [-j N] [-- test args]` - fault injection: each one-line fault runs in its own fresh copy of the workspace, so runs can never collide
+- `bin/dx on dell <cmd>` - copy this checkout to the build machine `dell` over ssh and run `bin/dx <cmd>` there (`test`, `linux`, `mutate`, `oracle`). Prefer it for gates and fault injection when this machine is loaded; a file argument must be a path inside the checkout
+  - `bin/dx on dell linux` is the full gate there (all tests, as CI runs them). `bin/dx on dell test` runs natively and is faster, but `dell` has the Wayland headers installed, which makes Blood 0.0.19's `ui` fail to compile, so the `screen` and `app` tests are refused there and it exits non-zero; use it for every other package
+  - `dell` is also a media centre: never start anything there that opens a window or plays sound, and never run the desktop app on it
 - `bin/dx linux` - the same in a Linux container on a clean copy, as CI runs it
 - `bin/dx linux-sh [-p] [-o DIR] '<cmd>'` - run a command in that container on a writable copy of `blood-trial/`; `/out` is `tmp/linux-out` here, `-p` publishes port 8443
 - `bin/dx linux-build ENTRY -o PATH` - build a Linux executable and bring it back, e.g. `serverproof.server.main`
