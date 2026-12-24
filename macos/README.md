@@ -24,7 +24,10 @@ swift test                # run the tests
 ./build-app.sh      # make dist/Perhaps.app
 ```
 
-The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
+Without more, the app is signed for local use only, and iCloud is off in it. `./setup-signing.sh`, once per Mac, gets
+a development profile for the team in `identity.sh` that covers what `Perhaps.entitlements` lists. Giving the
+app to other people needs a Developer ID and notarization, `aps-environment` set to `production`, and the database
+layout deployed to production in the CloudKit Console.
 
 Three environment variables help while developing:
 
@@ -38,7 +41,7 @@ Three environment variables help while developing:
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-Network requests are made only when they are needed. Exchange rates come from
+Apart from iCloud, if you turn it on, network requests are made only when they are needed. Exchange rates come from
 frankfurter.dev when you use more than one currency, and are asked for by currency code and date. Daily
 prices of the coins in your crypto accounts come from Coinbase, and are asked for by ticker and date.
 
@@ -70,6 +73,24 @@ Perhaps has actions for the Shortcuts app, Spotlight and Siri, in place of the R
 Accounts, Get Net Worth, and Find, Add, Edit and Delete Transaction. From a script, make a shortcut with one
 of them and use `shortcuts run "Its Name"`. They need the built app, not `swift run`.
 
+## iCloud
+
+Settings > iCloud keeps the ledger the same on all your Macs and shares it with people you invite. It needs a
+build signed with the iCloud entitlement; other builds work without it.
+
+- The ledger file stays complete on every Mac. `Sync.sqlite`, next to it, only remembers what iCloud has.
+- iCloud holds one record per row, in one zone. A row's contents are in an encrypted field.
+- Edits merge field by field. If two people change the same field, the last one to sync wins. Deleting wins
+  over editing.
+- Chats, and what Claude may see, stay on each Mac.
+- Exchange rates, including ones entered by hand, and downloaded prices are not synced.
+- Joining a ledger replaces the one on the Mac, after copying it aside as `Before iCloud ….sqlite`.
+- If the app is signed for another iCloud container, sync turns itself off and the ledger stays. Turning it on
+  again uploads the ledger to the new container.
+
+`LedgerCore/Sync.swift` decides what to send and how to merge, and is tested without iCloud.
+`Perhaps/CloudSync.swift` moves the records.
+
 ## How it is organized
 
 - `Sources/LedgerCore` has no interface code. `Book` is everything the user entered. `Store` saves it.
@@ -82,8 +103,8 @@ As in the Rails app, a negative amount is money coming into an account.
 
 ## What is not here
 
-Bank connections through Plaid, family sharing, and billing. There is no sign-in, because the
-ledger belongs to whoever uses the Mac.
+Bank connections through Plaid, and billing. There is no sign-in: the Mac's iCloud account is all that sync and
+sharing need.
 Maybe's price and rate provider, Synth, has closed. Exchange rates and crypto prices have new sources (see
 above). Stock prices come from your trades and from prices you enter, as does a coin whose ticker you
 also trade in an investment account, because some funds share a coin's ticker.
