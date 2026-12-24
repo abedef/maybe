@@ -23,6 +23,22 @@ enum Screenshots {
         }
     }
 
+    /// A made-up RBC file that overlaps with the demo ledger.
+    private static func sampleImport(_ book: Book) throws -> ImportDraft {
+        let account = book.sortedAccounts.first { $0.kind == .depository }
+        let known = book.entries.all.filter { $0.accountID == account?.id && $0.transaction != nil }.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(3)
+        func line(_ day: Day, _ name: String, _ amount: Decimal) -> String {
+            let c = day.components
+            return "Chequing,00000-0001234,\(c.month)/\(c.day)/\(c.year),,\"\(name)\",,,\(amount.plain),"
+        }
+        let lines = ["Account Type,Account Number,Transaction Date,Cheque Number,Description 1,Description 2,CAD$,USD$"]
+            + known.map { line($0.date, $0.name, -$0.amount) } + [line(.today - 1, "CORNER CAFE", -4), line(.today, "BOOK SHOP", -28)]
+        var draft = try ImportDraft(kind: .transactions, fileName: "sample.csv", text: lines.joined(separator: "\n"), book: book)
+        for key in draft.accountKeys { draft.accountTargets[key] = account.map { .existing($0.id) } }
+        draft.findDuplicates(in: book)
+        return draft
+    }
+
     private static func capture(_ folder: URL) async throws {
         try await settle()
         guard let model, let book = model.snapshot?.book, let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else {
@@ -76,6 +92,11 @@ enum Screenshots {
             model.sheet = nil
             try await settle()
         }
+        let importing = NSWindow(contentViewController: NSHostingController(rootView: ImportView(snapshot: Snapshot(book: book), sample: try sampleImport(book)).environment(model)))
+        importing.isReleasedWhenClosed = false
+        importing.makeKeyAndOrderFront(nil)
+        try await snap("import-rows", importing)
+        importing.close()
         if let account = book.sortedAccounts.first(where: { $0.kind == .investment }), let snapshot = model.snapshot,
            let holding = snapshot.currentHoldings(account.id).first, let security = book.securities[holding.securityID],
            let trade = snapshot.trades(accountID: account.id, securityID: security.id).first,
