@@ -1,0 +1,175 @@
+namespace web
+
+priv fn some_day(n: i64) -> ledger.Day { ledger.Day.from_number(20_811 + n) ?? ledger.Day.EPOCH }
+
+/// Names with everything JSON has to escape.
+priv const NAMES: [str; 5] = ["Rent", "It's \"quoted\" \\ here", "Café ünï 日本", "line\nbreak\tand tab", "🚆 train"]
+
+/// A request that is often refused: accounts that do not exist, days before the opening, blank names.
+priv fn draw_request(mut t: std.Tape, accounts: u64) -> ledger.Request {
+    let name = if t.pick(12) == 0 { "  " } else { NAMES[t.pick(5)].clone() }
+    let amount = ledger.Amount.from_units(t.int_span(-20_000, 90_000_000)) ?? ledger.Amount.ZERO
+    if accounts == 0 || t.pick(5) == 0 {
+        return .CreateAccount(ledger.NewAccount { name, kind: ledger.KINDS[t.pick(6)], opening: amount, opened: some_day(-t.int_span(0, 120)) })
+    }
+    .AddTransaction(ledger.NewTransaction {
+        account: ledger.AccountId { n: t.int_span(1, accounts.to_i64() + 1) }
+        day: some_day(-t.int_span(-3, 130)), name, flow: if t.pick(2) == 0 { .Inflow } else { .Outflow }, amount
+    })
+}
+
+priv fn session(seed: u64) -> Vec<ledger.Reply> needs { ledger.Ledger } {
+    let t = std.tape.fresh(seed)
+    let out: Vec<ledger.Reply> = []
+    let accounts: u64 = 0
+    for _ in 0..t.pick(25) + 1 {
+        let reply = ledger.answer(draw_request(mut t, accounts), some_day(0))
+        if reply is .Created(_) { accounts += 1 }
+        out.push(move reply)
+    }
+    out
+}
+
+// As in `ledger`, a property that calculates balances cannot run on the VM engine that shrinks, so
+// these make their own tapes and name the failing seed.
+test "law: the page's ledger answers as Ledger.Memory does, counts its changes, and survives being stored" {
+    let refused: u64 = 0
+    for seed in 0u64..120 {
+        let memory = provide { ledger.Ledger.Memory(ledger.Book {}) } { session(seed) }
+        let lent = std.hot.box_new(Shelf {})
+        let kept = provide { Kept(lent) } { session(seed) }
+        let shelf = std.hot.box_into_inner<Shelf>(lent)
+        assert (seed, kept.view_of()) == (seed, memory.view_of())
+        let changes: u64 = 0
+        for r in kept { if r is .Refused { .. } { refused += 1 } else { changes += 1 } }
+        assert (seed, shelf.revision) == (seed, changes)
+        let back = read_book(write_book(shelf.book))?
+        assert (seed, back.accounts.view_of()) == (seed, shelf.book.accounts.view_of())
+        assert (seed, back.transactions.view_of()) == (seed, shelf.book.transactions.view_of())
+    }
+    assert refused > 100
+}
+
+test "the demo ledger keeps the rules a stored ledger has to keep" {
+    for extra in [0u64, 500] {
+        let b = demo(some_day(0), extra)
+        assert b.transactions.len() == 52 + extra
+        // Opened a hundred days ago; the long list fills the 99 days after the opening and today.
+        assert [a.opened for a in b.accounts] == [some_day(-100), some_day(-100), some_day(-100), some_day(-100)]
+        let first = some_day(0)
+        for t in b.transactions { if t.name.starts_with("Small change") && t.day < first { first = t.day } }
+        assert first == if extra == 0 { some_day(0) } else { some_day(-99) }
+        assert read_book(write_book(b))?.transactions == b.transactions
+    }
+}
+
+test "a stored ledger that breaks a rule is refused, and says where" {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Card", kind: .CreditCard, opening: ledger.Amount.parse("12.5")?, opened: some_day(-10) })?
+    let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(-9), name: "Fuel", flow: .Outflow, amount: ledger.Amount.parse("3")? })?
+    let good = write_book(b)
+    // What browsers hold today. Changing it needs a new version number.
+    assert good == r#"{"version":1,"accounts":[{"id":1,"name":"Card","kind":"credit_card","currency":"USD","opening":"12.5000","opened":"2026-12-14"}],"transactions":[{"id":1,"account":1,"day":"2026-12-15","name":"Fuel","amount":"-3.0000"}]}"#
+    for (from, to, why) in [
+        (r#""version":1"#, r#""version":2"#, "version 2 of the format"),
+        (r#"{"id":1,"name""#, r#"{"id":2,"name""#, "account 2 is out of order"),
+        (r#"{"id":1,"account""#, r#"{"id":7,"account""#, "transaction 7 is out of order"),
+        (r#"{"id":1,"name""#, r#"{"id":0,"name""#, "account 0 is out of order"),
+        (r#"{"id":1,"account""#, r#"{"id":0,"account""#, "transaction 0 is out of order"),
+        (r#""account":1"#, r#""account":2"#, "transaction 1"),
+        (r#""account":1"#, r#""account":0"#, "transaction 1"),
+        ("credit_card", "piggy_bank", "account 1"),
+        ("credit_card", "property", "transaction 1"),
+        ("USD", "EUR", "account 1"),
+        ("12.5000", "12.50001", "account 1"),
+        ("-3.0000", "0", "transaction 1"),
+        ("-3.0000", "much", "transaction 1"),
+        ("2026-12-15", "2026-12-13", "transaction 1"),
+        ("2026-12-14", "2026-02-30", "account 1"),
+        ("Fuel", " ", "transaction 1"),
+        ("Card", "", "account 1"),
+        ("12.5000", "922337203685477.5807", "its balances do not fit"),
+    ] {
+        assert good.contains(from)
+        assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+    for text in ["", "null", "[]", good.replace("]}", "]")] { assert (try read_book(text)).is_err() }
+    for (from, to, why) in [
+        (r#""version":1"#, r#""version":0"#, "version 0 of the format"),
+        ("Card", " Card", "account 1"),
+        ("Fuel", "", "transaction 1"),
+    ] {
+        assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+}
+
+test "a stored ledger whose balance did not fit on some earlier day is refused" {
+    // Money in that does not fit on its own day, though the latest balance does: on the opening day
+    // with the money out the day after, and on the day after with the money out a day later still.
+    for (down, up, on) in [(-9i64, -10i64, "2026-12-14"), (-8, -9, "2026-12-15")] {
+        let b = ledger.Book {}
+        let _ = b.create_account(ledger.NewAccount { name: "Edge", kind: .Checking, opening: ledger.Amount.parse("922337203685477")?, opened: some_day(-10) })?
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(down), name: "down", flow: .Outflow, amount: ledger.Amount.parse("10")? })?
+        let good = write_book(b)
+        assert read_book(good)?.transactions == b.transactions
+        let refused = ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(up), name: "up", flow: .Inflow, amount: ledger.Amount.parse("5")? }
+        assert some_day(up).to_text() == on && (try b.add_transaction(refused)).err() == .Some(ledger.Refusal.TooLarge)
+        let forged = good.replace("]}", ",{\"id\":2,\"account\":1,\"day\":\"$on\",\"name\":\"up\",\"amount\":\"5.0000\"}]}")
+        assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
+    }
+}
+
+test "a stored ledger whose accounts each fit but whose total does not is refused" {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "One", kind: .Checking, opening: ledger.Amount.parse("500000000000000")?, opened: some_day(-10) })?
+    let second = ledger.NewAccount { name: "Two", kind: .Savings, opening: ledger.Amount.parse("500000000000000")?, opened: some_day(-10) }
+    assert (try b.create_account(second)).err() == .Some(ledger.Refusal.TooLarge)
+    let good = write_book(b)
+    let forged = good.replace("}],\"transactions\"", "},{\"id\":2,\"name\":\"Two\",\"kind\":\"savings\",\"currency\":\"USD\",\"opening\":\"500000000000000.0000\",\"opened\":\"2026-12-14\"}],\"transactions\"")
+    assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
+    // The same second account owing that much is a ledger a `Book` allows: the total is what is refused.
+    assert read_book(forged.replace("savings", "loan"))?.accounts.len() == 2
+}
+
+test "the names of kinds in a stored ledger stay as they are" {
+    let b = ledger.Book {}
+    for k in ledger.KINDS {
+        let _ = b.create_account(ledger.NewAccount { name: "A", kind: k, opening: ledger.Amount.ZERO, opened: some_day(0) })?
+    }
+    let text = write_book(b)
+    let at: u64 = 0
+    for name in ["checking", "savings", "credit_card", "investment", "loan", "property"] {
+        at = text.find_from("\"kind\":\"$name\"", at)? + 1
+    }
+    assert read_book(text)?.accounts == b.accounts
+    // The demo ledger's kinds, which its figures alone do not show.
+    assert [a.kind for a in demo(some_day(0), 0).accounts] == [ledger.Kind.Checking, .Savings, .CreditCard, .Property]}
+
+test "the demo ledger adds up to the figures worked out by hand, to the last place" {
+    let plain = demo(some_day(0), 0).overview()?
+    assert plain.net_worth == ledger.Amount.parse("232571.51")? && plain.accounts[0].balance == ledger.Amount.parse("8791")?
+    // With 20,000 more, half of each hundred in and half out: recounted outside Blood.
+    let long = demo(some_day(0), 20_000).overview()?
+    assert long.accounts[0].balance == ledger.Amount.parse("8594")? && long.net_worth == ledger.Amount.parse("232374.51")?
+    // And with 150, where they do not cancel.
+    assert demo(some_day(0), 150).overview()?.accounts[0].balance == ledger.Amount.parse("21146.75")?
+}
+
+test "the check on earlier days ends on the account's own last day, whatever other accounts hold" {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Quiet", kind: .Checking, opening: ledger.Amount.ZERO, opened: some_day(-30) })?
+    let _ = b.create_account(ledger.NewAccount { name: "Busy", kind: .Savings, opening: ledger.Amount.ZERO, opened: some_day(-20) })?
+    for (account, on) in [(1i64, -25i64), (2, 40_000), (1, -28)] {
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: account }, day: some_day(on), name: "x", flow: .Inflow, amount: ledger.Amount.parse("1")? })?
+    }
+    assert last_day(b, b.accounts[0]) == some_day(-25) && last_day(b, b.accounts[1]) == some_day(40_000)
+    // An account nothing was recorded in is checked on its opening day alone.
+    let _ = b.create_account(ledger.NewAccount { name: "New", kind: .Loan, opening: ledger.Amount.ZERO, opened: some_day(5) })?
+    assert last_day(b, b.accounts[2]) == some_day(5)
+    // The day after the opening counts, and a second transaction on the last day changes nothing.
+    for _ in 0u64..2 {
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 3 }, day: some_day(6), name: "x", flow: .Outflow, amount: ledger.Amount.parse("1")? })?
+        assert last_day(b, b.accounts[2]) == some_day(6)
+    }
+    assert read_book(write_book(b))?.transactions == b.transactions
+}

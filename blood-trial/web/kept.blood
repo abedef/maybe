@@ -1,0 +1,38 @@
+/// The ledger of one open page. `ledger.Ledger.Memory` owns its book until its `provide` block ends, and
+/// here every call from the browser is a block of its own, so this layer lends the book out instead.
+namespace web
+
+pub struct Shelf {
+    pub book: ledger.Book = ledger.Book {}
+    /// Grows with every change, so the page can tell whether there is something new to store.
+    pub revision: u64 = 0
+}
+
+/// The same answers as `Ledger.Memory`: `Book` makes every decision in both. `at` is a box made by
+/// `lend`; a `Mutex`, as `Ledger.Memory` has, does not link for WebAssembly, where there is one thread.
+priv layer Kept(at: u64): ledger.Ledger {
+    fn overview() -> ledger.Overview fails { ledger.Refusal } { settled(on_shelf(at) { mut s => try s.book.overview() })? }
+    fn statement(account: ledger.AccountId, until: ledger.Day, days: u64) -> ledger.Statement fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => try s.book.statement(account, until, days) })?
+    }
+    fn create_account(account: ledger.NewAccount) -> ledger.Account fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.create_account(account)) })?
+    }
+    fn add_transaction(transaction: ledger.NewTransaction) -> ledger.Transaction fails { ledger.Refusal } {
+        settled(on_shelf(at) { mut s => s.changed(try s.book.add_transaction(transaction)) })?
+    }
+}
+
+priv fn on_shelf<R: ?Discard>(at: u64, body: |mut Shelf| -> R from { body }) -> R { std.hot.with_box_mut<Shelf, R>(at, body) }
+
+priv fn Shelf.changed<T>(mut s: Shelf, move made: Result<T, ledger.Refusal>) -> Result<T, ledger.Refusal> {
+    if made.is_ok() { s.revision += 1 }
+    made
+}
+
+priv fn settled<T>(move r: Result<T, ledger.Refusal>) -> T fails { ledger.Refusal } {
+    match move r {
+        .Ok(x) => x,
+        .Err(why) => fail why,
+    }
+}

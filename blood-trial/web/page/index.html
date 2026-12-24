@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maybe</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<p id="error" role="alert" hidden></p>
+<!-- `app.js` gives this its id: `host.js` starts by itself when it finds #surface. -->
+<main data-surface><canvas id="back"></canvas><canvas id="labels"></canvas><div id="access"></div></main>
+<footer>
+<button type="button" id="download">Download ledger</button>
+<button type="button" id="load">Load a ledger file</button>
+<input type="file" id="file" accept=".json,application/json" hidden>
+<span id="note" role="status"></span>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

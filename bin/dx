@@ -26,13 +26,20 @@ Services (Postgres and Redis for this checkout)
 
 Blood
   test [args]      blood check, lint and test on this machine (args go to `blood test`)
-  mutate FAULTS.json [-j N] [--keep] [-- args]
+  mutate FAULTS.json [-j N] [--keep] [--run CMD] [-- args]
                    fault injection: apply each one-line fault in its own fresh copy of the
-                   workspace and report which the tests catch (see blood-trial/tools/mutate.py)
+                   workspace and report which the tests catch (see blood-trial/tools/mutate.py).
+                   --run CMD runs a shell command in each copy instead of `blood test`, e.g.
+                   --run 'WEB_SMOKE=require web/smoke.sh' for faults in web/page/*.js
   app [-- args]    build the desktop app and run it; args are a ledger file, by default
                    ~/Library/Application Support/Maybe/ledger.db
   app-shoot <dir>  run a scripted session on a new ledger in <dir> and write pictures of the
                    window there, without opening one
+  web              build the app for the browser and serve it on 127.0.0.1:$DX_WEB_PORT until
+                   Ctrl+C (needs LLVM 23's wasm-ld, see blood-trial/web/README.md)
+  web-test [args]  build the page and try it in a headless browser with Playwright (web/smoke.sh);
+                   skipped, with the reason, where LLVM 23, node, Playwright or a browser is missing.
+                   args go to the test: --only=TEXT runs the checks whose name has TEXT, --headed
   linux            the same checks in a Linux container on a clean copy, as CI runs them
   linux-sh [-p] [-o DIR] '<cmd>'
                    run a shell command in that container, in a writable copy of blood-trial/
@@ -106,6 +113,7 @@ load_env() {
   set +a
   # Not stored in .env.dev, so checkouts made before this port existed get it too.
   export DX_HTTPS_PORT="${DX_HTTPS_PORT:-$((17443 + DX_SLOT))}"
+  export DX_WEB_PORT="${DX_WEB_PORT:-$((18443 + DX_SLOT))}"
   export DX_BLOOD_VERSION
   DX_BLOOD_VERSION="$(tr -d '[:space:]' <"$BLOOD_DIR/.blood-version")"
   export DX_RUBY_VERSION
@@ -116,7 +124,7 @@ load_env() {
 
 dc() { docker compose --project-directory "$ROOT" -f "$ROOT/compose.dev.yml" "$@"; }
 
-need_docker() { docker info >/dev/null 2>&1 || die "Docker is not running. Start Docker Desktop and retry."; }
+need_docker() { docker info >/dev/null 2>&1 || die "Docker is not running. Start it (Docker Desktop, or dockerd on Linux) and retry."; }
 
 # --- commands ----------------------------------------------------------------
 
@@ -155,6 +163,7 @@ cmd_status() {
   echo "postgres  $DATABASE_URL"
   echo "redis     $REDIS_URL"
   echo "https     127.0.0.1:$DX_HTTPS_PORT (container port 8443, while \`linux-sh -p\` runs)"
+  echo "web       http://127.0.0.1:$DX_WEB_PORT/ (while \`web\` runs)"
   if docker info >/dev/null 2>&1; then dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'; fi
 }
 
@@ -191,6 +200,11 @@ cmd_app_shoot() {
   build_app
   "$APP_BIN" --shoot "$1"
   ls "$1"/*.png
+}
+
+cmd_web() {
+  "$BLOOD_DIR/web/build.sh"
+  exec python3 "$BLOOD_DIR/web/tools/serve.py" "$BLOOD_DIR/.blood/web" "$DX_WEB_PORT"
 }
 
 cmd_linux() {
@@ -345,6 +359,8 @@ main() {
     psql) need_docker; dc exec db psql -U postgres blood_dev "$@" ;;
     test) cmd_test "$@" ;;
     mutate) services_up; exec python3 "$ROOT/blood-trial/tools/mutate.py" "$@" ;;
+    web) cmd_web ;;
+    web-test) exec "$BLOOD_DIR/web/smoke.sh" "$@" ;;
     linux) cmd_linux ;;
     linux-sh) cmd_linux_sh "$@" ;;
     linux-build) cmd_linux_build "$@" ;;
