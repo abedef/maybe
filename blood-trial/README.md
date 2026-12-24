@@ -30,7 +30,7 @@ transactions, and see balances, net worth and a 90-day chart. Nothing can be edi
 | [`db/`](db/README.md) | the same service in a SQLite file |
 | [`screen/`](screen/README.md) | state, messages, `update` and `draw`; no I/O |
 | [`app/`](app/README.md) | the program: window, clock, file |
-| [`categories/`](categories/README.md) | categories, tags and merchants, with their panel and pickers (50 tests); not in the window yet |
+| [`categories/`](categories/README.md) | categories, tags and merchants, with their panel and pickers (76 tests); not in the window yet |
 
 **On Linux.** All four packages are ordinary workspace members, and `bin/dx linux` and CI check, lint
 and test them like the rest. Nothing had to be kept out: tests use `ui`'s headless window, which needs
