@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.activate()
         }
         if let folder = Screenshots.requestedFolder { Screenshots.run(into: folder) }
+        else if let question = Ask.question { Ask.run(question) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -61,6 +62,7 @@ struct AppCommands: Commands {
             Button("Transactions") { model.section = .transactions }.keyboardShortcut("2")
             Button("Budgets") { model.section = .budgets }.keyboardShortcut("3")
             Button("Rules") { model.section = .rules }.keyboardShortcut("4")
+            Button("Ask Claude") { model.section = .chat }.keyboardShortcut("5")
             Divider()
         }
     }

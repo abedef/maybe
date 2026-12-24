@@ -2,7 +2,7 @@
 
 A native macOS version of the [Maybe](https://github.com/maybe-finance/maybe) personal finance app.
 Everything runs on your Mac: the calculations are written in Swift, the data is one SQLite file, and
-there is no server and no account. It needs macOS 14 or later.
+there is no server and no account. It needs macOS 27 or later.
 
 Perhaps is a fork of Maybe under the same [AGPLv3 license](../LICENSE). It is not affiliated with or
 endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so the app has its own name.
@@ -15,7 +15,7 @@ endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so 
 
 ## Build and run
 
-With Xcode 16 or its command line tools:
+With Xcode 27:
 
 ```sh
 cd macos
@@ -26,19 +26,43 @@ swift test                # run the tests
 
 The app is signed for local use only. Giving it to other people needs a Developer ID and notarization.
 
-Two environment variables help while developing:
+Three environment variables help while developing:
 
 - `PERHAPS_FOLDER` keeps the ledger in another folder, so your own data stays out of it.
 - `PERHAPS_SCREENSHOTS` fills the app with demo data, saves a picture of each screen to that folder and quits.
+- `PERHAPS_ASK` asks Claude that question, prints the answer or the whole error and quits. It works only together with
+  `PERHAPS_FOLDER`, fills an empty folder with demo data, and uses the same access as the chat, so it is billed.
 
 ## Your data
 
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-There are two kinds of network request, and only when they are needed. Exchange rates come from
+Network requests are made only when they are needed. Exchange rates come from
 frankfurter.dev when you use more than one currency, and are asked for by currency code and date. Daily
 prices of the coins in your crypto accounts come from Coinbase, and are asked for by ticker and date.
+
+The chat is off until you turn it on. What you type goes to Anthropic as it is. When Claude wants something from the
+ledger, the app finds it on the Mac, shows exactly what would be sent, and sends it only if you allow it: once, always, or
+only the transactions you pick. Settings > Claude has the choices per account and kind of data: Ask (the default), Always or
+Never. An account set to Never is left out of totals and net worth too. Taking a permission back also keeps earlier answers
+that relied on it from being sent again. Without asking, Claude learns only the type of each account, under a label such as
+"Savings #2", and its name once you set some of its data to Always. Claude can't change the ledger. Chats and choices are
+saved in the ledger file.
+
+![The app asks before sending transactions to Claude, with sample data](docs/screenshots/chat-permission-rows.png)
+
+## Claude
+
+The app calls the Claude API through [App Attest](https://platform.claude.com/docs/en/manage-claude/app-attest):
+Apple confirms that a copy is genuine, and Anthropic gives it a short-lived token. There is no key in the app.
+This works only in a build signed by the team in `identity.sh`, and all of its use is billed to that team's
+Anthropic workspace. To make one, run `./setup-signing.sh` once per Mac, then `./build-app.sh`. It also needs a Mac
+with a Secure Enclave, Full Security and System Integrity Protection. `Perhaps.entitlements` lists what the app asks
+Apple for. Other builds need the user's own API key, in Settings > Claude. The chat uses Claude Opus 5.5, because Opus 5.6
+works only in workspaces with 30-day data retention.
+
+![A chat with Claude, with sample data](docs/screenshots/chat.png)
 
 ## Shortcuts
 
@@ -58,7 +82,7 @@ As in the Rails app, a negative amount is money coming into an account.
 
 ## What is not here
 
-Bank connections through Plaid, the AI chat, family sharing, and billing. There is no sign-in, because the
+Bank connections through Plaid, family sharing, and billing. There is no sign-in, because the
 ledger belongs to whoever uses the Mac.
 Maybe's price and rate provider, Synth, has closed. Exchange rates and crypto prices have new sources (see
 above). Stock prices come from your trades and from prices you enter, as does a coin whose ticker you
@@ -77,4 +101,5 @@ also trade in an investment account, because some funds share a coin's ticker.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
   type column.
 - Search covers names, notes and merchants.
+- The chat uses Claude instead of OpenAI. It can also look up holdings and budgets.
 - Rules run on new and imported transactions, or when you ask.

@@ -1,5 +1,6 @@
 import AppKit
 import LedgerCore
+import ScreenCaptureKit
 import SwiftUI
 
 /// Draws the app's own windows, filled with demo data, into PNG files and quits. Set
@@ -33,7 +34,7 @@ enum Screenshots {
         func accountID(_ kind: AccountKind) -> String? { book.sortedAccounts.first { $0.kind == kind }?.id }
         func snap(_ name: String, _ target: NSWindow? = nil) async throws {
             try await settle()
-            try save(target ?? window.attachedSheet ?? window, folder.appending(path: name + ".png"))
+            try await save(target ?? window, folder.appending(path: name + ".png"))
         }
 
         for (suffix, appearance) in [("", NSAppearance.Name.aqua), ("-dark", .darkAqua)] {
@@ -49,6 +50,24 @@ enum Screenshots {
             }
         }
         NSApp.appearance = NSAppearance(named: .aqua)
+        model.section = .chat
+        model.chat.showSample(nil)
+        try await snap("chat-consent")
+        model.chat.showSample(sampleChat)
+        try await snap("chat")
+        model.chat.showSampleRequest { $0.balanceSheet() }
+        try await snap("chat-permission")
+        model.chat.showSample(sampleChat)
+        model.chat.showSampleRequest {
+            var query = Lookup.TransactionQuery()
+            query.minimumAmount = 700
+            query.start = (Day.today - 45).description
+            return $0.transactions(query)
+        }
+        try await snap("chat-permission-rows")
+        model.chat.showSample(sampleChat)
+        model.chat.select(nil)
+        try await snap("chat-new")
         let sheets: [(String, Sheet)] = [("new-account", .newAccount), ("new-transaction", .newTransaction(accountID: nil)),
                                          ("edit-rule", .rule(book.sortedRules.first?.id)), ("import", .importFile)]
         for (name, sheet) in sheets {
@@ -57,31 +76,59 @@ enum Screenshots {
             model.sheet = nil
             try await settle()
         }
-        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-data", .data)] {
+        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-data", .data)] {
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
             settings.title = "Settings"
             settings.isReleasedWhenClosed = false
-            settings.orderFront(nil)
+            settings.makeKeyAndOrderFront(nil)
             try await snap(name, settings)
             settings.close()
         }
         let welcome = NSWindow(contentViewController: NSHostingController(rootView: WelcomeView().environment(model).frame(width: 900, height: 600)))
         welcome.title = "Perhaps"
         welcome.isReleasedWhenClosed = false
-        welcome.orderFront(nil)
+        welcome.makeKeyAndOrderFront(nil)
         try await snap("welcome", welcome)
     }
 
+    private static let sampleChat = Chat(title: "Where did my money go this month?", messages: [
+        ChatMessage(role: .user, text: "Where did my money go this month?"),
+        ChatMessage(role: .assistant, text: """
+            You spent **$3,120.00**, about 8% more than in a usual month.
+
+            | Category | Spent | Share |
+            | --- | --- | --- |
+            | Rent & Utilities | $1,850.00 | 59.3% |
+            | Food & Drink | $640.00 | 20.5% |
+            | Shopping | $630.00 | 20.2% |
+
+            - **Food & Drink** is the one that grew.
+            - Rent is unchanged.
+
+            Do you want to see which restaurants made up the difference?
+            """),
+    ])
+
     private static func settle() async throws { try await Task.sleep(for: .milliseconds(1200)) }
 
-    private static func save(_ window: NSWindow, _ url: URL) throws {
-        // The frame view includes the title bar and toolbar.
-        guard let view = window.contentView?.superview ?? window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw LedgerError("Could not draw \(url.lastPathComponent).")
+    /// Only a real capture includes the glass sidebar and toolbar. Capturing the app's own windows needs no permission.
+    private static func save(_ window: NSWindow, _ url: URL) async throws {
+        let content = try await SCShareableContent.currentProcess
+        guard let target = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) }) else {
+            throw LedgerError("Could not find the window for \(url.lastPathComponent).")
         }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw LedgerError("Could not write \(url.lastPathComponent).") }
+        let configuration = SCStreamConfiguration()
+        configuration.width = Int(window.frame.width * 2)
+        configuration.height = Int(window.frame.height * 2)
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        // A sheet is a window of its own on top of the main one.
+        configuration.includeChildWindows = true
+        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration)
+        guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw LedgerError("Could not write \(url.lastPathComponent).")
+        }
         try png.write(to: url)
     }
 }
