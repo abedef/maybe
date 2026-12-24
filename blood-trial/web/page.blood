@@ -76,11 +76,14 @@ priv fn Page.begin(mut p: Page, move book: ledger.Book, today: ledger.Day) {
     p.send(.Refresh)
 }
 
-/// Starts on the stored ledger in `text`, or on the demo ledger with `extra` more transactions when there
-/// is none. False, and nothing changes, when `text` is no ledger or `today` no day.
+/// The most transactions `?rows=` adds to the demo ledger: more would only run the page out of memory.
+pub const MOST_EXTRA: u64 = 200_000
+
+/// Starts on the stored ledger in `text`, or on the demo ledger with `extra` more transactions (at most
+/// `MOST_EXTRA`) when there is none. False, and nothing changes, when `text` is no ledger or `today` no day.
 pub fn Page.begin_text(mut p: Page, today: i64, extra: u64, text: [u8]) -> bool {
     let day = ledger.Day.from_number(today) catch { ledger.NotADay { .. } => return false }
-    let book = if text.is_empty() { demo(day, extra) } else {
+    let book = if text.is_empty() { demo(day, std.num.min(extra, MOST_EXTRA)) } else {
         try { read_book(std.text.from_utf8_slice(text)?)? } catch { Unreadable { .. } => return false, std.Malformed => return false }
     }
     p.begin(move book, day)

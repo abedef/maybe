@@ -7,7 +7,8 @@ import { drawStrokes } from './strokes.js'
 const KEY = 'maybe.ledger'
 const query = new URLSearchParams(location.search)
 // `?rows=N` opens a demo ledger with N more transactions, to try long lists. It is never stored.
-const rows = Math.min(Number(query.get('rows')) || 0, 1_000_000)
+// The module takes at most 200,000 (`MOST_EXTRA`); anything that is not a count means none.
+const rows = Math.min(Math.max(Math.trunc(Number(query.get('rows'))) || 0, 0), 200_000)
 
 const banner = document.getElementById('error')
 const say = text => {
@@ -32,7 +33,13 @@ host = await start({
   throw err
 })
 
-open()
+try {
+  open()
+} catch (err) {
+  // A trap in the module: the window is dead, and nothing more will be stored.
+  stop(`The ledger could not be opened: ${err?.message ?? err}.`)
+  throw err
+}
 // The host moves the browser's focus with Blood's only while the window has it.
 document.getElementById('surface').focus({ preventScroll: true })
 host.send()
@@ -111,10 +118,16 @@ function begin(text) {
 function save() {
   const n = storing ? call('pack_ledger') >>> 0 : 0
   if (!n) return
-  const text = withBytes(n, (at, memory) => {
-    call('read_ledger', at, n)
-    return new TextDecoder().decode(new Uint8Array(memory.buffer, at, n))
-  })
+  let text
+  try {
+    text = withBytes(n, (at, memory) => {
+      if (call('read_ledger', at, n) >>> 0 !== n) throw Error('short')
+      return new TextDecoder().decode(new Uint8Array(memory.buffer, at, n))
+    })
+  } catch {
+    // The module counts this change as stored, so say that it is not.
+    return stop('The last change could not be written out for storing, probably for lack of memory.')
+  }
   try {
     localStorage.setItem(KEY, text)
   } catch {

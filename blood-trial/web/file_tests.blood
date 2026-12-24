@@ -87,4 +87,51 @@ test "a stored ledger that breaks a rule is refused, and says where" {
         assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
     }
     for text in ["", "null", "[]", good.replace("]}", "]")] { assert (try read_book(text)).is_err() }
+    for (from, to, why) in [
+        (r#""version":1"#, r#""version":0"#, "version 0 of the format"),
+        ("Card", " Card", "account 1"),
+        ("Fuel", "", "transaction 1"),
+    ] {
+        assert (try read_book(good.replace(from, to))).err() == .Some(Unreadable { why: why.clone() })
+    }
+}
+
+test "a stored ledger whose balance did not fit on some earlier day is refused" {
+    // Money in that does not fit on its own day, though the latest balance does: on the opening day
+    // with the money out the day after, and on the day after with the money out a day later still.
+    for (down, up, on) in [(-9i64, -10i64, "2026-12-14"), (-8, -9, "2026-12-15")] {
+        let b = ledger.Book {}
+        let _ = b.create_account(ledger.NewAccount { name: "Edge", kind: .Checking, opening: ledger.Amount.parse("922337203685477")?, opened: some_day(-10) })?
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(down), name: "down", flow: .Outflow, amount: ledger.Amount.parse("10")? })?
+        let good = write_book(b)
+        assert read_book(good)?.transactions == b.transactions
+        let refused = ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: some_day(up), name: "up", flow: .Inflow, amount: ledger.Amount.parse("5")? }
+        assert some_day(up).to_text() == on && (try b.add_transaction(refused)).err() == .Some(ledger.Refusal.TooLarge)
+        let forged = good.replace("]}", ",{\"id\":2,\"account\":1,\"day\":\"$on\",\"name\":\"up\",\"amount\":\"5.0000\"}]}")
+        assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
+    }
+}
+
+test "the names of kinds in a stored ledger stay as they are" {
+    let b = ledger.Book {}
+    for k in ledger.KINDS {
+        let _ = b.create_account(ledger.NewAccount { name: "A", kind: k, opening: ledger.Amount.ZERO, opened: some_day(0) })?
+    }
+    let text = write_book(b)
+    let at: u64 = 0
+    for name in ["checking", "savings", "credit_card", "investment", "loan", "property"] {
+        at = text.find_from("\"kind\":\"$name\"", at)? + 1
+    }
+    assert read_book(text)?.accounts == b.accounts
+    // The demo ledger's kinds, which its figures alone do not show.
+    assert [a.kind for a in demo(some_day(0), 0).accounts] == [ledger.Kind.Checking, .Savings, .CreditCard, .Property]}
+
+test "the demo ledger adds up to the figures worked out by hand, to the last place" {
+    let plain = demo(some_day(0), 0).overview()?
+    assert plain.net_worth == ledger.Amount.parse("232571.51")? && plain.accounts[0].balance == ledger.Amount.parse("8791")?
+    // With 20,000 more, half of each hundred in and half out: recounted outside Blood.
+    let long = demo(some_day(0), 20_000).overview()?
+    assert long.accounts[0].balance == ledger.Amount.parse("8594")? && long.net_worth == ledger.Amount.parse("232374.51")?
+    // And with 150, where they do not cancel.
+    assert demo(some_day(0), 150).overview()?.accounts[0].balance == ledger.Amount.parse("21146.75")?
 }

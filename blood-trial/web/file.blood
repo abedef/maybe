@@ -51,6 +51,15 @@ pub fn read_book(text: str) -> ledger.Book fails { Unreadable } {
         b.transactions.push(ledger.Transaction { id: t.id, account: ledger.AccountId { n: t.account }, day, name: t.name.clone(), amount })
     }
     let _ = b.overview() catch { _ => fail Unreadable { why: "its balances do not fit" } }
+    // A `Book` also refuses a change that leaves any earlier day with a balance that does not fit.
+    for a in b.accounts {
+        let last = a.opened
+        for t in b.transactions {
+            if t.account == a.id && t.day > last { last = t.day }
+        }
+        let days = (last.to_number() - a.opened.to_number() + 1).to_u64()
+        let _ = b.statement(a.id, last, days) catch { _ => fail Unreadable { why: "its balances do not fit" } }
+    }
     b
 }
 

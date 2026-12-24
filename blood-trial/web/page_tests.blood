@@ -151,3 +151,89 @@ test "midnight moves the chart on" {
     let .Some(shown) = t.page.state.statement else { assert false; return }
     assert shown.history[shown.history.len() - 1].day == day().plus(1) && t.page.state.today == .Some(day().plus(1))
 }
+
+test "the date alone starts nothing, and a ledger from another tab counts as stored" {
+    let t = Tab.open()
+    t.page.set_today(TODAY)
+    t.frame()
+    assert t.page.today is .None && t.seen().is_empty()
+    assert t.page.begin_empty(TODAY)
+    t.fill(screen.account_field("name"), "Mine")
+    let _ = t.event(ui.engine.EV_KEY, 13, 0)
+    assert t.seen() == ["$$0.00", "Mine $$0.00"]
+    // Another tab stores before this one has: its ledger is shown, and is not stored a second time.
+    let other = ledger.Book {}
+    let _ = other.create_account(ledger.NewAccount { name: "Theirs", kind: .Loan, opening: ledger.Amount.parse("7")?, opened: day() })?
+    assert t.page.begin_text(TODAY, 0, std.bytes.of_str(write_book(other)))
+    assert t.stored() == "" && t.seen() == ["-$$7.00", "Theirs $$7.00"]
+    // A date that is none leaves the day as it was.
+    t.page.set_today(9_000_000)
+    assert t.page.today == .Some(day()) && t.page.state.today == .Some(day())
+    // A ledger with nothing in it leaves no account on screen.
+    assert t.page.begin_text(TODAY, 0, std.bytes.of_str(write_book(ledger.Book {})))
+    assert t.seen() == ["$$0.00"] && t.page.state.statement is .None && t.page.state.selected is .None
+}
+
+test "what was packed is handed over once, and only into room enough" {
+    let t = Tab.open()
+    assert t.page.begin_empty(TODAY)
+    t.fill(screen.account_field("name"), "Mine")
+    let _ = t.event(ui.engine.EV_KEY, 13, 0)
+    let n = t.page.pack()
+    assert n > 0
+    let small: Vec<u8> = [0u8 for _ in 0..n - 1]
+    assert t.page.copy_packed(mut small) == 0
+    let exact: Vec<u8> = [0u8 for _ in 0..n]
+    assert t.page.copy_packed(mut exact) == n && std.text.from_utf8_lossy(exact).contains("Mine")
+    assert t.page.copy_packed(mut exact) == 0 && t.page.pack() == 0
+}
+
+test "rows asked for are added to the demo ledger, up to a limit" {
+    let t = Tab.open()
+    assert t.page.begin_text(TODAY, 300, [])
+    assert t.page.shelf.book.transactions.len() == 352 && t.seen().len() == 5 + 326
+    // `?rows=-1` arrives as the largest number there is.
+    let most = Tab.open()
+    assert most.page.begin_text(TODAY, std.u32.MAX.to_u64(), [])
+    assert most.page.shelf.book.transactions.len() == 52 + MOST_EXTRA
+    assert most.stored() == ""
+}
+
+test "the exports JavaScript calls reach the same page" {
+    let page = open_surface(1120.0, 760.0, 1)
+    assert is_dark(page) == 0 && pack_ledger(page) == 0
+    assert begin_empty(page, 9_000_000) == 0 && begin_ledger(page, TODAY.to_i32(), 0, std.bytes.of_str("{}")) == 0
+    assert on_page(page) { mut p => p.today is .None }
+    let other = ledger.Book {}
+    let _ = other.create_account(ledger.NewAccount { name: "Only", kind: .Savings, opening: ledger.Amount.ZERO, opened: day() })?
+    assert begin_ledger(page, TODAY.to_i32(), 0, std.bytes.of_str(write_book(other))) == 1
+    assert on_page(page) { mut p => p.shelf.book.accounts.len() } == 1
+    assert begin_empty(page, TODAY.to_i32()) == 1
+    assert on_page(page) { mut p => p.shelf.book.accounts.len() } == 0
+    assert begin_ledger(page, TODAY.to_i32(), 7, []) == 1
+    assert on_page(page) { mut p => p.shelf.book.transactions.len() } == 59
+    set_today(page, TODAY.to_i32() + 1)
+    assert on_page(page) { mut p => p.today == .Some(day().plus(1)) }
+    let header: [u32; 32] = [0; 32]
+    find_transaction(page)
+    assert step_surface(page, 16_000_000, ui.engine.EV_TICK, 0, 0, 0, mut header) == 1 && header[0] == ui.web.ABI_VERSION
+    assert on_page(page) { mut p => p.surface.win.focused() == screen.filter_id() }
+    // The window is as wide and as high as the browser said.
+    let .Some(side) = on_page(page) { mut p => p.surface.win.rect_of(screen.side_id()) } else { assert false; return }
+    assert side.h == 760.0 && side.w < 760.0
+    on_page(page) { mut p => p.state.dark = true }
+    assert is_dark(page) == 1 && pack_ledger(page) == 0
+    close_surface(page)
+
+    // A change, written out through the two exports that store it.
+    let t = Tab.open()
+    assert t.page.begin_empty(TODAY)
+    t.fill(screen.account_field("name"), "Mine")
+    let _ = t.event(ui.engine.EV_KEY, 13, 0)
+    let changed = std.hot.box_new(move t.page)
+    let n = pack_ledger(changed)
+    let out: Vec<u8> = [0u8 for _ in 0..n]
+    assert n > 0 && read_ledger(changed, mut out) == n && std.text.from_utf8_lossy(out).contains("Mine")
+    assert pack_ledger(changed) == 0 && read_ledger(changed, mut out) == 0
+    close_surface(changed)
+}
