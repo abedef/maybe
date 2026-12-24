@@ -1,4 +1,6 @@
-/// Pictures of the panel, without a display: `blood run portfolio.pictures.main -- DIR` on a Mac.
+/// Pictures of the panel, without a display: `blood run portfolio.pictures.main -- DIR` on a Mac. On
+/// Linux the toolkit has no window host unless it was built with Wayland or XCB and WebGPU headers;
+/// what goes into each picture (`scenes`) is tested everywhere.
 namespace portfolio.pictures
 
 priv const WIDTH: f32 = 830.0
@@ -13,7 +15,10 @@ pub fn main() -> u8 {
         }
         try {
             provide { ledger.Ledger.Memory(brokerage() ?? ledger.Book {}), portfolio.Portfolio.Memory(portfolio.Book {}), ui.WindowHost } {
-                shoot_all(args[0])?
+                for scene in scenes()? {
+                    if !shoot(scene.state, "${args[0]}/${scene.name}.png") { return 1 }
+                }
+                0
             }
         } catch { why => {
             std.sys.Stdio.eprintln(std.text.show(why))
@@ -24,15 +29,23 @@ pub fn main() -> u8 {
 
 priv fn sum(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
 
-priv fn brokerage() -> ledger.Book fails { ledger.Refusal } {
+pub fn brokerage() -> ledger.Book fails { ledger.Refusal } {
     let b = ledger.Book {}
     let _ = b.create_account(ledger.NewAccount { name: "Brokerage", kind: .Investment, opening: sum("12000"), opened: ledger.Day.EPOCH.plus(20_700) })?
     b
 }
 
-/// A made-up portfolio: one gain, one loss, one price that is three days old.
-priv fn shoot_all(dir: str) -> u8 needs { portfolio.Portfolio, ui.WindowHost } fails { portfolio.Refusal } {
-    let today = ledger.Day.EPOCH.plus(20_810)
+/// One picture: the file's name without `.png`, and what the panel shows in it.
+pub struct Scene { pub name: str, pub state: portfolio.panel.State }
+
+/// The day the pictures are of: 2026-12-23.
+pub fn today() -> ledger.Day { ledger.Day.EPOCH.plus(20_810) }
+
+/// A made-up portfolio: one gain, one loss, one price that is three days old. In the light and in the
+/// dark, as it opens and with everything that can be refused or asked about on show: a sale of more
+/// than is held, a price for a ticker nobody knows, and a deletion waiting to be confirmed.
+pub fn scenes() -> Vec<Scene> needs { portfolio.Portfolio } fails { portfolio.Refusal } {
+    let today = today()
     let account = ledger.AccountId { n: 1 }
     let acme = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "ACME", name: "Acme Anvils", currency: "USD" })?
     let bolt = portfolio.Portfolio.add_security(portfolio.NewSecurity { ticker: "BOLT", name: "Bolt & Nut Fund", currency: "USD" })?
@@ -44,21 +57,24 @@ priv fn shoot_all(dir: str) -> u8 needs { portfolio.Portfolio, ui.WindowHost } f
         let _ = portfolio.Portfolio.add_trade(portfolio.NewTrade { account, security: .Known(id), day: today.plus(-ago), side, shares: portfolio.Shares.parse(count) ?? portfolio.Shares.ZERO, price: sum(price) })?
     }
     for (id, ago, price) in [(acme.id, 0i64, "156.32"), (bolt.id, 0, "289.9"), (cog.id, 3, "0.9101")] { let _ = portfolio.Portfolio.set_price(id, today.plus(-ago), sum(price))? }
+    let out: Vec<Scene> = []
     let cmds = ui.Cmds.new<portfolio.panel.Msg>()
     for dark in [false, true] {
+        let name = if dark { "dark" } else { "light" }
         let s = portfolio.panel.State { dark }
         portfolio.panel.update(mut s, .Open(account), mut cmds)
         portfolio.panel.update(mut s, .Answered(portfolio.answer(.Show { account }, today)), mut cmds)
         portfolio.panel.update(mut s, .Balance(.Some(sum("12000"))), mut cmds)
-        if !shoot(s, "$dir/${if dark { "dark" } else { "light" }}.png") { return 1 }
-        // Selling more than is held, and a deletion waiting to be confirmed.
+        out.push(Scene { name: name.clone(), state: s.clone() })
         let typed: Vec<portfolio.panel.Msg> = [.Side(.Sell), .Ticker("ACME"), .Shares("40"), .Price("156"), .Submit]
         for msg in move typed { portfolio.panel.update(mut s, move msg, mut cmds) }
         for request in move std.mem.take(mut s.outbox) { portfolio.panel.update(mut s, .Answered(portfolio.answer(request, today)), mut cmds) }
+        let priced: Vec<portfolio.panel.Msg> = [.QuoteTicker("NOPE"), .QuotePrice("1"), .SubmitPrice]
+        for msg in move priced { portfolio.panel.update(mut s, move msg, mut cmds) }
         portfolio.panel.update(mut s, .Delete(portfolio.TradeId { n: 4 }), mut cmds)
-        if !shoot(s, "$dir/${if dark { "dark" } else { "light" }}-refused.png") { return 1 }
+        out.push(Scene { name: "$name-refused", state: s })
     }
-    0
+    out
 }
 
 /// Draws `s` off-screen and writes it as a PNG at twice the size in points.

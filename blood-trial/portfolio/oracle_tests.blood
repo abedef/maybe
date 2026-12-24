@@ -65,16 +65,13 @@ priv fn replay(c: std.json.Value) -> Book fails { BadFixture, Refusal } {
     b
 }
 
-priv fn oversells(c: std.json.Value) -> bool fails { BadFixture } {
+/// Why a case cannot be recorded here, if it cannot.
+priv fn refused(c: std.json.Value) -> Option<Refusal> fails { BadFixture } {
     let _ = replay(c) catch {
         BadFixture { why } => fail BadFixture { why },
-        Refusal.Oversold { .. } => return true,
-        why => {
-            dbg(std.text.show(why))
-            return false
-        },
+        why => return .Some(why),
     }
-    false
+    .None
 }
 
 test "oracle: quantities, prices and values are those of Rails, wherever Rails is right" {
@@ -90,7 +87,7 @@ test "oracle: quantities, prices and values are those of Rails, wherever Rails i
     for c in items(std.json.Value.parse(text)?, "cases") {
         if word(c, "kind")? == "oversold" {
             // Known divergence: Rails carries on with negative holdings.
-            assert oversells(c)?
+            assert refused(c)? is .Some(Refusal.Oversold { .. })
             oversold += 1
             continue
         }
