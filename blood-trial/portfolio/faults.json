@@ -1,0 +1,1160 @@
+[
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "if sold == held { return decimal.Decimal.ZERO }",
+  "replace": "if sold == held { return cost }",
+  "note": "selling all leaves the cost"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "if product.ge(EXACT) { fail Refusal.TooLarge }",
+  "replace": "if product.gt(EXACT) { fail Refusal.TooLarge }",
+  "note": "exactness bound off by one"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": ".div_rounded(held.to_decimal(), VALUE_SCALE, .HalfAwayFromZero)",
+  "replace": ".div_rounded(held.to_decimal(), VALUE_SCALE, .TowardZero)",
+  "note": "cost share truncated"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "decimal.Decimal.from_i64(70_000_000_000_000_000)",
+  "replace": "decimal.Decimal.from_i64(700_000_000_000_000_000)",
+  "note": "exactness bound ten times too high"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "decimal.Decimal.from_i64(922_337_203_685_477)",
+  "replace": "decimal.Decimal.from_i64(922_337_203_685_478)",
+  "note": "limit one higher"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "priv const VALUE_SCALE: u8 = 8",
+  "replace": "priv const VALUE_SCALE: u8 = 7",
+  "note": "cost share to seven places"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "{ a.saturating_sub(b) }",
+  "replace": "{ a.saturating_add(b) }",
+  "note": "minus adds"
+ },
+ {
+  "file": "portfolio/arithmetic.blood",
+  "find": "shares.to_decimal().saturating_mul(price.to_decimal())",
+  "replace": "shares.to_decimal().saturating_add(price.to_decimal())",
+  "note": "value is a sum"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "std.text.cmp(x.ticker, y.ticker).then(std.text.cmp(x.exchange, y.exchange))",
+  "replace": "std.text.cmp(x.ticker, y.ticker).then(std.text.cmp(y.exchange, x.exchange))",
+  "note": "exchange order reversed"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "y.day.cmp(x.day).then(y.id.n.cmp(x.id.n))",
+  "replace": "x.day.cmp(y.day).then(y.id.n.cmp(x.id.n))",
+  "note": "trades oldest first"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "y.day.cmp(x.day).then(y.id.n.cmp(x.id.n))",
+  "replace": "y.day.cmp(x.day).then(x.id.n.cmp(y.id.n))",
+  "note": "same-day trades by ascending id"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "out.sort_by { x, y => x.day.cmp(y.day) }",
+  "replace": "out.sort_by { x, y => y.day.cmp(x.day) }",
+  "note": "prices newest first"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "living.contains(t.account)",
+  "replace": "!living.contains(t.account)",
+  "note": "keeps the trades of deleted accounts only"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "b.trades.retain { t => living.contains(t.account) }",
+  "replace": "let _ = living",
+  "note": "memory ignores deleted accounts"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !is_ticker(ticker) { fail .BadTicker { ticker } }",
+  "replace": "if ticker.len() > 99 { fail .BadTicker { ticker } }",
+  "note": "any ticker accepted"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if s.ticker == ticker && s.exchange == exchange { fail .TickerTaken",
+  "replace": "if s.ticker == ticker || s.exchange == exchange { fail .TickerTaken",
+  "note": "ticker taken by exchange alone"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "id: SecurityId { n: last + 1 }",
+  "replace": "id: SecurityId { n: last + 2 }",
+  "note": "security ids skip"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "name: if name.is_empty() { ticker.clone() } else { name }",
+  "replace": "name: if !name.is_empty() { ticker.clone() } else { name }",
+  "note": "name and ticker swapped"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if text.len() > 20 { return false }",
+  "replace": "if text.len() > 21 { return false }",
+  "note": "ticker of 21"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": " || c == '^' || c == '='",
+  "replace": " || c == '^'",
+  "note": "= not allowed in a ticker"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if text.byte(i) < 'A' || text.byte(i) > 'Z' { return false }",
+  "replace": "if text.byte(i) < '0' || text.byte(i) > 'Z' { return false }",
+  "note": "digits in a currency"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "b.trades.retain { t => t.id.n <= last }",
+  "replace": "b.trades.retain { t => t.id.n < last }",
+  "note": "refused add drops the last trade"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "let recorded = b.settle(TradeId { n: last + 1 }, account, new)?",
+  "replace": "let recorded = b.settle(TradeId { n: last + 2 }, account, new)?",
+  "note": "trade ids skip"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if before.account != account.id { b.check(before.account)? }",
+  "replace": "if before.account == account.id { b.check(before.account)? }",
+  "note": "old account unchecked on a move"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "        b.trades[at] = before\n",
+  "replace": "        let _ = before\n",
+  "note": "refused edit stays"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "        b.trades = before\n",
+  "replace": "        let _ = before\n",
+  "note": "refused deletion stays"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !new.shares.is_positive() { fail .NoShares }",
+  "replace": "if !new.shares.is_positive() { fail .NoPrice }",
+  "note": "wrong refusal for no shares"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !new.price.is_positive() { fail .NoPrice }\n    if new.day",
+  "replace": "if new.price.to_units() < 0 { fail .NoPrice }\n    if new.day",
+  "note": "zero price trade accepted"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if new.day < account.opened {",
+  "replace": "if new.day <= account.opened {",
+  "note": "opening day refused"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if s.currency != account.currency {",
+  "replace": "if s.currency == account.currency {",
+  "note": "own currency refused"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if found.len() > 1 { fail .AmbiguousTicker { ticker } }",
+  "replace": "if found.len() > 2 { fail .AmbiguousTicker { ticker } }",
+  "note": "two exchanges not ambiguous"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "let ticker = std.text.upper(typed.trim())",
+  "replace": "let ticker = std.text.upper(typed)",
+  "note": "typed ticker not trimmed"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "let new = Price { security, day, price, origin: .Typed }",
+  "replace": "let new = Price { security, day, price, origin: .Fetched }",
+  "note": "typed price marked fetched"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !price.is_positive() { fail .NoPrice }\n    let new = Price",
+  "replace": "if price.to_units() < 0 { fail .NoPrice }\n    let new = Price",
+  "note": "typed price of zero accepted"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "b.prices.retain { x => x.security != security || x.day != day }",
+  "replace": "b.prices.retain { x => x.security != security && x.day != day }",
+  "note": "delete_price takes the day from every security"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if typed.contains(p.day.to_number()) { continue }",
+  "replace": "if !typed.contains(p.day.to_number()) { continue }",
+  "note": "fetched replaces typed only"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if p.origin is .Typed { typed.insert(p.day.to_number()) }",
+  "replace": "if p.origin is .Fetched { typed.insert(p.day.to_number()) }",
+  "note": "fetched protects fetched"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if !p.price.is_positive() { fail .NoPrice }\n        if typed",
+  "replace": "if p.price.to_units() < 0 { fail .NoPrice }\n        if typed",
+  "note": "fetched price of zero accepted"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "b.prices.retain { p => p.security != security || !days.contains(p.day.to_number()) }",
+  "replace": "b.prices.retain { p => p.security != security && !days.contains(p.day.to_number()) }",
+  "note": "put drops other securities' prices"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "            b.prices = before\n",
+  "replace": "            let _ = before\n",
+  "note": "refused price stays"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "x.day.cmp(y.day).then(turn(x.side).cmp(turn(y.side)))",
+  "replace": "x.day.cmp(y.day).then(turn(y.side).cmp(turn(x.side)))",
+  "note": "sales before buys within a day"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.shares > shares { fail .Oversold",
+  "replace": "if t.shares >= shares { fail .Oversold",
+  "note": "cannot sell all"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "cost = plus(cost, times(t.shares, t.price))",
+  "replace": "cost = times(t.shares, t.price)",
+  "note": "cost is the last buy only"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "shares = Shares { units: shares.units - t.shares.units }",
+  "replace": "shares = Shares { units: shares.units + t.shares.units }",
+  "note": "a sale adds shares in steps"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "out[out.len() - 1].day == t.day { out[out.len() - 1] = done }",
+  "replace": "out[out.len() - 1].day != t.day { out[out.len() - 1] = done }",
+  "note": "steps merged wrongly"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if moved.gt(LIMIT) { fail .TooLarge }",
+  "replace": "if moved.lt(decimal.Decimal.ZERO) { fail .TooLarge }",
+  "note": "sum of trades unbounded"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "held = std.num.max(held, step.shares)",
+  "replace": "held = std.num.min(held, step.shares)",
+  "note": "least held, not most"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "for p in b.prices { if p.security == s.id { price = std.num.max(price, p.price) } }",
+  "replace": "for p in b.prices { if p.security == s.id { price = std.num.min(price, p.price) } }",
+  "note": "typed prices do not raise the bound"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.security == s.id && t.account == account { price = std.num.max(price, t.price) }",
+  "replace": "if t.security == s.id { price = std.num.max(price, t.price) }",
+  "note": "other accounts' trade prices count in the bound (the old rule)"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if most.gt(LIMIT) { fail .TooLarge }",
+  "replace": "if most.ge(LIMIT) { fail .TooLarge }",
+  "note": "exactly the limit refused"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.account == account.id && t.day <= until]",
+  "replace": "if t.account == account.id && t.day < until]",
+  "note": "history without the last day's trades"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "until.to_number() - window + 1)",
+  "replace": "until.to_number() - window)",
+  "note": "one day too many"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": ".Buy => plus(spent, size), .Sell => minus(spent, size)",
+  "replace": ".Buy => plus(spent, size), .Sell => plus(spent, size)",
+  "note": "sales cost money"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if t.day > day { continue }",
+  "replace": "if t.day >= day { continue }",
+  "note": "spent a day late"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": ".Sell => t.shares.to_decimal().neg() }",
+  "replace": ".Sell => t.shares.to_decimal() }",
+  "note": "sale adds shares in holdings"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if row.qty.is_zero() { return .None }",
+  "replace": "if row.qty.is_negative() { return .None }",
+  "note": "rows of zero shares kept"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "for s in t.steps { if s.day <= day { cost = s.cost } }",
+  "replace": "for s in t.steps { if s.day < day { cost = s.cost } }",
+  "note": "cost a day late"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "for n in t.priced { if n <= day.to_number() { priced_on = n } }",
+  "replace": "for n in t.priced { if n < day.to_number() { priced_on = n } }",
+  "note": "priced_on a day early"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "if p.security == s.id { priced.push(p.day.to_number()) }",
+  "replace": "if p.security != s.id { priced.push(p.day.to_number()) }",
+  "note": "priced days of other securities"
+ },
+ {
+  "file": "portfolio/book.blood",
+  "find": "let window = std.num.min(days, 200_000).to_i64()",
+  "replace": "let window = std.num.min(days, 20).to_i64()",
+  "note": "history capped at 20 days"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "{ minus(h.value(), h.cost) }",
+  "replace": "{ minus(h.cost, h.value()) }",
+  "note": "gain negated"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "for h in d.holdings if h.priced_on != d.day]",
+  "replace": "for h in d.holdings if h.priced_on == d.day]",
+  "note": "missing inverted"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "if missing.is_empty() { .Known { total } } else { .Estimate { total, missing } }",
+  "replace": "if missing.is_empty() { .Known { total } } else { .Known { total } }",
+  "note": "estimate passed off as known"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "{ minus(balance.to_decimal(), d.spent) }",
+  "replace": "{ plus(balance.to_decimal(), d.spent) }",
+  "note": "cash adds what was spent"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "worth: d.worth(cash) })",
+  "replace": "worth: d.value() })",
+  "note": "worth without cash"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "h.days.len() - std.num.min(h.days.len(), 1)",
+  "replace": "h.days.len() - std.num.min(h.days.len(), 2)",
+  "note": "latest is the day before"
+ },
+ {
+  "file": "portfolio/history.blood",
+  "find": "let total = cash\n",
+  "replace": "let total = decimal.Decimal.ZERO\n",
+  "note": "worth forgets the cash"
+ },
+ {
+  "file": "portfolio/memory.blood",
+  "find": "if a.id == id { return a.clone() }",
+  "replace": "if a.id != id { return a.clone() }",
+  "note": "wrong account"
+ },
+ {
+  "file": "portfolio/memory.blood",
+  "find": "fn securities() -> Vec<Security> { book.with_mutex { b => b.sorted_securities() } }",
+  "replace": "fn securities() -> Vec<Security> { book.with_mutex { b => b.securities.clone() } }",
+  "note": "memory securities unsorted"
+ },
+ {
+  "file": "portfolio/memory.blood",
+  "find": "b.keep_fetched(security, prices)?.len()",
+  "replace": "b.keep_fetched(security, prices)?.len() + 1",
+  "note": "memory counts one more"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "if p.origin is .Typed && p.day >= from && p.day <= to]",
+  "replace": "if p.origin is .Typed && p.day > from && p.day <= to]",
+  "note": "typed source drops the first day"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "if p.origin is .Typed && p.day >= from && p.day <= to]",
+  "replace": "if p.day >= from && p.day <= to]",
+  "note": "typed source gives fetched too"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "splits: [k.1 for k in splits if k.0 == security.ticker && k.1.day >= from]",
+  "replace": "splits: [k.1 for k in splits if k.1.day >= from]",
+  "note": "memory source gives every ticker's splits"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "let own = [t for t in trades if t.security == s.id && t.day <= until]",
+  "replace": "let own = [t for t in trades if t.security == s.id && t.day < until]",
+  "note": "trade on the last day ignored"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "for t in own { if (first ?? t.day) >= t.day { first = .Some(t.day) } }",
+  "replace": "for t in own { if (first ?? t.day) <= t.day { first = .Some(t.day) } }",
+  "note": "starts at the last trade"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "from = std.num.max(start, fetched[fetched.len() - 1])",
+  "replace": "from = std.num.max(start, fetched[0])",
+  "note": "asks from the first fetched day"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "if !fetched.is_empty() && fetched[0] <= start.plus(SLACK)",
+  "replace": "if !fetched.is_empty() && fetched[0] >= start.plus(SLACK)",
+  "note": "gap rule inverted"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "priv const SLACK: i64 = 5",
+  "replace": "priv const SLACK: i64 = 50",
+  "note": "slack of fifty days"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "prices = [p for p in prices if p.day < split.day]",
+  "replace": "prices = [p for p in prices if p.day <= split.day]",
+  "note": "the split day's price kept"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "return .Split { kept, split }",
+  "replace": "return .Kept(kept)",
+  "note": "split not reported"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "for n in last.day.to_number() + 1..c.day.to_number()",
+  "replace": "for n in last.day.to_number() + 2..c.day.to_number()",
+  "note": "first shut day not filled"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "price: last.price })",
+  "replace": "price: c.price })",
+  "note": "shut days at the next close"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "sorted.sort_by { x, y => x.day.cmp(y.day) }",
+  "replace": "sorted.sort_by { x, y => y.day.cmp(x.day) }",
+  "note": "closes newest first"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "if t.day < split.day { held =",
+  "replace": "if t.day <= split.day { held =",
+  "note": "a purchase on the split day counts as held through it"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": ".Sell => minus(held, t.shares.to_decimal())",
+  "replace": ".Sell => plus(held, t.shares.to_decimal())",
+  "note": "sales count as held"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": ".Some(f) => split.day < f.day, .None => true",
+  "replace": ".Some(f) => split.day > f.day, .None => true",
+  "note": "the last split, not the first"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "if held.is_positive() && earlier",
+  "replace": "if earlier",
+  "note": "any split stops the prices"
+ },
+ {
+  "file": "portfolio/fetch.blood",
+  "find": "let kept = Portfolio.keep_fetched(s.id, prices) catch { why => return .NotKept(why) }",
+  "replace": "let kept = Portfolio.keep_fetched(s.id, closes.prices) catch { why => return .NotKept(why) }",
+  "note": "neither filled nor stopped at the split"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "pub const HISTORY_DAYS: u64 = 90",
+  "replace": "pub const HISTORY_DAYS: u64 = 9",
+  "note": "nine days of history"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "let changes = !(request is .Show { .. })",
+  "replace": "let changes = request is .Show { .. }",
+  "note": "show counted as a change"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "if changes { return Reply.SavedUnread { why } }",
+  "replace": "if !changes { return Reply.SavedUnread { why } }",
+  "note": "saved-unread inverted"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "let _ = Portfolio.set_price(security, day, price)? }",
+  "replace": "let _ = Portfolio.delete_price(security, day)? }",
+  "note": "SetPrice deletes"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "let _ = Portfolio.edit_trade(id, trade)? }",
+  "replace": "let _ = Portfolio.add_trade(trade)? }",
+  "note": "EditTrade adds"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": ".SetPrice { account, .. } => account,",
+  "replace": ".SetPrice { .. } => ledger.AccountId { n: 0 },",
+  "note": "SetPrice shows no account"
+ },
+ {
+  "file": "portfolio/request.blood",
+  "find": "history: Portfolio.history(account, today, HISTORY_DAYS)?",
+  "replace": "history: Portfolio.history(account, today.plus(-1), HISTORY_DAYS)?",
+  "note": "history ends yesterday"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "REFERENCES accounts(id) ON DELETE CASCADE",
+  "replace": "REFERENCES accounts(id)",
+  "note": "no cascade"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "UNIQUE (ticker, exchange)",
+  "replace": "UNIQUE (ticker, name)",
+  "note": "ticker unique with name"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "side TEXT NOT NULL CHECK (side IN ('buy', 'sell')),",
+  "replace": "side TEXT NOT NULL,",
+  "note": "any side"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "shares INTEGER NOT NULL CHECK (shares > 0),",
+  "replace": "shares INTEGER NOT NULL CHECK (shares >= 0),",
+  "note": "zero shares row"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "price INTEGER NOT NULL CHECK (price > 0)\n        ) STRICT;\n        CREATE INDEX",
+  "replace": "price INTEGER NOT NULL CHECK (price >= 0)\n        ) STRICT;\n        CREATE INDEX",
+  "note": "zero price trade row"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "origin TEXT NOT NULL CHECK (origin IN ('typed', 'fetched')),",
+  "replace": "origin TEXT NOT NULL,",
+  "note": "any origin"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "ticker TEXT NOT NULL CHECK (ticker <> ''),",
+  "replace": "ticker TEXT NOT NULL,",
+  "note": "blank ticker row"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "security_id INTEGER NOT NULL REFERENCES securities(id),\n            day INTEGER NOT NULL,\n            side",
+  "replace": "security_id INTEGER NOT NULL,\n            day INTEGER NOT NULL,\n            side",
+  "note": "trade of no security"
+ },
+ {
+  "file": "portfolio/file/schema.blood",
+  "find": "version: 600",
+  "replace": "version: 6",
+  "note": "migration version"
+ },
+ {
+  "file": "portfolio/file/columns.blood",
+  "find": "if name == \"buy\" { return SideColumn { value: .Buy } }",
+  "replace": "if name == \"buy\" { return SideColumn { value: .Sell } }",
+  "note": "buy read as sell"
+ },
+ {
+  "file": "portfolio/file/columns.blood",
+  "find": "if name == \"fetched\" { return OriginColumn { value: .Fetched } }",
+  "replace": "if name == \"fetched\" { return OriginColumn { value: .Typed } }",
+  "note": "fetched read as typed"
+ },
+ {
+  "file": "portfolio/file/columns.blood",
+  "find": "{ match s { .Buy => \"buy\", .Sell => \"sell\" } }",
+  "replace": "{ match s { .Buy => \"sell\", .Sell => \"buy\" } }",
+  "note": "sides written swapped"
+ },
+ {
+  "file": "portfolio/file/columns.blood",
+  "find": "DayColumn { value: ledger.Day.from_number(whole(v)?)",
+  "replace": "DayColumn { value: ledger.Day.from_number(whole(v)? + 1)",
+  "note": "day read one later"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "if is_new { insert_trade(r.trade)? } else { update_trade(r.trade)? }",
+  "replace": "if !is_new { insert_trade(r.trade)? } else { update_trade(r.trade)? }",
+  "note": "insert and update swapped"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "UPDATE trades SET account_id = ${t.account.n}, ",
+  "replace": "UPDATE trades SET ",
+  "note": "an edit does not move the trade"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "DO UPDATE SET price = excluded.price, origin = excluded.origin",
+  "replace": "DO UPDATE SET price = excluded.price",
+  "note": "origin not replaced"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "sql\"DELETE FROM trades WHERE id = ${id.n}\".exec()",
+  "replace": "sql\"DELETE FROM trades WHERE id = ${id.n + 1}\".exec()",
+  "note": "deletes the next trade"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "WHERE security_id = ${security.n} AND day = ${day.to_number()}",
+  "replace": "WHERE security_id = ${security.n}",
+  "note": "deletes every price of the security"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "        kept.len()\n",
+  "replace": "        prices.len()\n",
+  "note": "file counts what was offered"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "{ load()?.sorted_securities() }",
+  "replace": "{ load()?.securities }",
+  "note": "file securities unsorted"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "if r.added is .Some(s) { insert_security(s)? }",
+  "replace": "if r.added is .Some(s) { insert_security(s)? } else { fail sql.Error.Decode }",
+  "note": "trades in known securities cannot be written"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "        put_price(p) catch { e => fail unwritten(e) }\n",
+  "replace": "        let _ = unwritten(sql.Error.Decode)\n",
+  "note": "typed price not written"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "        insert_security(s) catch { e => fail unwritten(e) }\n",
+  "replace": "        let _ = unwritten(sql.Error.Decode)\n",
+  "note": "security not written"
+ },
+ {
+  "file": "portfolio/file/file.blood",
+  "find": "price: r.price.value, origin: r.origin.value })",
+  "replace": "price: r.price.value, origin: .Typed })",
+  "note": "all prices read as typed"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "if quoted != currency {",
+  "replace": "if quoted == currency {",
+  "note": "currency check inverted"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "if last_trade < session.field(\"end\")?.as_i64()? {",
+  "replace": "if last_trade <= session.field(\"end\")?.as_i64()? {",
+  "note": "a trade at the bell leaves the session unfinished"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "if close.kind()? is .Null || at >= unfinished { continue }",
+  "replace": "if close.kind()? is .Null || at > unfinished { continue }",
+  "note": "running session kept"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "            if !price.is_positive() { continue }",
+  "replace": "            if price.is_positive() { continue }",
+  "note": "only zero prices kept"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "at + offset + CLOCK_CHANGE",
+  "replace": "at + offset",
+  "note": "no clock-change slack"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "at + offset + CLOCK_CHANGE",
+  "replace": "at - offset + CLOCK_CHANGE",
+  "note": "offset subtracted"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "if s.day <= day { continue }",
+  "replace": "if s.day < day { continue }",
+  "note": "the split day's own close multiplied"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "up = up.checked_mul(s.numerator)?",
+  "replace": "up = up.checked_mul(s.denominator)?",
+  "note": "ratio upside down"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "down = down.checked_mul(s.denominator)?",
+  "replace": "down = s.denominator",
+  "note": "only the last split divides"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": ".div_rounded(down, ledger.SCALE, .HalfAwayFromZero)?",
+  "replace": ".div_rounded(down, ledger.SCALE, .TowardZero)?",
+  "note": "closes truncated"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "if !numerator.is_positive() || !denominator.is_positive()",
+  "replace": "if !numerator.is_positive() && !denominator.is_positive()",
+  "note": "one bad half of a ratio accepted"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "prices: [p for p in all.prices if p.day >= from && p.day <= to]",
+  "replace": "prices: [p for p in all.prices if p.day >= from]",
+  "note": "days after the last asked for"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "prices: [p for p in all.prices if p.day >= from && p.day <= to]",
+  "replace": "prices: [p for p in all.prices if p.day <= to]",
+  "note": "days before the first asked for"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "splits: [s for s in all.splits if s.day >= from] }",
+  "replace": "splits: [s for s in all.splits if s.day > from] }",
+  "note": "a split on the first day unreported"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": ".replace(\"=\", \"%3D\")",
+  "replace": ".replace(\"=\", \"%3d\")",
+  "note": "escape in lower case"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "let start = from.to_number() * 86_400",
+  "replace": "let start = from.to_number() * 86_401",
+  "note": "wrong start"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "&period2=$PRESENT&events=split",
+  "replace": "&period2=$PRESENT",
+  "note": "splits not asked for"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "out.sort_by { x, y => x.day.cmp(y.day) }",
+  "replace": "out.sort_by { x, y => y.day.cmp(x.day) }",
+  "note": "splits newest first"
+ },
+ {
+  "file": "portfolio/online/yahoo.blood",
+  "find": "let .Some(listed) = events.opt_field(\"splits\")? else { return out }",
+  "replace": "let .Some(listed) = events.opt_field(\"dividends\")? else { return out }",
+  "note": "reads dividends as splits"
+ },
+ {
+  "file": "portfolio/online/web.blood",
+  "find": "if p.status != 200 { fail .Refused { status: p.status } }",
+  "replace": "if p.status >= 400 { fail .Refused { status: p.status } }",
+  "note": "204 read as success"
+ },
+ {
+  "file": "portfolio/online/web.blood",
+  "find": "} else if p.encoding == \"\" || p.encoding == \"identity\" {",
+  "replace": "} else if p.encoding == \"\" {",
+  "note": "identity encoding refused"
+ },
+ {
+  "file": "portfolio/online/web.blood",
+  "find": "for p in pages { if p.0 == url { return p.1.clone() } }",
+  "replace": "for p in pages { if p.0 != url { return p.1.clone() } }",
+  "note": "recorded page for another address"
+ },
+ {
+  "file": "portfolio/online/web.blood",
+  "find": "if p.encoding == \"gzip\" {",
+  "replace": "if p.encoding == \"GZIP\" {",
+  "note": "gzip not recognised"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".Balance(balance) => s.balance = balance,",
+  "replace": ".Balance(_) => s.balance = .None,",
+  "note": "balance dropped"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".Refresh => if s.account is .Some(account) { s.outbox.push(.Show { account }) },",
+  "replace": ".Refresh => {},",
+  "note": "refresh does nothing"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".Delete(id) => if s.sent is .None { s.deleting = .Some(id) },",
+  "replace": ".Delete(id) => if s.sent is .Some(_) { s.deleting = .Some(id) },",
+  "note": "delete only while waiting"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".KeepTrade => s.deleting = .None,",
+  "replace": ".KeepTrade => {},",
+  "note": "keep does nothing"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".CancelEdit => s.form = blank(s),",
+  "replace": ".CancelEdit => {},",
+  "note": "cancel does nothing"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "Form { day: s.form.day.clone(), side: s.form.side }",
+  "replace": "Form { day: s.form.day.clone() }",
+  "note": "blank form forgets the side"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "shares: t.shares.to_decimal().normalize().to_str()",
+  "replace": "shares: t.shares.to_decimal().to_str()",
+  "note": "shares with trailing zeros in the form"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "s.sent = .Some(.Form)",
+  "replace": "s.sent = .None",
+  "note": "form can be sent twice"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "if t.id == id && ticker_of(shown, t.security) == s.form.ticker { return .Known(t.security) }",
+  "replace": "if t.id == id && ticker_of(shown, t.security) != s.form.ticker { return .Known(t.security) }",
+  "note": "edit keeps the security only when the ticker changed"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "s.sent = .Some(.Deletion)",
+  "replace": "s.sent = .Some(.Form)",
+  "note": "deletion answered as a form"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "if !(reply is .Shown(_) | .Refused { request: .Show { .. }, .. }) { s.sent = .None }",
+  "replace": "if reply is .Shown(_) | .Refused { request: .Show { .. }, .. } { s.sent = .None }",
+  "note": "sent cleared by the wrong answers"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".SetPrice { .. } => s.quote.error = refusal_text(why),",
+  "replace": ".SetPrice { .. } => s.form.error = refusal_text(why),",
+  "note": "price refusal in the trade form"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": ".AddSecurity { .. } => s.listing.error = refusal_text(why),",
+  "replace": ".AddSecurity { .. } => s.quote.error = refusal_text(why),",
+  "note": "security refusal in the price form"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "if s.quote.day.is_empty() { s.quote.day = snapshot.today.to_text() }",
+  "replace": "if !s.quote.day.is_empty() { s.quote.day = snapshot.today.to_text() }",
+  "note": "price form's day not prefilled"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "if found.len() > 1 { fail Mistyped { message: refusal_text(.AmbiguousTicker { ticker }) } }",
+  "replace": "if found.len() > 2 { fail Mistyped { message: refusal_text(.AmbiguousTicker { ticker }) } }",
+  "note": "price for an ambiguous ticker"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "s.sent = .Some(.Price)",
+  "replace": "s.sent = .Some(.Form)",
+  "note": "price answered as a trade"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "s.sent = .Some(.Security)",
+  "replace": "s.sent = .Some(.Form)",
+  "note": "security answered as a trade"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "PriceForm { day: s.quote.day.clone() } }",
+  "replace": "PriceForm {} }",
+  "note": "price form forgets the day"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "SecurityForm { currency: s.listing.currency.clone() } }",
+  "replace": "SecurityForm {} }",
+  "note": "security form forgets the currency"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "exchange: s.listing.exchange.clone(), currency",
+  "replace": "exchange: \"\", currency",
+  "note": "typed exchange dropped"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "let ticker = std.text.upper(s.quote.ticker.trim())",
+  "replace": "let ticker = s.quote.ticker.trim()",
+  "note": "price ticker in the case typed"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "            s.quote = PriceForm {}\n",
+  "replace": "",
+  "note": "price form survives a change of account"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "if s.form.editing is .Some(_) && s.form.editing == s.deleting { s.form = blank(s) }",
+  "replace": "if s.form.editing is .Some(_) && s.form.editing != s.deleting { s.form = blank(s) }",
+  "note": "form of a deleted trade stays"
+ },
+ {
+  "file": "portfolio/panel/state.blood",
+  "find": "s.notice = \"Your change was saved. ${refusal_text(why)}\"",
+  "replace": "s.notice = refusal_text(why)",
+  "note": "saved-unread reads like a failure"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "if d.is_positive() { \"+${value_text(d)}\" }",
+  "replace": "if !d.is_negative() { \"+${value_text(d)}\" }",
+  "note": "plus on zero"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "if parts.len() == 2 && parts[1].len() > 4",
+  "replace": "if parts.len() == 2 && parts[1].len() > 5",
+  "note": "five decimals pass the check"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "let one = s.to_decimal() == decimal.Decimal.ONE",
+  "replace": "let one = s.to_decimal() == decimal.Decimal.TWO",
+  "note": "2 share"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "{ figure_text(d, \"$$\", 2) }",
+  "replace": "{ figure_text(d, \"$$\", 3) }",
+  "note": "three decimals of money"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "let had = if held.is_positive() {",
+  "replace": "let had = if !held.is_positive() {",
+  "note": "oversold wording inverted"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "figure_text(p.to_decimal(), \"$$\", places_of(p.to_decimal(), 2))",
+  "replace": "figure_text(p.to_decimal(), \"$$\", 2)",
+  "note": "prices always to the cent"
+ },
+ {
+  "file": "portfolio/panel/text.blood",
+  "find": "if digits == 0 || parts.len() > 2",
+  "replace": "if parts.len() > 2",
+  "note": "a lone dot is a number"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if missing.is_empty() { \"Holdings\" } else { \"Holdings, estimated\" }",
+  "replace": "if !missing.is_empty() { \"Holdings\" } else { \"Holdings, estimated\" }",
+  "note": "caption inverted"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if h.priced_on != day { v.text_box(\"on\"",
+  "replace": "if h.priced_on == day { v.text_box(\"on\"",
+  "note": "old-price note inverted"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if h.security.name != h.security.ticker { v.text(\"name\"",
+  "replace": "if h.security.name == h.security.ticker { v.text(\"name\"",
+  "note": "name shown only when it is the ticker"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "v.text_box(\"cost\", value_text(h.cost), .Fixed(MONEY)",
+  "replace": "v.text_box(\"cost\", value_text(h.value()), .Fixed(MONEY)",
+  "note": "cost column shows value"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if edits { \"Save\" } else { \"Add\" }",
+  "replace": "if edits { \"Add\" } else { \"Save\" }",
+  "note": "button labels swapped"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if s.deleting == .Some(t.id) {",
+  "replace": "if s.deleting != .Some(t.id) {",
+  "note": "confirm on every other row"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if s.name != s.ticker { said.push(s.name.clone()) }",
+  "replace": "if s.name == s.ticker { said.push(s.name.clone()) }",
+  "note": "known list names inverted"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": ".Price => .SubmitPrice, .Security => .SubmitSecurity",
+  "replace": ".Price => .Submit, .Security => .SubmitSecurity",
+  "note": "Enter in the price form submits the trade"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": ".Price => .SubmitPrice, .Security => .SubmitSecurity",
+  "replace": ".Price => .SubmitPrice, .Security => .Submit",
+  "note": "Enter in the security form submits the trade"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "\"${value_text(day.worth(cash).total())} with ${value_text(cash)} in cash\"",
+  "replace": "\"${value_text(day.value().total())} with ${value_text(cash)} in cash\"",
+  "note": "account total without cash"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if !s.notice.is_empty() { v.text(\"notice\"",
+  "replace": "if s.notice.is_empty() { v.text(\"notice\"",
+  "note": "notice inverted"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if shown.trades.is_empty() { v.text(\"none\", \"No trades yet.\", quiet) }",
+  "replace": "if !shown.trades.is_empty() { v.text(\"none\", \"No trades yet.\", quiet) }",
+  "note": "no-trades note inverted"
+ },
+ {
+  "file": "portfolio/panel/view.blood",
+  "find": "if !missing.is_empty() { v.text(\"missing\", missing_text(missing)",
+  "replace": "if missing.len() > 1 { v.text(\"missing\", missing_text(missing)",
+  "note": "one missing price not mentioned"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "(acme.id, 12, .Sell, \"5\", \"151\")",
+  "replace": "(acme.id, 12, .Sell, \"6\", \"151\")",
+  "note": "scene sells six"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "[.QuoteTicker(\"NOPE\"), .QuotePrice(\"1\"), .SubmitPrice]",
+  "replace": "[.QuoteTicker(\"NOPE\"), .QuotePrice(\"1\")]",
+  "note": "price never submitted in the scene"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": ".Delete(portfolio.TradeId { n: 4 })",
+  "replace": ".Delete(portfolio.TradeId { n: 3 })",
+  "note": "another trade asked about"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "(cog.id, 3, \"0.9101\")",
+  "replace": "(cog.id, 0, \"0.9101\")",
+  "note": "no old price in the scene"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "let name = if dark { \"dark\" } else { \"light\" }",
+  "replace": "let name = if dark { \"light\" } else { \"dark\" }",
+  "note": "names swapped"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "portfolio.panel.update(mut s, .Balance(.Some(sum(\"12000\"))), mut cmds)",
+  "replace": "portfolio.panel.update(mut s, .Balance(.None), mut cmds)",
+  "note": "no balance in the scene"
+ },
+ {
+  "file": "portfolio/pictures/main.blood",
+  "find": "priv const HEIGHT: f32 = 900.0",
+  "replace": "priv const HEIGHT: f32 = 100.0",
+  "note": "picture 100 points high (only a rendering shows it)"
+ }
+]

@@ -117,7 +117,7 @@ test "closes before a split are given back as traded, and the split is reported"
     ]
     assert all.splits == [ten_for_one]
     // A split after the last day wanted still counts for the days before it; one before the first does not.
-    let pages: Vec<(str, Page)> = [(chart_url("NVDA", date(from)), plain(200, body.clone())) for from in ["2024-06-03", "2024-06-10", "2024-06-11"]]
+    let pages: Vec<(str, Page)> = [(chart_url("NVDA", date(from)), plain(200, body)) for from in ["2024-06-03", "2024-06-10", "2024-06-11"]]
     provide { Web.Recorded(move pages), Yahoo } {
         let early = portfolio.Prices.between(aapl("NVDA", "USD"), date("2024-06-03"), date("2024-06-05"))?
         assert shown(early.prices) == ["2024-06-03 1150.0000", "2024-06-04 1164.3700", "2024-06-05 1224.4000"] && early.splits == [ten_for_one]
@@ -152,7 +152,7 @@ test "a currency's summer bars, stamped an hour before winter's midnight, keep t
     // in July and 00:00 UTC in December, and `gmtoffset` is December's.
     let body = provide { std.sys.Host } { tape("yahoo_eurusd_2026-07-06_2026-12-24.json")? }
     // The one answer stands in for whatever first day is asked for; more than was asked is left out.
-    let pages: Vec<(str, Page)> = [(chart_url("EURUSD=X", date(from)), plain(200, body.clone())) for from in ["2026-07-05", "2026-12-21", "2026-10-22"]]
+    let pages: Vec<(str, Page)> = [(chart_url("EURUSD=X", date(from)), plain(200, body)) for from in ["2026-07-05", "2026-12-21", "2026-10-22"]]
     provide { Web.Recorded(move pages), Yahoo } {
         // Monday to Friday, none on the Sunday before; the first stamp is 2026-07-05 23:00 UTC.
         let summer = portfolio.Prices.between(aapl("EURUSD=X", "USD"), date("2026-07-05"), date("2026-07-12"))?
