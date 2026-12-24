@@ -370,3 +370,95 @@ test "a refusal that arrives after its form was closed is a notice, until someth
         assert rows(d).contains("Fresh | ") && text(d, body().child("notice")) is .None
     }
 }
+
+test "an edit keeps the colour it did not change" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        let .Some(before) = d.state.panel.catalog.clone() else { assert false; return }
+        let .Some(was) = before.category(c(1)) else { assert false; return }
+        assert was.color != categories.UNCATEGORIZED
+        press(mut d, listed(1).child("edit"))
+        assert d.state.panel.form.color == was.color
+        type_text(mut d, "s")
+        click(mut d, form_button("save"))
+        let .Some(after) = d.state.panel.catalog else { assert false; return }
+        assert after.category(c(1)) is .Some(x) && x.color == was.color && x.name != was.name
+    }
+}
+
+test "the chosen colour is the one marked, to the eye and to a screen reader" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        let swatches = form_at().child("color").child("choices").child("swatch")
+        let chosen = spoken(d, swatches.index(5))
+        let other = spoken(d, swatches.index(4))
+        assert chosen.contains("selected") && !other.contains("selected")
+        click(mut d, swatches.index(4))
+        assert spoken(d, swatches.index(4)).contains("selected") && !spoken(d, swatches.index(5)).contains("selected")
+    }
+}
+
+test "a refusal shown as a notice goes away when the list is read again" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Rent")
+        press(mut d, form_button("save"))
+        press(mut d, form_button("cancel"))
+        settle(mut d)
+        assert text(d, body().child("notice")) is .Some(_)
+        update_demo(mut d.state, .Panel(.Refresh), mut ui.Cmds.new<DemoMsg>())
+        settle(mut d)
+        assert text(d, body().child("notice")) is .None
+    }
+}
+
+test "a deletion refused elsewhere is not the open question's trouble" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(4).child("delete"))
+        let elsewhere = categories.Reply.Refused { request: .DeleteCategory { id: c(99), replacement: .None }, why: .UnknownCategory { category: c(99) } }
+        update_demo(mut d.state, .Panel(.Answered(elsewhere)), mut ui.Cmds.new<DemoMsg>())
+        step(mut d)
+        assert d.state.panel.removal.id == .Some(c(4)) && d.state.panel.removal.error == "" && text(d, removal_at().child("error")) is .None
+        assert text(d, body().child("notice")) == .Some("That category does not exist any more.")
+    }
+}
+
+test "the answer to a form that was given up does not answer the form sent after it" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        for name in ["First", "Rent"] {
+            let d = open_desk()
+            press(mut d, body().child("heading").child("new"))
+            type_text(mut d, name)
+            press(mut d, form_button("save"))
+            let early = d.state.panel.outbox[0].clone()
+            press(mut d, form_button("cancel"))
+            press(mut d, body().child("heading").child("new"))
+            type_text(mut d, "Second")
+            press(mut d, form_button("save"))
+            assert d.state.panel.outbox.len() == 2
+            // Only the first answer has come.
+            d.state.panel.outbox = []
+            update_demo(mut d.state, .Panel(.Answered(categories.answer(early))), mut ui.Cmds.new<DemoMsg>())
+            step(mut d)
+            assert d.state.panel.form.open && d.state.panel.form.sent && d.state.panel.form.name == "Second" && d.state.panel.form.error == ""
+            assert text(d, form_button("save")) == .Some("Saving…")
+        }
+    }
+    // The same with two questions.
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(4).child("delete"))
+        press(mut d, removal_at().child("buttons").child("confirm"))
+        let early = d.state.panel.outbox[0].clone()
+        press(mut d, removal_at().child("buttons").child("keep"))
+        press(mut d, listed(0).child("delete"))
+        press(mut d, removal_at().child("buttons").child("confirm"))
+        d.state.panel.outbox = []
+        update_demo(mut d.state, .Panel(.Answered(categories.answer(early))), mut ui.Cmds.new<DemoMsg>())
+        step(mut d)
+        assert d.state.panel.removal.id == .Some(c(5)) && d.state.panel.removal.sent && rows(d).len() == 4 && text(d, removal_at().child("buttons").child("confirm")) == .Some("Deleting…")
+    }
+}

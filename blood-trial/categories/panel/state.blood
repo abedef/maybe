@@ -4,7 +4,7 @@
 namespace categories.panel
 
 /// The fields as typed. `sent` is true while there is no answer yet, so that a second press cannot
-/// do it twice.
+/// do it twice, and `asked` is what was sent: an answer to anything else is not this form's.
 pub struct Form {
     pub open: bool = false
     /// None for a new category.
@@ -16,6 +16,7 @@ pub struct Form {
     pub parent: CategoryPicker = CategoryPicker {}
     pub error: str = ""
     pub sent: bool = false
+    pub asked: Option<categories.Request> = .None
 }
 
 /// The question asked before a category is deleted, under its row.
@@ -24,6 +25,7 @@ pub struct Removal {
     pub replacement: CategoryPicker = CategoryPicker {}
     pub error: str = ""
     pub sent: bool = false
+    pub asked: Option<categories.Request> = .None
 }
 
 pub struct State {
@@ -119,7 +121,9 @@ pub fn update(mut s: State, move msg: Msg) -> Option<Field> {
         .ConfirmDelete => {
             if s.removal.sent { return .None }
             let .Some(id) = s.removal.id else { return .None }
-            s.outbox.push(.DeleteCategory { id, replacement: s.removal.replacement.chosen })
+            let request = categories.Request.DeleteCategory { id, replacement: s.removal.replacement.chosen }
+            s.removal.asked = .Some(request.clone())
+            s.outbox.push(request)
             s.removal.sent = true
             s.removal.error = ""
         },
@@ -130,7 +134,9 @@ pub fn update(mut s: State, move msg: Msg) -> Option<Field> {
 priv fn submit(mut s: State) {
     if s.form.sent { return }
     let draft = categories.CategoryDraft { name: s.form.name.clone(), color: s.form.color, icon: s.form.icon.clone(), side: s.form.side, parent: s.form.parent.chosen }
-    s.outbox.push(if s.form.id is .Some(id) { .EditCategory { id, draft } } else { .CreateCategory(draft) })
+    let request: categories.Request = if s.form.id is .Some(id) { .EditCategory { id, draft } } else { .CreateCategory(draft) }
+    s.form.asked = .Some(request.clone())
+    s.outbox.push(request)
     s.form.sent = true
     s.form.error = ""
 }
@@ -149,11 +155,11 @@ priv fn answered(mut s: State, reply: categories.Reply) {
         .Refused { request, why } => {
             let text = refusal_text(why)
             match request {
-                .CreateCategory(_) | .EditCategory { .. } if s.form.sent => {
+                .CreateCategory(_) | .EditCategory { .. } if of_form(s, request) => {
                     s.form.sent = false
                     s.form.error = text
                 },
-                .DeleteCategory { .. } if s.removal.sent => {
+                .DeleteCategory { .. } if of_removal(s, request) => {
                     s.removal.sent = false
                     s.removal.error = text
                 },
@@ -167,13 +173,15 @@ priv fn answered(mut s: State, reply: categories.Reply) {
     }
 }
 
+/// Whether the form is waiting for the answer to this request, and not to a later one.
+priv fn of_form(s: State, request: categories.Request) -> bool { s.form.sent && s.form.asked == .Some(request.clone()) }
+
+priv fn of_removal(s: State, request: categories.Request) -> bool { s.removal.sent && s.removal.asked == .Some(request.clone()) }
+
 /// Puts away what a finished request came from, unless the person has moved on to another.
 priv fn finish(mut s: State, request: categories.Request) {
-    match request {
-        .CreateCategory(_) | .EditCategory { .. } => { if s.form.sent { s.form = Form {} } },
-        .DeleteCategory { .. } => { if s.removal.sent { s.removal = Removal {} } },
-        _ => {},
-    }
+    if of_form(s, request) { s.form = Form {} }
+    if of_removal(s, request) { s.removal = Removal {} }
 }
 
 priv fn show(mut s: State, catalog: categories.Catalog) {

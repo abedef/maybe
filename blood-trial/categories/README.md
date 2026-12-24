@@ -96,7 +96,7 @@ colour), the default for `Travel` keeps Rails' icon `plane` although Rails' icon
 
 ## Tests
 
-41 tests in this package, 35 in `panel/`; `bin/dx test categories categories.panel` runs both.
+41 tests in this package, 40 in `panel/`; `bin/dx test categories categories.panel` runs both.
 
 - `contract_tests.blood` (16) runs one body of expectations against both layers, among them the order of
   names that differ only in case, and compares every reply of 60 generated sessions.
@@ -117,7 +117,13 @@ colour), the default for `Travel` keeps Rails' icon `plane` although Rails' icon
 Fault injection, 2026-12-24: `bin/dx mutate blood-trial/categories/faults.json -j 1 -- categories
 categories.panel`. Of 196 one-line faults in this package and `panel/`, 174 were caught by a failing test
 at first. One of the 22 others showed code that did nothing, which was removed, so the list now has 195.
-Each of the remaining 21 got a test and is caught now. The whole list was not run again after that.
+Each of the remaining 21 got a test and is caught now. An independent review then ran the whole list
+again (195 of 195 caught) and 25 faults of its own, of which 4 in `panel/` survived: an edit losing the
+colour, a notice left after the list is read again, a deletion refused elsewhere shown under an open
+question, and the chosen colour not marked. Each got a test, and so did a fault the review found by
+reading: the answer to a form that was given up was taken for the answer to the form sent after it. The
+list now has 201 faults; the six added and the four whose lines changed were run and caught, the other
+191 were not run again after that change to `panel/state.blood`.
 
 ## Integration notes
 

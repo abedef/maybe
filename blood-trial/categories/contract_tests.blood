@@ -229,8 +229,7 @@ priv fn play(seed: u64) -> Vec<(Reply, Seen, Vec<i64>)> needs { Categories } fai
     out
 }
 
-/// Sessions `from` to `from + 9`. SQLite reads everything for every answer, so sixty in one test come
-/// near the limit of 60 seconds on a busy machine.
+/// Sessions `from` to `from + 9`: ten to a test, so that one that differs is quickly found again.
 priv fn check_alike(from: u64) needs { std.test.Asserts } fails { Refusal, sql.Error } {
     for seed in from..from + 10 {
         let memory = provide { Categories.Memory(stocked()) } { play(seed)? }

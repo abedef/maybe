@@ -937,8 +937,8 @@
  },
  {
   "file": "categories/panel/state.blood",
-  "find": "replacement: s.removal.replacement.chosen })",
-  "replace": "replacement: .None })",
+  "find": "replacement: s.removal.replacement.chosen }",
+  "replace": "replacement: .None }",
   "note": ""
  },
  {
@@ -949,8 +949,8 @@
  },
  {
   "file": "categories/panel/state.blood",
-  "find": "s.outbox.push(if s.form.id is .Some(id) { .EditCategory { id, draft } } else { .CreateCategory(draft) })",
-  "replace": "s.outbox.push(.CreateCategory(draft))",
+  "find": "if s.form.id is .Some(id) { .EditCategory { id, draft } } else { .CreateCategory(draft) }",
+  "replace": ".CreateCategory(draft)",
   "note": ""
  },
  {
@@ -991,14 +991,14 @@
  },
  {
   "file": "categories/panel/state.blood",
-  "find": "=> { if s.form.sent { s.form = Form {} } },",
-  "replace": "=> { s.form = Form {} },",
+  "find": "if of_form(s, request) { s.form = Form {} }",
+  "replace": "s.form = Form {}",
   "note": ""
  },
  {
   "file": "categories/panel/state.blood",
-  "find": "=> { if s.removal.sent { s.removal = Removal {} } },",
-  "replace": "=> { s.removal = Removal {} },",
+  "find": "if of_removal(s, request) { s.removal = Removal {} }",
+  "replace": "s.removal = Removal {}",
   "note": ""
  },
  {
@@ -1168,5 +1168,41 @@
   "find": "short(choices[i].name, 14), .Hug, .Hug",
   "replace": "choices[i].name, .Hug, .Hug",
   "note": "a long parent name beside a found subcategory"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "name: x.name.clone(), color: x.color, icon: x.icon.clone()",
+  "replace": "name: x.name.clone(), icon: x.icon.clone()",
+  "note": "editing forgets the colour"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "s.notice = \"\"\n            show(mut s, catalog)",
+  "replace": "show(mut s, catalog)",
+  "note": "a list read again leaves an old notice"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": ".DeleteCategory { .. } if of_removal(s, request) => {",
+  "replace": ".DeleteCategory { .. } if s.removal.id != .None => {",
+  "note": "a deletion refused elsewhere lands in the open question"
+ },
+ {
+  "file": "categories/panel/view.blood",
+  "find": "swatch(mut v, i, categories.PALETTE[i] == f.color, k)",
+  "replace": "swatch(mut v, i, false, k)",
+  "note": "chosen colour not marked"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "s.form.sent && s.form.asked == .Some(request.clone())",
+  "replace": "s.form.sent",
+  "note": "an earlier form's answer answers a later form"
+ },
+ {
+  "file": "categories/panel/state.blood",
+  "find": "s.removal.sent && s.removal.asked == .Some(request.clone())",
+  "replace": "s.removal.sent",
+  "note": "an earlier question's answer answers a later one"
  }
 ]

@@ -26,7 +26,9 @@ blood build categories.panel.main -o /tmp/shoot && /tmp/shoot DIR   # eleven PNG
 - `TagPicker.update` returns the request for a tag to create. Call `catch_up` with every new catalog: it
   chooses the tag once it exists and lets go of deleted ones.
 - An answer may come late. Until it arrives the button reads "Saving…" or "Deleting…" and a second press is
-  ignored; the answer does not touch a form opened since.
+  ignored. The form and the question each remember the request they sent, so the answer to an earlier one
+  touches neither a form opened since nor a later one that is itself waiting; a refusal that has lost its form is
+  shown as a notice above the list.
 - **Long names.** A name is shown whole up to 40 cells (`ui.tokens.fit`: a Latin letter is one cell, most
   emoji and ideographs two) and cut at the end with an ellipsis beyond that, between characters as a person
   sees them. In the list, the pickers and sentences it may go on to further lines, and rows grow with it.
@@ -42,5 +44,5 @@ xkbcommon headers, so there the program builds and writes nothing. `narrow_tests
 scenes without pictures: `ui.lint_layout` reports no text wider than its box, nothing cut off and nothing
 overlapping, and every part of a row is inside its row.
 
-35 tests, by clicks and keys on the demo in `ui`'s headless window (`desk_tests.blood` holds the helpers):
-`panel_tests.blood` (20), `picker_tests.blood` (8) and `narrow_tests.blood` (7).
+40 tests, by clicks and keys on the demo in `ui`'s headless window (`desk_tests.blood` holds the helpers):
+`panel_tests.blood` (25), `picker_tests.blood` (8) and `narrow_tests.blood` (7).
