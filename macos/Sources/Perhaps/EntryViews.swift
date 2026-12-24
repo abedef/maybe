@@ -332,7 +332,10 @@ struct TradeForm: View {
         guard let quantity, let price else { return }
         if model.perform(isSale ? "Add Sale" : "Add Purchase", {
             try $0.addTrade(accountID: accountID, ticker: ticker, isSale: isSale, quantity: quantity, price: price, date: date)
-        }) { dismiss() }
+        }) {
+            dismiss()
+            model.updateRates()
+        }
     }
 }
 

@@ -36,8 +36,9 @@ Two environment variables help while developing:
 The ledger is `~/Library/Application Support/Perhaps/Ledger.sqlite`. Settings > Data makes backups,
 exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a Maybe export.
 
-The only network requests are for exchange rates, to frankfurter.dev, and only when you use more than
-one currency. They hold currency codes and dates.
+There are two kinds of network request, and only when they are needed. Exchange rates come from
+frankfurter.dev when you use more than one currency, and are asked for by currency code and date. Daily
+prices of the coins in your crypto accounts come from Coinbase, and are asked for by ticker and date.
 
 ## How it is organized
 
@@ -52,8 +53,9 @@ As in the Rails app, a negative amount is money coming into an account.
 ## What is not here
 
 Bank connections through Plaid, the AI chat, sign-in and family sharing, billing, and the web API.
-Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
-prices you enter.
+Maybe's price and rate provider, Synth, has closed. Exchange rates and crypto prices have new sources (see
+above). Stock prices come from your trades and from prices you enter, as does a coin whose ticker you
+also trade in an investment account, because some funds share a coin's ticker.
 
 ## Differences from the Rails app
 

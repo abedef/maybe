@@ -398,12 +398,15 @@ public struct SecurityPrice: Identifiable, Equatable, Sendable {
     public var date: Day
     public var price: Decimal
     public var currency: String
+    /// Came from a price service. The rest were entered by the user.
+    public var isDownloaded: Bool
 
-    public init(securityID: String, date: Day, price: Decimal, currency: String) {
+    public init(securityID: String, date: Day, price: Decimal, currency: String, isDownloaded: Bool = false) {
         self.securityID = securityID
         self.date = date
         self.price = price
         self.currency = currency
+        self.isDownloaded = isDownloaded
     }
 
     /// One price per security per day.
