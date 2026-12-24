@@ -280,6 +280,7 @@ public final class Store {
         CREATE TABLE budgets (id TEXT PRIMARY KEY, month TEXT NOT NULL, currency TEXT NOT NULL, spending TEXT, expected_income TEXT, allocations TEXT NOT NULL);
         CREATE TABLE imports (id TEXT PRIMARY KEY, kind TEXT NOT NULL, file_name TEXT NOT NULL, row_count INTEGER NOT NULL, created_at REAL NOT NULL);
         """,
+        "CREATE TABLE chats (id TEXT PRIMARY KEY, title TEXT NOT NULL, messages TEXT NOT NULL, created_at REAL NOT NULL);",
     ]
 
     /// Opens the file, creating or upgrading it as needed.
@@ -321,7 +322,7 @@ public final class Store {
         return book
     }
 
-    private func read<T: Stored>() throws -> Table<T> {
+    func read<T: Stored>() throws -> Table<T> {
         Table(try database.run("SELECT * FROM \(T.table)").map { try T(row: Row(table: T.table, cells: $0)) })
     }
 
@@ -350,7 +351,7 @@ public final class Store {
         }
     }
 
-    private func write<T: Stored>(_ new: Table<T>, _ old: Table<T>) throws {
+    func write<T: Stored>(_ new: Table<T>, _ old: Table<T>) throws {
         guard new != old else { return }
         try database.runMany("DELETE FROM \(T.table) WHERE id = ?", old.rows.keys.filter { new[$0] == nil }.map { [.text($0)] })
         let changed = new.all.filter { old[$0.id] != $0 }
