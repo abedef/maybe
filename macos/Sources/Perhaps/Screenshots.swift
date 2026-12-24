@@ -27,6 +27,8 @@ enum Screenshots {
         guard let model, let book = model.snapshot?.book, let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else {
             throw LedgerError("The main window did not open.")
         }
+        // Keeps a resting pointer from adding chart tooltips to the pictures.
+        window.ignoresMouseEvents = true
         window.setContentSize(NSSize(width: 1240, height: 820))
         func accountID(_ kind: AccountKind) -> String? { book.sortedAccounts.first { $0.kind == kind }?.id }
         func snap(_ name: String, _ target: NSWindow? = nil) async throws {

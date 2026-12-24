@@ -101,13 +101,23 @@ struct Sidebar: View {
     }
 }
 
+private struct AccountIcon: View {
+    /// Increased while the row has the accent-colored selection behind it.
+    @Environment(\.backgroundProminence) private var prominence
+    let kind: AccountKind
+
+    var body: some View {
+        Image(systemName: kind.symbol).foregroundStyle(prominence == .increased ? Color.white : kind.color)
+    }
+}
+
 private struct AccountRow: View {
     let account: Account
     let balance: Decimal
 
     var body: some View {
         HStack {
-            Label { Text(account.name).lineLimit(1) } icon: { Image(systemName: account.kind.symbol).foregroundStyle(account.kind.color) }
+            Label { Text(account.name).lineLimit(1) } icon: { AccountIcon(kind: account.kind) }
             Spacer(minLength: 6)
             Text(MoneyFormat.string(balance, account.currency, precision: 0))
                 .font(.callout)
