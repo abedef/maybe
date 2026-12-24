@@ -212,6 +212,18 @@ final class AppModel {
 
     // MARK: Files
 
+    func importSetups() -> [ImportSetup] { (try? store?.importSetups()) ?? [] }
+
+    /// Adds the rows of a file, and remembers how its columns were set up.
+    func runImport(_ draft: ImportDraft) -> Bool {
+        guard perform("Import \(draft.fileName)", { try draft.apply(to: &$0) }) else { return false }
+        if let setup = draft.setup {
+            do { try store?.save(setup) } catch { errorMessage = "The rows were imported, but the column setup could not be saved: \(error.localizedDescription)" }
+        }
+        updateRates()
+        return true
+    }
+
     func exportData() {
         guard let snapshot else { return }
         let panel = NSOpenPanel()

@@ -378,6 +378,18 @@ public final class Store {
         try database.run("INSERT INTO settings (key, value) VALUES ('sharing', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.json(sharing)])
     }
 
+    /// How the user set up the columns of earlier import files. Kept apart from the book, so undoing an import doesn't forget them.
+    public func importSetups() throws -> [ImportSetup] {
+        guard case .text(let text)? = try database.run("SELECT value FROM settings WHERE key = 'import_setups'").first?["value"] else { return [] }
+        return (try? JSONDecoder().decode([ImportSetup].self, from: Data(text.utf8))) ?? []
+    }
+
+    /// Replaces an earlier setup for the same kind of file.
+    public func save(_ setup: ImportSetup) throws {
+        let setups = [setup] + (try importSetups()).filter { $0.id != setup.id }.prefix(49)
+        try database.run("INSERT INTO settings (key, value) VALUES ('import_setups', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", [.json(setups)])
+    }
+
     /// Writes a complete, compact copy of the ledger to a new file.
     public func backUp(to path: String) throws {
         try database.run("VACUUM INTO ?", [.text(path)])
