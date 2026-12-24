@@ -183,3 +183,70 @@ test "the wait is what the source says, and patience has an end" {
         }
     }
 }
+
+/// A quote of the dollar and of the pound on every day from 1 to `last`.
+priv fn both_every_day(last: i64) -> Vec<Quote> needs { money.Currencies, std.test.Asserts } {
+    let lines = ["EUR/USD $d 1.${d}1" for d in 1..=last]
+    for d in 1..=last { lines.push("EUR/GBP $d 0.8") }
+    quotes(lines)
+}
+
+test "currencies are asked for together, over the days any of them lacks, and never twice" {
+    // The dollar lacks the early days, the pound all of them.
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        provide { Source.Watched(both_every_day(500), std.i64.MAX) } {
+            assert import(order(["USD"], 200, 400))?.saved == Saved { written: 208 }
+            assert import(order(["USD", "GBP", "USD", "GBP"], 100, 400))?.saved == Saved { written: 100 + 308, unchanged: 208 }
+            assert Asked.all() == ["USD 193..400", "USD+GBP 93..400"] && days_of("GBP")?.len() == 308 && days_of("USD")?.len() == 308
+        }
+    }
+    // The dollar lacks the late days.
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        provide { Source.Watched(both_every_day(500), std.i64.MAX) } {
+            assert import(order(["USD"], 100, 300))?.saved == Saved { written: 208 }
+            assert import(order(["USD", "GBP"], 100, 400))?.saved == Saved { written: 100 + 308, unchanged: 208 }
+            assert Asked.all() == ["USD 93..300", "USD+GBP 93..400"] && days_of("GBP")?.len() == 308
+        }
+    }
+    // The dollar lacks nothing: only the pound is asked for.
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        provide { Source.Watched(both_every_day(500), std.i64.MAX) } {
+            assert import(order(["USD"], 100, 400))?.saved == Saved { written: 308 }
+            assert import(order(["USD", "GBP"], 100, 400))? == Report { saved: Saved { written: 308 }, requests: 1 }
+            assert Asked.all() == ["USD 93..400", "GBP 93..400"]
+        }
+    }
+}
+
+test "typed rates in every year of an import are counted" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        provide { Rates.Over(code(PIVOT)) } {
+            for day in [10i64, 400, 401] { Rates.enter(code("EUR"), code("USD"), day, at("2"))? }
+            provide { Source.Memory(every_day(900)) } {
+                assert import(order(["USD"], 8, 500))? == Report { saved: Saved { written: 497, kept_manual: 3 }, requests: 2 }
+            }
+        }
+    }
+}
+
+test "a source in memory answers with what was asked for and no more" {
+    provide { AllCurrencies } {
+        provide { Source.Memory(quotes(["EUR/USD 1 1.1", "EUR/USD 2 1.2", "EUR/USD 3 1.3", "EUR/USD 4 1.4", "EUR/GBP 2 0.8", "USD/GBP 2 0.7"])) } {
+            assert Source.between(code("EUR"), [code("USD")], 2, 3)? == quotes(["EUR/USD 2 1.2", "EUR/USD 3 1.3"])
+            assert Source.between(code("EUR"), [code("GBP"), code("USD")], 4, 9)? == quotes(["EUR/USD 4 1.4"])
+            assert Source.serves()? == [code("USD"), code("GBP")]
+        }
+    }
+}
+
+test "a busy source is waited for 300 seconds at the most" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Test } {
+        provide { Source.Crowded(every_day(900), 0, .Some(300)) } {
+            assert busy(order(["USD"], 501, 600))?.is_some() && std.sys.Clock.Test.reading() == 900_000_000_000
+        }
+        std.sys.Clock.Test.reset()
+        provide { Source.Crowded(every_day(900), 0, .Some(301)) } {
+            assert busy(order(["USD"], 501, 600))?.is_some() && std.sys.Clock.Test.reading() == 0
+        }
+    }
+}

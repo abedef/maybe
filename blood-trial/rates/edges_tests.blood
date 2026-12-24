@@ -148,3 +148,13 @@ test "edges: both stores answer harsh generated work alike" {
     // The sessions do reach refusals and derived rates; otherwise they would prove little.
     assert refused > 100 && crossed > 30 && inverted > 40 && unquotable > 0
 }
+
+test "the first and the last day are the ledger's: 1900-01-01 and 2199-12-31" {
+    assert FIRST_DAY == std.time.days_from_civil(std.time.parse_date("1900-01-01")?)
+    assert LAST_DAY == std.time.days_from_civil(std.time.parse_date("2199-12-31")?)
+    provide { AllCurrencies, Quotes.Memory } {
+        assert Quotes.put(quotes(["EUR/USD -25567 1.1", "EUR/USD 84005 1.2"]))? == Saved { written: 2 }
+        assert (try Quotes.put(quotes(["EUR/USD -25568 1.1"]))).err() == .Some(Refusal.BadDay { day: -25_568 })
+        assert (try Quotes.put(quotes(["EUR/USD 84006 1.1"]))).err() == .Some(Refusal.BadDay { day: 84_006 })
+    }
+}

@@ -137,3 +137,13 @@ test "an import that meets the recorded rate limit waits a minute, asks again an
         }
     }
 }
+
+test "of an answer that is not JSON the first 200 bytes are kept, whole characters only" {
+    provide { std.sys.SystemFs, rates.AllCurrencies, http.Client.Stub(http.ClientStubConfig.empty()), Frankfurter } {
+        let long = std.text.join(["0123456789" for _ in 0..30], "")
+        assert failure(long, 503)? == .Some(rates.SourceError.Refused { status: 503, reason: long[..200].clone() })
+        // The 200th byte is inside the last "é": it is left out, not cut in two.
+        let accented = "x${std.text.join(["é" for _ in 0..150], "")}"
+        assert failure(accented, 503)? == .Some(rates.SourceError.Refused { status: 503, reason: accented[..199].clone() })
+    }
+}

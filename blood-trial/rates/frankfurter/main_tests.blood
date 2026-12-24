@@ -83,3 +83,18 @@ test "every refusal has something to say and a status" {
         assert explain(.BadDay { day: 99_999 }) == (USAGE.clone(), 2u8) && explain(.SameCurrency { code: eur }) == (USAGE.clone(), 2u8)
     }
 }
+
+test "the program says how long it waited for a busy server" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture, std.sys.Clock.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Clock.Test.advance(std.time.seconds(NOON))
+        answer("/v2/currencies", 200, recorded("currencies.json")?)
+        http.ClientStubCtrl.on(.Get, .Prefix { prefix: "/v2/rates" }, 429, recorded("rate_limited.json")?)
+        provide { Relenting(recorded("currencies.json")?, recorded("rates.json")?) } {
+            assert ran("2026-12-24 2026-12-24 USD")? == 0
+        }
+        let said = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert said.len() == 3 && said[0] == "8 written, 0 unchanged, 2 requests, 0 not served, 0 without rates"
+        assert said[1] == "waited 60 seconds for a busy source" && said[2] == "1 USD = 0.9355412105903 EUR"
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
