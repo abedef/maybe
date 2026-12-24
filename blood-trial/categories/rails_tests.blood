@@ -1,0 +1,195 @@
+/// The same sessions as Rails: ../fixtures/categories_oracle.json, written by
+/// tools/oracle/categories.rb, and the places where this package differs on purpose.
+namespace categories
+
+@derive(Eq, Show, std.Json)
+priv struct RailsCategory { name: str, color: str, icon: str, side: str, parent: Option<str> }
+@derive(Eq, Show, std.Json)
+priv struct RailsTag { name: str, color: str }
+@derive(Eq, Show, std.Json)
+priv struct RailsEntry { category: Option<str>, tags: Vec<str> }
+@derive(Eq, Show, std.Json)
+priv struct RailsWorld { categories: Vec<RailsCategory>, tags: Vec<RailsTag>, entries: Vec<RailsEntry> }
+
+/// One step: only the fields its `op` uses are in the file.
+@derive(std.Json)
+priv struct Step {
+    op: str
+    who: Option<str> = .None
+    to: Option<str> = .None
+    name: str = ""
+    color: str = ""
+    icon: str = ""
+    side: str = ""
+    parent: Option<str> = .None
+    entry: i64 = 0
+    tags: Vec<str> = []
+    ok: bool
+    after: RailsWorld
+}
+
+@derive(std.Json)
+priv struct Session { seed: u64, steps: Vec<Step> }
+
+/// Rails' answers to what this package answers differently.
+@derive(std.Json)
+priv struct Divergences {
+    recoloured_parent_leaves_its_subcategories: Vec<RailsCategory>
+    parent_changes_side_without_its_subcategories: Vec<RailsCategory>
+    a_category_can_be_its_own_parent: OwnParent
+    names_keep_the_spaces_around_them: Vec<str>
+    category_replaced_by_itself: ReplacedByItself
+    replacement_tag_already_there: Vec<str>
+    a_color_can_be_anything: str
+}
+
+/// `top_level` is what Rails lists categories from, so one that is its own parent is not shown.
+@derive(std.Json)
+priv struct OwnParent { categories: Vec<RailsCategory>, top_level: Vec<str> }
+
+@derive(std.Json)
+priv struct ReplacedByItself { categories: Vec<RailsCategory>, category: Option<str> }
+
+@derive(std.Json)
+priv struct Oracle {
+    colors: Vec<str>
+    tag_colors: Vec<str>
+    icons: Vec<str>
+    uncategorized_color: str
+    defaults: Vec<Vec<str>>
+    sessions: Vec<Session>
+    divergences: Divergences
+}
+
+priv fn oracle() -> Oracle needs { std.sys.Fs } fails { std.sys.IoError, Malformed, std.json.Bad } {
+    // Tests run in the workspace root or in this package's folder.
+    let from_root = "fixtures/categories_oracle.json"
+    let path = if (std.sys.Fs.exists(from_root) ?? false) { from_root } else { "../fixtures/categories_oracle.json" }
+    std.json.decode<Oracle>(std.sys.Fs.read_text(path)?)?
+}
+
+priv fn named(all: Catalog, name: Option<str>) -> Option<CategoryId> {
+    let .Some(wanted) = name else { return .None }
+    for x in all.categories {
+        if x.name == wanted { return .Some(x.id) }
+    }
+    .Some(c(-1))
+}
+
+priv fn tag_named(all: Catalog, name: str) -> TagId {
+    for x in all.tags {
+        if x.name == name { return x.id }
+    }
+    t(-1)
+}
+
+priv fn request_of(s: Step, all: Catalog) -> Request {
+    let draft = CategoryDraft { name: s.name.clone(), color: color(s.color), icon: s.icon.clone(), side: if s.side == "income" { .Income } else { .Expense }, parent: named(all, s.parent) }
+    let tag = TagDraft { name: s.name.clone(), color: color(s.color) }
+    let who = s.who ?? ""
+    match s.op {
+        "create" => .CreateCategory(draft),
+        "edit" => .EditCategory { id: named(all, s.who) ?? c(-1), draft },
+        "delete" => .DeleteCategory { id: named(all, s.who) ?? c(-1), replacement: named(all, s.to) },
+        "defaults" => .AddDefaults,
+        "categorize" => .Categorize { transactions: [s.entry + 1], category: named(all, s.to) },
+        "create_tag" => .CreateTag(tag),
+        "edit_tag" => .EditTag { id: tag_named(all, who), draft: tag },
+        "delete_tag" => .DeleteTag { id: tag_named(all, who), replacement: if s.to is .Some(to) { .Some(tag_named(all, to)) } else { .None } },
+        _ => .Assign { transaction: s.entry + 1, details: Details { tags: [tag_named(all, x) for x in s.tags] } },
+    }
+}
+
+/// What there is now, in the order and words of the fixture.
+priv fn as_rails(now: Seen) -> RailsWorld {
+    let all: view Catalog = now.catalog
+    let categories = [RailsCategory { name: x.name.clone(), color: x.color.to_text(), icon: x.icon.clone(), side: side_name(x.side), parent: name_of(all, x.parent) } for x in all.categories]
+    categories.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let tags = [RailsTag { name: x.name.clone(), color: x.color.to_text() } for x in all.tags]
+    tags.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    let entries: Vec<RailsEntry> = []
+    // Rails' sessions have four transactions.
+    for d in now.details.view_of()[0..4] {
+        let names: Vec<str> = []
+        for id in d.tags {
+            if all.tag(id) is .Some(x) { names.push(x.name.clone()) }
+        }
+        names.sort_by { a, b => std.text.cmp(a, b) }
+        entries.push(RailsEntry { category: name_of(all, d.category), tags: names })
+    }
+    RailsWorld { categories, tags, entries }
+}
+
+priv fn name_of(all: Catalog, id: Option<CategoryId>) -> Option<str> {
+    let .Some(wanted) = id else { return .None }
+    let .Some(x) = all.category(wanted) else { return .Some("(gone)") }
+    .Some(x.name.clone())
+}
+
+test "Rails: every step of its sessions is accepted or refused alike and leaves the same" {
+    let rails = provide { std.sys.Host } { oracle()? }
+    let steps: u64 = 0
+    let refused: u64 = 0
+    for s in rails.sessions {
+        provide { Categories.Memory(stocked()) } {
+            for i in 0..s.steps.len() {
+                let step: view Step = s.steps[i]
+                // Setting a transaction's tags in the fixture leaves its category as it was.
+                let before = see()?
+                let request = request_of(step, before.catalog)
+                if request is .Assign { transaction, details } {
+                    request = .Assign { transaction, details: Details { category: before.details[(transaction - 1).to_u64()].category, ..details.clone() } }
+                }
+                let reply = answer(move request)
+                assert (s.seed, i, reply is .Done { .. }) == (s.seed, i, step.ok)
+                assert (s.seed, i, as_rails(see()?)) == (s.seed, i, step.after.clone())
+                steps += 1
+                if !step.ok { refused += 1 }
+            }
+        }
+    }
+    assert (steps, refused) == (2100, 449)
+}
+
+test "Rails: the colours, icons and default categories are its own" {
+    let data = provide { std.sys.Host } { oracle()? }
+    assert [x.to_text() for x in PALETTE] == data.colors && data.tag_colors == data.colors
+    assert data.icons == [x.clone() for x in ICONS] && data.uncategorized_color == UNCATEGORIZED.to_text()
+    let ours: Vec<Vec<str>> = []
+    for d in defaults() { ours.push([d.name.clone(), d.color.to_text(), d.icon.clone(), side_name(d.side)]) }
+    ours.sort_by { a, b => std.text.cmp(a[0], b[0]) }
+    assert data.defaults == ours
+}
+
+test "Rails differs: a subcategory keeps its old colour and side when its parent changes" {
+    let rails = provide { std.sys.Host } { oracle()?.divergences }
+    let recoloured: view Vec<RailsCategory> = rails.recoloured_parent_leaves_its_subcategories
+    assert recoloured[1].name == "Fruit" && recoloured[1].parent == .Some("Food") && recoloured[1].color != recoloured[0].color
+    let turned: view Vec<RailsCategory> = rails.parent_changes_side_without_its_subcategories
+    assert turned[1].parent == .Some("Food") && turned[1].side != turned[0].side
+    provide { Categories.Memory(Book {}) } {
+        Categories.create_category(expense("Food", .None))?
+        Categories.create_category(expense("Fruit", .Some(c(1))))?
+        Categories.edit_category(c(1), CategoryDraft { color: PALETTE[6], side: .Income, ..expense("Food", .None) })?
+        for x in Categories.catalog()?.categories { assert x.color == PALETTE[6] && x.side == .Income }
+    }
+}
+
+test "Rails differs: a parent or replacement for itself, spaces around a name, a tag twice, any colour" {
+    provide { std.sys.Host, Categories.Memory(stocked()) } {
+        let rails = oracle()?.divergences
+        Categories.create_category(expense("Food", .None))?
+        assert rails.a_category_can_be_its_own_parent.categories[0].parent == .Some("Food") && rails.a_category_can_be_its_own_parent.top_level.is_empty()
+        assert (try Categories.edit_category(c(1), expense("Food", .Some(c(1))))).err() == .Some(Refusal.OwnParent)
+        assert rails.names_keep_the_spaces_around_them == [" Food ", "Food"]
+        assert (try Categories.create_category(expense(" Food ", .None))).err() == .Some(Refusal.NameTaken { name: "Food" })
+        assert rails.category_replaced_by_itself.categories.is_empty() && rails.category_replaced_by_itself.category is .None
+        assert (try Categories.delete_category(c(1), .Some(c(1)))).err() == .Some(Refusal.ReplacesItself)
+        assert rails.replacement_tag_already_there == ["Gift", "Gift"]
+        for name in ["Trip", "Gift"] { Categories.create_tag(TagDraft { name: name.clone(), color: PALETTE[0] })? }
+        Categories.assign(1, Details { tags: [t(1), t(2)] })?
+        Categories.delete_tag(t(1), .Some(t(2)))?
+        assert Categories.details([1])?[0].tags == [t(2)]
+        assert rails.a_color_can_be_anything == "tomato" && (try Color.parse("tomato")).is_err()
+    }
+}

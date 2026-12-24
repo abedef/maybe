@@ -1,0 +1,85 @@
+namespace categories
+
+/// The transactions every test has.
+priv const ENTRIES: [i64; 5] = [1, 2, 3, 4, 5]
+
+priv fn entries() -> Vec<i64> { [e for e in ENTRIES] }
+
+priv fn stocked() -> Book { Book { transactions: entries() } }
+
+/// An empty database with the ledger's tables, five transactions and this package's tables.
+priv fn check_prepare() needs { sql.Db, sql.sqlite.Sqlite, std.test.Asserts } fails { sql.Error } {
+    db.prepare()?
+    let _ = sql.exec("INSERT INTO accounts VALUES (1, 'Checking', 'checking', 'USD', 0, 0)", [])?
+    for e in ENTRIES { let _ = sql"INSERT INTO entries VALUES ($e, 1, 0, 'x', 1)".exec()? }
+    assert sql.migrate(all_migrations())? == 1
+}
+
+priv fn all_migrations() -> Vec<sql.Migration> {
+    let all = db.migrations()
+    all.append_move(migrations())
+    all
+}
+
+priv fn c(n: i64) -> CategoryId { CategoryId { n } }
+priv fn t(n: i64) -> TagId { TagId { n } }
+priv fn m(n: i64) -> MerchantId { MerchantId { n } }
+priv fn color(text: str) -> Color { Color.parse(text) ?? UNCATEGORIZED }
+
+priv fn expense(name: str, parent: Option<CategoryId>) -> CategoryDraft {
+    CategoryDraft { name: name.clone(), color: PALETTE[1], icon: "bus", side: .Expense, parent }
+}
+
+/// Everything there is to see: the catalog, and what is recorded about each transaction.
+@derive(Eq, Show)
+priv struct Seen { catalog: Catalog, details: Vec<Details> }
+
+priv fn see() -> Seen needs { Categories } fails { Refusal } {
+    Seen { catalog: Categories.catalog()?, details: Categories.details(entries())? }
+}
+
+/// Any request, over few enough ids and names that they often meet. Some ids are never in use.
+priv fn draw_request(mut x: std.Tape) -> Request {
+    let id = c(1 + x.pick(6).to_i64())
+    let maybe: Option<CategoryId> = if x.pick(3) == 0 { .None } else { .Some(c(1 + x.pick(6).to_i64())) }
+    let tag = t(1 + x.pick(4).to_i64())
+    let merchant = m(1 + x.pick(3).to_i64())
+    let name = ["Food", "Rent", " Pay ", "food", "Pets", "  ", "Travel"][x.pick(7)].clone()
+    let color = PALETTE[x.pick(10)]
+    let draft = CategoryDraft {
+        name: name.clone()
+        color
+        icon: ["bus", "house", " pill ", " "][if x.pick(12) == 0 { 3 } else { x.pick(3) }].clone()
+        side: if x.pick(4) == 0 { .Income } else { .Expense }
+        parent: if x.pick(2) == 0 { maybe } else { .None }
+    }
+    let entry = 1 + x.pick(if x.pick(8) == 0 { 7 } else { 5 }).to_i64()
+    match x.pick(18) {
+        0 | 1 | 2 | 3 => .CreateCategory(draft),
+        4 | 5 => .EditCategory { id, draft },
+        6 | 7 => .DeleteCategory { id, replacement: maybe },
+        8 => if x.pick(4) == 0 { .AddDefaults } else { .Show },
+        9 => .CreateTag(TagDraft { name, color }),
+        10 => .EditTag { id: tag, draft: TagDraft { name, color } },
+        11 => .DeleteTag { id: tag, replacement: if x.pick(2) == 0 { .None } else { .Some(t(1 + x.pick(4).to_i64())) } },
+        12 => .CreateMerchant { name },
+        13 => if x.pick(2) == 0 { .RenameMerchant { id: merchant, name } } else { .DeleteMerchant { id: merchant } },
+        14 | 15 | 16 => {
+            let tags = [t(1 + x.pick(4).to_i64()) for _ in 0..x.pick(4)]
+            .Assign { transaction: entry, details: Details { category: maybe, merchant: if x.pick(2) == 0 { .None } else { .Some(merchant) }, tags, note: name } }
+        },
+        _ => .Categorize { transactions: [entry, 1 + x.pick(5).to_i64()], category: maybe },
+    }
+}
+
+/// The first steps give the rest something to meet.
+priv fn draw_session(mut x: std.Tape) -> Vec<Request> {
+    let out: Vec<Request> = [
+        .CreateCategory(expense("Home", .None)), .CreateCategory(expense("Garden", .Some(c(1)))), .CreateCategory(expense("Car", .None)),
+        .CreateTag(TagDraft { name: "Trip", color: PALETTE[0] }), .CreateTag(TagDraft { name: "Gift", color: PALETTE[2] }), .CreateMerchant { name: "Shop" },
+        .Assign { transaction: 1, details: Details { category: .Some(c(1)), merchant: .Some(m(1)), tags: [t(2), t(1)], note: "first" } },
+        .Categorize { transactions: [2, 3], category: .Some(c(2)) },
+    ]
+    for _ in 0..x.pick(30) { out.push(draw_request(mut x)) }
+    out
+}

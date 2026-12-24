@@ -1,0 +1,146 @@
+/// What holds after any sequence of requests, checked through the service alone.
+namespace categories
+
+/// The first rule that does not hold in `now`; empty when all do.
+priv fn broken(now: Seen) -> str {
+    let all: view Vec<Category> = now.catalog.categories
+    for i in 0..all.len() {
+        let x: view Category = all[i]
+        if x.name.is_empty() || x.name != x.name.trim() || x.icon.is_empty() { return "a name or icon is blank" }
+        for j in 0..i {
+            if all[j].name == x.name || all[j].id == x.id { return "two categories share a name or id" }
+        }
+        if x.parent is .Some(p) {
+            let .Some(parent) = now.catalog.category(p) else { return "a parent does not exist" }
+            if parent.parent is .Some(_) { return "more than two levels" }
+            if parent.color != x.color || parent.side != x.side { return "a subcategory differs from its parent" }
+        }
+        if now.catalog.uses[i] != count(now, x.id) { return "a count is wrong" }
+    }
+    for d in now.details {
+        if d.category is .Some(id) && now.catalog.category(id) is .None { return "a transaction has a category that is gone" }
+        if d.merchant is .Some(id) && !(now.catalog.merchants.any { x => x.id == id }) { return "a transaction has a merchant that is gone" }
+        for i in 0..d.tags.len() {
+            if now.catalog.tag(d.tags[i]) is .None { return "a transaction has a tag that is gone" }
+            if i > 0 && d.tags[i - 1].n >= d.tags[i].n { return "tags are repeated or out of order" }
+        }
+    }
+    ""
+}
+
+priv fn count(s: Seen, id: CategoryId) -> u64 {
+    let n: u64 = 0
+    for d in s.details {
+        if d.category == .Some(id) { n += 1 }
+    }
+    n
+}
+
+priv fn holds_after_each(requests: [Request]) -> bool needs { Categories } fails { Refusal } {
+    let before = see()?
+    for r in requests {
+        let reply = answer(r.clone())
+        let now = see()?
+        if !broken(now).is_empty() { return false }
+        if reply is .Refused { .. } && now != before { return false }
+        if reply is .SavedUnread { .. } { return false }
+        before = move now
+    }
+    true
+}
+
+test "law: nothing points at what is gone, there are two levels, and a refusal changes nothing" {
+    verify.property(.{ name: "whole", seed: 11, trials: 400 }) { mut x =>
+        let requests = draw_session(mut x)
+        provide { Categories.Memory(stocked()) } { holds_after_each(requests) ?? false }
+    }
+}
+
+/// Whether deleting moved exactly the category's transactions and freed exactly its subcategories.
+priv fn deletes_cleanly(requests: [Request], id: CategoryId, to: Option<CategoryId>) -> bool needs { Categories } fails { Refusal } {
+    for r in requests { let _ = answer(r.clone()) }
+    let before = see()?
+    let done = Categories.delete_category(id, to) catch { _ => return see()? == before }
+    let now = see()?
+    let freed: u64 = 0
+    for was in before.catalog.categories {
+        if was.id == id { continue }
+        let mine = was.parent == .Some(id)
+        if mine { freed += 1 }
+        let expected = Category { parent: if mine { .None } else { was.parent }, ..was.clone() }
+        if !(now.catalog.category(was.id) is .Some(x) && x == expected) { return false }
+    }
+    for i in 0..now.details.len() {
+        let was = before.details[i].clone()
+        if was.category == .Some(id) { was.category = to }
+        if now.details[i] != was { return false }
+    }
+    now.catalog.categories.len() + 1 == before.catalog.categories.len()
+        && done == Deletion { transactions: count(before, id), subcategories: freed }
+        && now.catalog.tags == before.catalog.tags && now.catalog.merchants == before.catalog.merchants
+}
+
+test "law: deleting a category moves its transactions, frees its subcategories and touches nothing else" {
+    verify.property(.{ name: "delete", seed: 12, trials: 400 }) { mut x =>
+        let requests = draw_session(mut x)
+        let id = c(1 + x.pick(5).to_i64())
+        let to: Option<CategoryId> = if x.pick(3) == 0 { .None } else { .Some(c(1 + x.pick(5).to_i64())) }
+        provide { Categories.Memory(stocked()) } { deletes_cleanly(requests, id, to) ?? false }
+    }
+}
+
+test "the generated sessions exercise the laws" {
+    // So that a generator that stopped producing something would be noticed.
+    let kinds: Map<str, u64> = Map.new()
+    let deleted: u64 = 0
+    let moved: u64 = 0
+    for seed in 0u64..400 {
+        let x = std.tape.fresh(seed)
+        let requests = draw_session(mut x)
+        provide { Categories.Memory(stocked()) } {
+            let before = see()?
+            for r in requests {
+                match answer(r.clone()) {
+                    .Refused { why, .. } => {
+                        let name = match why {
+                            .UnknownCategory { .. } => "category", .UnknownTag { .. } => "tag", .UnknownMerchant { .. } => "merchant",
+                            .UnknownTransaction { .. } => "transaction", .BlankName => "blank", .BlankIcon => "icon", .NameTaken { .. } => "taken",
+                            .TooDeep { .. } => "deep", .HasSubcategories { .. } => "has", .OwnParent => "own", .OtherSide { .. } => "side",
+                            .ReplacesItself => "itself", .Unavailable { .. } => "unavailable",
+                        }
+                        kinds.insert(name.clone(), (kinds.lookup(name) ?? 0) + 1)
+                    },
+                    .Done { request, .. } => {
+                        if request is .DeleteCategory { id, .. } {
+                            deleted += 1
+                            if count(before, id) > 0 { moved += 1 }
+                        }
+                    },
+                    _ => {},
+                }
+                before = see()?
+            }
+        }
+    }
+    for name in ["category", "tag", "merchant", "transaction", "blank", "icon", "taken", "deep", "has", "own", "side", "itself"] {
+        assert (kinds.lookup(name) ?? 0) >= 5
+    }
+    assert !kinds.contains("unavailable") && deleted > 100 && moved > 50
+}
+
+test "law: a colour reads back as it was written, in either case" {
+    verify.property(.{ name: "color", seed: 13, trials: 400 }) { mut x =>
+        let rgb = x.pick(0x1000000).to_u32()
+        let text = Color { rgb }.to_text()
+        let read = Color.parse(text) ?? UNCATEGORIZED
+        let shouted = Color.parse(std.text.upper(text)) ?? UNCATEGORIZED
+        text.len() == 7 && read.to_rgb() == rgb && shouted == read
+    }
+}
+
+test "what is not a colour is refused" {
+    for bad in ["", "#", "tomato", "e99537", "#e9953", "#e995377", "#e9953g", "#e9953 ", "#é9953", "#E9:537", "#e9@537", "#e9/537", "#e9`537"] {
+        assert (try Color.parse(bad)).is_err()
+    }
+    assert Color.parse("#0a9Ff0")?.to_rgb() == 0x0a9ff0 && UNCATEGORIZED.to_text() == "#737373"
+}
