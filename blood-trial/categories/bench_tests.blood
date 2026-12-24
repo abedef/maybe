@@ -1,0 +1,25 @@
+namespace categories
+
+priv fn bench(what: u64) needs { std.test.Asserts } fails { Refusal, sql.Error } {
+    provide { sql.sqlite.Memory, Categories.Sqlite } {
+        check_prepare()?
+        Categories.add_defaults()?
+        Categories.categorize([1, 2], .Some(c(3)))?
+        for _ in 0..3000 {
+            match what {
+                0 => {},
+                1 => { let _ = Categories.details([1, 2, 3])? },
+                2 => { let _ = Categories.transactions_in(c(3), .WithSubcategories)? },
+                3 => { let _ = Categories.catalog()? },
+                4 => { let _ = Categories.transactions_in(c(3), .Itself)? },
+                _ => { let _ = Categories.categorize([1, 2], .Some(c(3)))? },
+            }
+        }
+    }
+}
+test "bench: 0 nothing" { bench(0)? }
+test "bench: 1 details" { bench(1)? }
+test "bench: 2 in with" { bench(2)? }
+test "bench: 3 catalog" { bench(3)? }
+test "bench: 4 in itself" { bench(4)? }
+test "bench: 5 categorize" { bench(5)? }

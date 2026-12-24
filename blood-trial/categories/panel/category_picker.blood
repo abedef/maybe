@@ -30,7 +30,7 @@ pub fn CategoryPicker.update(mut p: CategoryPicker, pick: CategoryPick) {
 /// The choices that match, as indexes: each top-level category followed by its subcategories. A
 /// subcategory whose parent is not one of the choices is listed like a top-level category.
 priv fn offered(choices: [categories.Category], filter: str) -> Vec<u64> {
-    let needle = filter.trim()
+    let needle = categories.tidy(filter)
     let out: Vec<u64> = []
     for i in 0..choices.len() {
         if parent_in(choices, choices[i]) is .Some(_) { continue }
@@ -69,7 +69,7 @@ pub fn draw_category_picker(p: CategoryPicker, choices: [categories.Category], n
         }
         if !p.open { return }
         let found = offered(choices, p.filter)
-        let all = p.filter.trim().is_empty()
+        let all = categories.tidy(p.filter).is_empty()
         v.field("filter", "Find a category", p.filter, ui.FieldSpec { style: field_style(p.filter, k, mut v) }) { move text => .Filter(move text) }
         // Enter takes the first match, and nothing when there is no match or nothing was typed.
         v.on_key(.Enter, ui.Mods {}, if all || found.is_empty() { .Toggle } else { .Choose(.Some(choices[found[0]].id)) })

@@ -27,8 +27,8 @@ pub fn TagPicker.update(mut p: TagPicker, pick: TagPick, catalog: categories.Cat
             p.filter = ""
         },
         .Create => {
-            let name = p.filter.trim()
-            if name.is_empty() { return .None }
+            let name = categories.tidy(p.filter)
+            if categories.unseen(name) { return .None }
             p.filter = ""
             p.wanted = name.clone()
             // Already there, perhaps by a second press: there is only something to choose.
@@ -57,7 +57,7 @@ pub fn TagPicker.catch_up(mut p: TagPicker, catalog: categories.Catalog) {
 /// The filter is `tags/filter`, the rows `tags/choices/tag` by position, and `tags/create` creates.
 pub fn draw_tag_picker(p: TagPicker, catalog: categories.Catalog, dark: bool, mut v: ui.View<TagPick>) {
     let k = look(dark)
-    let needle = p.filter.trim()
+    let needle = categories.tidy(p.filter)
     let found = [i for i in 0..catalog.tags.len() if contains_fold(catalog.tags[i].name, needle)]
     let exact = catalog.tags.any { t => t.name == needle }
     v.col("tags", ui.Box { gap: 4.0 }) { mut v =>
@@ -83,6 +83,6 @@ pub fn draw_tag_picker(p: TagPicker, catalog: categories.Catalog, dark: bool, mu
         } else if needle.is_empty() {
             v.text("none", "No tags yet. Type a name to create one.", v.style(ink(k.quiet, 12.0)))
         }
-        if !needle.is_empty() && !exact { button(mut v, "create", "Create tag \"$needle\"", .Plain, k, .Create) }
+        if !categories.unseen(needle) && !exact { button(mut v, "create", "Create tag \"$needle\"", .Plain, k, .Create) }
     }
 }

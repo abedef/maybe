@@ -6,7 +6,7 @@ priv fn broken(now: Seen) -> str {
     let all: view Vec<Category> = now.catalog.categories
     for i in 0..all.len() {
         let x: view Category = all[i]
-        if x.name.is_empty() || x.name != x.name.trim() || x.icon.is_empty() { return "a name or icon is blank" }
+        if unseen(x.name) || x.name != tidy(x.name) || unseen(x.icon) || x.icon != tidy(x.icon) { return "a name or icon is blank or has blanks around it" }
         for j in 0..i {
             if all[j].name == x.name || all[j].id == x.id { return "two categories share a name or id" }
         }
@@ -143,4 +143,75 @@ test "what is not a colour is refused" {
         assert (try Color.parse(bad)).is_err()
     }
     assert Color.parse("#0a9Ff0")?.to_rgb() == 0x0a9ff0 && UNCATEGORIZED.to_text() == "#737373"
+}
+
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "?" }
+
+test "blanks of every kind are taken off names, icons and notes, and only from the ends" {
+    let nbsp = utf8([0xc2, 0xa0])
+    let wide = utf8([0xe3, 0x80, 0x80])
+    let zero = utf8([0xe2, 0x80, 0x8b])
+    let bom = utf8([0xef, 0xbb, 0xbf])
+    assert nbsp.len() == 2 && wide.len() == 3 && zero.len() == 3 && bom.len() == 3
+    let around = "$nbsp \t$wide$zero${bom}"
+    assert tidy("") == "" && tidy(" \n") == "" && tidy(around) == "" && tidy(nbsp) == ""
+    assert tidy("a") == "a" && tidy("${around}a") == "a" && tidy("a$around") == "a"
+    assert tidy("${around}é ${wide}🍕$around") == "é ${wide}🍕" && tidy("🍕") == "🍕" && tidy(" ünï ") == "ünï"
+    // Every blank there is, one at a time, on both ends and in the middle.
+    for c in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x200b, 0x200c, 0x200d, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff] {
+        let blank = encode(c)
+        assert (c, tidy("${blank}a${blank}b$blank")) == (c, "a${blank}b") && unseen(blank)
+    }
+    // Their neighbours are not blanks.
+    for c in [0x08u32, 0x0e, 0x1f, 0x21, 0x84, 0x86, 0x9f, 0xa1, 0x167f, 0x1681, 0x1fff, 0x200e, 0x2027, 0x202a, 0x202e, 0x2030, 0x205e, 0x2061, 0x2fff, 0x3001, 0xfefe, 0xff00] {
+        let other = encode(c)
+        assert (c, tidy("${other}a$other")) == (c, "${other}a$other")
+    }
+    provide { Categories.Memory(stocked()) } {
+        check_refused(.CreateCategory(expense(around, .None)), .BlankName)?
+        check_refused(.CreateCategory(CategoryDraft { icon: wide.clone(), ..expense("x", .None) }), .BlankIcon)?
+        check_refused(.CreateTag(TagDraft { name: nbsp.clone(), color: PALETTE[0] }), .BlankName)?
+        check_refused(.CreateMerchant { name: zero.clone() }, .BlankName)?
+        assert Categories.create_category(CategoryDraft { icon: "${nbsp}bus$wide", ..expense("${around}Food$around", .None) })? == Category { id: c(1), name: "Food", color: PALETTE[1], icon: "bus", side: .Expense, parent: .None }
+        check_refused(.CreateCategory(expense("${wide}Food", .None)), .NameTaken { name: "Food" })?
+        check_refused(.EditCategory { id: c(1), draft: expense(nbsp, .None) }, .BlankName)?
+        assert Categories.create_tag(TagDraft { name: "${nbsp}Trip", color: PALETTE[0] })?.name == "Trip"
+        check_refused(.CreateTag(TagDraft { name: "Trip$wide", color: PALETTE[0] }), .NameTaken { name: "Trip" })?
+        check_refused(.EditTag { id: t(1), draft: TagDraft { name: wide.clone(), color: PALETTE[0] } }, .BlankName)?
+        assert Categories.create_merchant("Shop$bom")?.name == "Shop"
+        check_refused(.CreateMerchant { name: "${zero}Shop" }, .NameTaken { name: "Shop" })?
+        check_refused(.RenameMerchant { id: m(1), name: bom.clone() }, .BlankName)?
+        assert Categories.assign(1, Details { note: "$wide two  words $nbsp" })?.note == "two  words"
+        assert Categories.assign(1, Details { note: around.clone() })?.note == ""
+    }
+}
+
+test "a name or icon nobody could see is blank, though a note may be anything" {
+    // Direction marks, a soft hyphen, fillers and control characters draw nothing, but they are not
+    // taken off the ends of text that has something to show: a mark there can change how it reads.
+    let mark = encode(0x200e)
+    for c in [0x00u32, 0x01, 0x1f, 0x7f, 0x80, 0x9f, 0xad, 0x61c, 0x115f, 0x1160, 0x180e, 0x200e, 0x200f, 0x202a, 0x202e, 0x2061, 0x2064, 0x2066, 0x2069, 0x206f, 0x3164, 0xffa0] {
+        let nothing = encode(c)
+        assert (c, unseen(nothing), unseen("$nothing $mark"), unseen("${nothing}a")) == (c, true, true, false)
+    }
+    for c in [0x21u32, 0x7e, 0xa1, 0xac, 0xae, 0x61b, 0x61d, 0x115e, 0x1161, 0x180d, 0x180f, 0x2010, 0x2030, 0x2070, 0x3163, 0x3165, 0xff9f, 0xffa1, 0x1f355] {
+        assert (c, unseen(encode(c))) == (c, false)
+    }
+    assert unseen("") && !unseen("a") && tidy("${mark}a$mark") == "${mark}a$mark"
+    provide { Categories.Memory(stocked()) } {
+        check_refused(.CreateCategory(expense(mark, .None)), .BlankName)?
+        check_refused(.CreateCategory(CategoryDraft { icon: encode(0xad), ..expense("x", .None) }), .BlankIcon)?
+        check_refused(.CreateTag(TagDraft { name: " ${encode(0x202e)} ", color: PALETTE[0] }), .BlankName)?
+        check_refused(.CreateMerchant { name: encode(0x3164) }, .BlankName)?
+        assert Categories.create_category(expense("a${mark}", .None))?.name == "a$mark"
+        assert Categories.assign(1, Details { note: mark.clone() })?.note == mark
+    }
+}
+
+/// One character as UTF-8.
+priv fn encode(c: u32) -> str {
+    if c < 0x80 { return utf8([c.to_u8()]) }
+    if c < 0x800 { return utf8([(0xc0 | (c >> 6)).to_u8(), (0x80 | (c & 0x3f)).to_u8()]) }
+    if c < 0x10000 { return utf8([(0xe0 | (c >> 12)).to_u8(), (0x80 | ((c >> 6) & 0x3f)).to_u8(), (0x80 | (c & 0x3f)).to_u8()]) }
+    utf8([(0xf0 | (c >> 18)).to_u8(), (0x80 | ((c >> 12) & 0x3f)).to_u8(), (0x80 | ((c >> 6) & 0x3f)).to_u8(), (0x80 | (c & 0x3f)).to_u8()])
 }

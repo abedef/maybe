@@ -1,0 +1,23 @@
+namespace categories
+
+priv fn scale(n: i64, reads: u64, writes: u64) needs { std.test.Asserts } fails { Refusal, sql.Error } {
+    provide { sql.sqlite.Memory, Categories.Sqlite } {
+        db.prepare()?
+        let _ = sql.exec("INSERT INTO accounts VALUES (1, 'Checking', 'checking', 'USD', 0, 0)", [])?
+        sql.tx_write { tx =>
+            for e in 1i64..=n { let _ = tx.exec(sql"INSERT INTO entries VALUES ($e, 1, 0, 'x', 1)")? }
+        }?
+        sql.migrate(all_migrations())?
+        Categories.add_defaults()?
+        sql.tx_write { tx =>
+            for e in 1i64..=n { let _ = tx.exec(sql"INSERT INTO assignments VALUES ($e, 3, NULL, '')")? }
+        }?
+        for _ in 0..reads { assert Categories.details([1, 2, 3])?.len() == 3 }
+        for i in 0..writes { let _ = Categories.assign(5, Details { note: "n$i" })? }
+        assert Categories.catalog()?.uses_of(c(3)) == n.to_u64() - (if writes > 0 { 1 } else { 0 })
+    }
+}
+test "scale: setup 20000" { scale(20000, 0, 0)? }
+test "scale: 200 reads at 20000" { scale(20000, 200, 0)? }
+test "scale: 200 writes at 20000" { scale(20000, 0, 200)? }
+test "scale: 20 reads at 2000" { scale(2000, 20, 0)? }

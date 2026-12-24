@@ -114,3 +114,12 @@ pub struct LastIdsRow {
     pub tag: i64
     pub merchant: i64
 }
+
+@derive(Copy, sql.Row)
+pub struct IdRow { pub id: i64 }
+
+@derive(Copy, sql.Row)
+pub struct UseRow {
+    pub category_id: i64
+    pub uses: i64
+}
