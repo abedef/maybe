@@ -1,0 +1,16 @@
+Package {
+    name: "app"
+    version: "0.1.0"
+    entry: "app.main"
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "ledger", source: .Path { path: "../ledger" } }
+        Dep { name: "db", source: .Path { path: "../db" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "screen", source: .Path { path: "../screen" } }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

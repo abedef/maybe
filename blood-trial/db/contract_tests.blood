@@ -1,0 +1,112 @@
+/// One body of expectations, run against the ledger in memory and the ledger in SQLite.
+namespace db
+
+priv fn amount(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+priv fn day(text: str) -> ledger.Day { ledger.Day.parse(text) ?? ledger.Day.EPOCH }
+
+priv fn opening(name: str, kind: ledger.Kind, balance: str, opened: str) -> ledger.NewAccount {
+    ledger.NewAccount { name: name.clone(), kind, opening: amount(balance), opened: day(opened) }
+}
+
+priv fn moving(account: i64, on: str, name: str, flow: ledger.Flow, size: str) -> ledger.NewTransaction {
+    ledger.NewTransaction { account: ledger.AccountId { n: account }, day: day(on), name: name.clone(), flow, amount: amount(size) }
+}
+
+priv fn check_ledger() needs { ledger.Ledger, std.test.Asserts } fails { ledger.Refusal } {
+    let empty = ledger.Ledger.overview()?
+    assert empty.accounts.is_empty() && empty.net_worth == ledger.Amount.ZERO
+
+    for (i, kind) in [(1i64, ledger.Kind.Checking), (2, .Savings), (3, .CreditCard), (4, .Investment), (5, .Loan), (6, .Property)] {
+        let made = ledger.Ledger.create_account(opening("  Account $i ", kind, "1000.5", "2026-12-01"))?
+        assert made == ledger.Account { id: ledger.AccountId { n: i }, name: "Account $i", kind, currency: "USD", opening: amount("1000.5"), opened: day("2026-12-01") }
+    }
+    assert ledger.Ledger.overview()?.net_worth == amount("2001")
+
+    // Money in raises what is owned and lowers what is owed, on every kind that takes transactions.
+    for i in 1..=5i64 {
+        ledger.Ledger.add_transaction(moving(i, "2026-12-10", "In", .Inflow, "100"))?
+        ledger.Ledger.add_transaction(moving(i, "2026-12-01", "Out on day one", .Outflow, "0.0001"))?
+        ledger.Ledger.add_transaction(moving(i, "2026-12-10", "It's \"quoted\"; -- ünï", .Outflow, "30"))?
+    }
+    let o = ledger.Ledger.overview()?
+    assert [s.balance for s in o.accounts] == [amount("1070.4999"), amount("1070.4999"), amount("930.5001"), amount("1070.4999"), amount("930.5001"), amount("1000.5")]
+    assert o.assets == amount("4211.9997") && o.liabilities == amount("1861.0002") && o.net_worth == amount("2350.9995")
+
+    let s = ledger.Ledger.statement(ledger.AccountId { n: 3 }, day("2026-12-12"), 5)?
+    assert [t.name.clone() for t in s.transactions] == ["It's \"quoted\"; -- ünï", "In", "Out on day one"]
+    assert s.transactions[0].amount == amount("-30") && s.transactions[1].amount == amount("100")
+    assert [h.day.to_text() for h in s.history] == ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12"]
+    assert [h.balance for h in s.history] == [amount("1000.5001"), amount("1000.5001"), amount("930.5001"), amount("930.5001"), amount("930.5001")]
+    assert ledger.Ledger.statement(ledger.AccountId { n: 3 }, day("2026-12-12"), 90)?.history.len() == 12
+
+    // What is dated after `until` counts in the balance but not in the history.
+    ledger.Ledger.add_transaction(moving(1, "2027-01-15", "Planned", .Outflow, "70.4999"))?
+    let ahead = ledger.Ledger.statement(ledger.AccountId { n: 1 }, day("2026-12-12"), 2)?
+    assert ahead.standing.balance == amount("1000") && ahead.history[1].balance == amount("1070.4999")
+    // An account that opens after `until` has no history yet.
+    assert ledger.Ledger.statement(ledger.AccountId { n: 1 }, day("2026-11-30"), 90)?.history.is_empty()
+
+    // Refusals, none of which changes anything.
+    let before = ledger.Ledger.overview()?
+    let nobody = ledger.AccountId { n: 99 }
+    assert (try ledger.Ledger.statement(nobody, day("2026-12-12"), 90)).err() == .Some(ledger.Refusal.UnknownAccount { account: nobody })
+    for (new, why) in [
+        (moving(99, "2026-12-10", "x", .Inflow, "1"), ledger.Refusal.UnknownAccount { account: nobody }),
+        (moving(1, "2026-12-10", "  ", .Inflow, "1"), .BlankName),
+        (moving(1, "2026-12-10", "x", .Inflow, "0"), .NoAmount),
+        (moving(1, "2026-12-10", "x", .Outflow, "-5"), .NoAmount),
+        (moving(1, "2026-11-30", "x", .Inflow, "1"), .BeforeOpening { opened: day("2026-12-01") }),
+        (moving(6, "2026-12-10", "x", .Inflow, "1"), .FixedBalance { kind: .Property }),
+        (moving(1, "2026-12-10", "x", .Inflow, "922337203685477.5807"), .TooLarge),
+    ] {
+        assert (try ledger.Ledger.add_transaction(new)).err() == .Some(why.clone())
+    }
+    assert (try ledger.Ledger.create_account(opening(" ", .Savings, "1", "2026-12-01"))).err() == .Some(ledger.Refusal.BlankName)
+    assert (try ledger.Ledger.create_account(opening("Huge", .Savings, "922337203685477", "2026-12-01"))).err() == .Some(ledger.Refusal.TooLarge)
+    assert ledger.Ledger.overview()? == before
+}
+
+test "contract: the ledger in memory" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } { check_ledger()? }
+}
+
+test "contract: the ledger in SQLite" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        prepare()?
+        check_ledger()?
+    }
+}
+
+/// Generated work done twice, through each layer: every answer is compared, and the balance is
+/// compared with a plain sum of ten-thousandths.
+priv fn replies(seed: u64) -> (Vec<ledger.Reply>, i64) needs { ledger.Ledger } {
+    let t = std.tape.fresh(seed)
+    let today = day("2026-12-23")
+    let kind = ledger.KINDS[t.pick(5)]
+    let units = t.int_span(-9_000_000, 9_000_000)
+    let start = ledger.Amount.from_units(units) ?? ledger.Amount.ZERO
+    let out: Vec<ledger.Reply> = [ledger.answer(.CreateAccount(ledger.NewAccount { name: "Made", kind, opening: start, opened: today.plus(-60) }), today)]
+    for _ in 0..t.pick(15) {
+        let size = t.int_span(1, 5_000_000)
+        let flow: ledger.Flow = if t.pick(2) == 0 { .Inflow } else { .Outflow }
+        units += if (flow is .Inflow) == (kind is .CreditCard | .Loan) { -size } else { size }
+        let new = ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: today.plus(t.int_span(-60, 3)), name: "n", flow, amount: ledger.Amount.from_units(size) ?? ledger.Amount.ZERO }
+        out.push(ledger.answer(.AddTransaction(new), today))
+    }
+    (out, units)
+}
+
+test "contract: both ledgers answer generated work alike, and the balance is the plain sum" {
+    for seed in 0u64..40 {
+        let memory = provide { ledger.Ledger.Memory(ledger.Book {}) } { replies(seed) }
+        let file = provide { sql.sqlite.Memory, Sqlite } {
+            prepare()?
+            replies(seed)
+        }
+        assert memory.0 == file.0
+        let last = memory.0[memory.0.len() - 1].clone()
+        assert last is .Created(_) | .Added(_)
+        if last is .Created(s) { assert s.overview.accounts[0].balance.to_units() == memory.1 }
+        if last is .Added(s) { assert s.overview.accounts[0].balance.to_units() == memory.1 }
+    }
+}

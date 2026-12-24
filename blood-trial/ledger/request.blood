@@ -1,0 +1,72 @@
+/// Ledger calls as data. A window queues a `Request` and is later handed the `Reply`, so it never
+/// needs the ledger itself, or to know whether it is in this process.
+namespace ledger
+
+/// Days of balance history a reply carries.
+pub const HISTORY_DAYS: u64 = 90
+
+@derive(Eq, Show)
+pub enum Request {
+    /// The accounts, and one of them in full: the first when none is named.
+    Show { account: Option<AccountId> }
+    CreateAccount(NewAccount)
+    AddTransaction(NewTransaction)
+}
+
+/// What a window shows, all read after the request was carried out.
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub today: Day
+    pub overview: Overview
+    /// The account asked about; none while the ledger has no accounts.
+    pub statement: Option<Statement>
+}
+
+@derive(Eq, Show)
+pub enum Reply {
+    Shown(Snapshot)
+    /// The snapshot is of the new account.
+    Created(Snapshot)
+    Added(Snapshot)
+    /// Nothing changed.
+    Refused { request: Request, why: Refusal }
+    /// The change was saved, but reading the ledger back failed.
+    SavedUnread { why: Refusal }
+}
+
+/// Carries out one request. `today` is where the history ends.
+pub fn answer(move request: Request, today: Day) -> Reply needs { Ledger } {
+    let changes = !(request is .Show { .. })
+    try {
+        let account = write(request)?
+        let snapshot = snapshot(account, today) catch { why => {
+            if changes { return Reply.SavedUnread { why } }
+            fail why
+        } }
+        match request {
+            .Show { .. } => Reply.Shown(snapshot),
+            .CreateAccount(_) => Reply.Created(snapshot),
+            .AddTransaction(_) => Reply.Added(snapshot),
+        }
+    } catch { why => Reply.Refused { request, why } }
+}
+
+/// Makes the change a request asks for, and says which account to show after it.
+priv fn write(request: Request) -> Option<AccountId> needs { Ledger } fails { Refusal } {
+    match request {
+        .Show { account } => account,
+        .CreateAccount(new) => .Some(Ledger.create_account(new)?.id),
+        .AddTransaction(new) => .Some(Ledger.add_transaction(new)?.account),
+    }
+}
+
+priv fn snapshot(account: Option<AccountId>, today: Day) -> Snapshot needs { Ledger } fails { Refusal } {
+    let overview = Ledger.overview()?
+    let shown = account
+    if shown is .None && !overview.accounts.is_empty() { shown = .Some(overview.accounts[0].account.id) }
+    let statement: Option<Statement> = match shown {
+        .Some(id) => .Some(Ledger.statement(id, today, HISTORY_DAYS)?),
+        .None => .None,
+    }
+    Snapshot { today, overview, statement }
+}

@@ -1,0 +1,70 @@
+/// The balance shown is the opening balance plus the signed sum of the transactions, checked
+/// against a fold in whole ten-thousandths that shares nothing with the `balance` package.
+namespace ledger
+
+priv const TODAY: i64 = 20_810
+
+priv struct Case { kind: Kind, opening: i64, opened: i64, lines: Vec<Line> }
+@derive(Copy) priv struct Line { day: i64, inflow: bool, units: i64 }
+
+/// Transactions crowd into the opening day, the days around today and the window's edge.
+priv fn draw_case(mut t: std.Tape) -> Case {
+    let opened = TODAY - [0i64, 1, 5, 89, 90, 200][t.pick(6)]
+    let lines: Vec<Line> = []
+    for _ in 0..t.pick(12) {
+        lines.push(Line { day: opened + t.int_span(0, 100), inflow: t.pick(2) == 0, units: t.int_span(1, 50_000_000) })
+    }
+    Case { kind: KINDS[t.pick(5)], opening: t.int_span(-90_000_000, 90_000_000), opened, lines }
+}
+
+priv fn owed(k: Kind) -> bool { k is .CreditCard | .Loan }
+
+/// The balance at the end of `day` by hand: money in raises what is owned and lowers what is owed.
+priv fn folded(c: Case, day: i64) -> i64 {
+    let total = c.opening
+    for l in c.lines {
+        if l.day <= day { total += if l.inflow == owed(c.kind) { -l.units } else { l.units } }
+    }
+    total
+}
+
+priv fn book_of(c: Case) -> Book fails { Refusal } {
+    let b = Book {}
+    let _ = b.create_account(NewAccount { name: "Law", kind: c.kind, opening: Amount { units: c.opening }, opened: Day { n: c.opened } })?
+    for l in c.lines {
+        let new = NewTransaction { account: AccountId { n: 1 }, day: Day { n: l.day }, name: "x", flow: if l.inflow { .Inflow } else { .Outflow }, amount: Amount { units: l.units } }
+        let _ = b.add_transaction(new)?
+    }
+    b
+}
+
+// Tape tests run on the VM engine, which refuses the layers `balance.forward_at` provides ("host
+// effects require native execution"), so these make their own tapes and name the failing seed.
+priv const SEEDS: u64 = 200
+
+test "law: the balance is the opening balance plus the signed transactions" {
+    for seed in 0..SEEDS {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let b = book_of(c)?
+        let all = folded(c, std.i64.MAX)
+        let o = b.overview()?
+        assert (seed, b.statement(AccountId { n: 1 }, Day { n: TODAY }, HISTORY_DAYS)?.standing.balance.units) == (seed, all)
+        assert (seed, o.accounts[0].balance.units) == (seed, all)
+        assert (seed, o.net_worth.units) == (seed, if owed(c.kind) { -all } else { all })
+    }
+}
+
+test "law: each day of history is the same sum up to that day, with no day missing" {
+    for seed in 0..SEEDS {
+        let t = std.tape.fresh(seed)
+        let c = draw_case(mut t)
+        let s = book_of(c)?.statement(AccountId { n: 1 }, Day { n: TODAY }, HISTORY_DAYS)?
+        let first = std.num.max(c.opened, TODAY - 89)
+        assert (seed, s.history.len().to_i64()) == (seed, TODAY - first + 1)
+        for i in 0..s.history.len() {
+            let n = first + i.to_i64()
+            assert (seed, s.history[i].day.n, s.history[i].balance.units) == (seed, n, folded(c, n))
+        }
+    }
+}

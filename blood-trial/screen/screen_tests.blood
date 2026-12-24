@@ -1,0 +1,378 @@
+/// Every user action, by clicks and keys, against a ledger in memory.
+namespace screen
+
+priv fn day(text: str) -> ledger.Day { ledger.Day.parse(text) ?? ledger.Day.EPOCH }
+priv fn today() -> ledger.Day { day("2026-12-23") }
+priv fn amount(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+
+/// Answers everything asked so far, as the app does.
+priv fn answer_all(mut d: Desk) needs { ledger.Ledger } {
+    let cmds = ui.Cmds.new<Msg>()
+    for request in move std.mem.take(mut d.state.outbox) {
+        update(mut d.state, .Answered(ledger.answer(request, today())), mut cmds)
+    }
+    d.settle(move cmds)
+}
+
+priv fn click(mut d: Desk, id: ui.Id) needs { ledger.Ledger, std.test.Asserts } {
+    assert d.click(id)
+    answer_all(mut d)
+}
+
+/// Clicks a field and types into it, after what it already holds.
+priv fn fill(mut d: Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
+    assert d.click(field)
+    assert d.focused() == field
+    d.type_text(text)
+}
+
+priv fn detail(d: Desk) -> str { d.text(main_id().child("heading").child("detail")) ?? "(absent)" }
+
+/// A checking account with three transactions, one of them today, and a card.
+priv fn stocked() -> ledger.Book fails { ledger.Refusal } {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Checking", kind: .Checking, opening: amount("1000"), opened: day("2026-06-01") })?
+    let _ = b.create_account(ledger.NewAccount { name: "Card", kind: .CreditCard, opening: amount("200"), opened: day("2026-12-20") })?
+    for (on, name, flow, size) in [("2026-11-02", "Payroll", ledger.Flow.Inflow, "500"), ("2026-12-23", "Corner Coffee", .Outflow, "4.75"), ("2026-12-01", "Rent", .Outflow, "610")] {
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: day(on), name: name.clone(), flow, amount: amount(size) })?
+    }
+    b
+}
+
+priv fn opened_desk() -> Desk needs { ledger.Ledger } {
+    let d = Desk.open(State.start())
+    answer_all(mut d)
+    d
+}
+
+test "an empty ledger opens on the account form, and creating an account by typing shows it" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        let d = opened_desk()
+        assert d.state.account_form.open && d.focused() == account_field("name")
+        assert d.accounts().is_empty() && d.text(net_worth_id()) == .Some("$$0.00")
+        assert d.text(main_id().child("form").child("buttons").child("cancel")) is .None
+
+        d.type_text("Everyday")
+        fill(mut d, account_field("opening"), "1234.5")
+        for _ in 0u64..10 { d.press(.Backspace, ui.Mods {}) }
+        d.type_text("1234.50")
+        click(mut d, create_id())
+        assert !d.state.account_form.open
+        assert d.text(net_worth_id()) == .Some("$$1,234.50") && d.text(balance_id()) == .Some("$$1,234.50")
+        assert d.accounts().len() == 1 && d.accounts()[0].starts_with("Everyday | ") && d.accounts()[0].ends_with("| $$1,234.50")
+        assert d.focused() == entry_field("name")
+    }
+}
+
+test "the account kind is chosen by clicking, and a card's balance is money owed" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        for (i, kind) in [(1i64, ledger.Kind.Savings), (2, .CreditCard), (4, .Loan), (5, .Property)] {
+            let d = opened_desk()
+            if !d.state.account_form.open { click(mut d, side_id().child("actions").child("new")) }
+            d.type_text("Account $i")
+            assert d.click(kind_id(kind))
+            assert d.state.account_form.kind == kind
+            let asked = d.text(main_id().child("form").child("opening").child("caption"))
+            assert asked == .Some(if kind is .CreditCard | .Loan { "Amount owed when it opened, USD" } else { "Opening balance, USD" })
+            fill(mut d, account_field("opening"), "100")
+            d.press(.Enter, ui.Mods {})
+            answer_all(mut d)
+            assert d.text(main_id().child("heading").child("account")) == .Some("Account $i")
+        }
+        let d = opened_desk()
+        assert d.accounts() == ["Account 1 | Savings | $$100.00", "Account 2 | Credit card, owed | $$100.00", "Account 4 | Loan, owed | $$100.00", "Account 5 | Property | $$100.00"]
+        assert d.text(net_worth_id()) == .Some("$$0.00")
+        // A property has a value, not transactions.
+        click(mut d, account_id(3))
+        assert d.text(add_id()) is .None && d.text(main_id().child("fixed")) is .Some(_)
+    }
+}
+
+test "the first frame shows the accounts, net worth and the first account in full" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        assert d.accounts() == ["Checking | Checking | $$885.25", "Card | Credit card, owed | $$200.00"]
+        assert d.text(net_worth_id()) == .Some("$$685.25")
+        assert d.text(balance_id()) == .Some("$$885.25")
+        assert d.rows() == ["Dec 23, 2026 | Corner Coffee | -$$4.75", "Dec 1, 2026 | Rent | -$$610.00", "Nov 2, 2026 | Payroll | $$500.00"]
+        assert d.spoken(account_id(0)).contains("Checking $$885.25") && d.spoken(account_id(0)).contains("selected")
+        assert d.spoken(main_id().child("chart").child("plot")).contains("from $$1,000.00 on Sep 25, 2026 to $$885.25 on Dec 23, 2026")
+        let chart = main_id().child("chart")
+        assert d.text(chart.child("days").child("from")) == .Some("Sep 25, 2026") && d.text(chart.child("days").child("to")) == .Some("Dec 23, 2026")
+        let axis = chart.child("plot").child("axis")
+        assert d.text(axis.child("high")) == .Some("$$1,500.00") && d.text(axis.child("low")) == .Some("$$885.25")
+        assert d.text(side_id().child("worth").child("split")) == .Some("$$885.25 owned, $$200.00 owed")
+    }
+}
+
+test "the chart draws a stroke a day, the highest day at the top and the lowest at the bottom" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let strokes = d.strokes_at()
+        assert strokes.len() == GRID_LINES + 89
+        let top = strokes[0].1
+        let bottom = strokes[2].1
+        // 1000 until Nov 2 (day 38 of the window), 1500 until Dec 1, 890, then 885.25 today.
+        assert strokes[GRID_LINES + 38].3 == top && strokes[GRID_LINES + 65].3 == top
+        assert strokes[GRID_LINES + 88].3 == bottom && strokes[GRID_LINES + 87].3 < bottom
+        assert strokes[GRID_LINES + 88].2 == strokes[0].2
+        for i in GRID_LINES + 1..strokes.len() { assert strokes[i].0 == strokes[i - 1].2 && strokes[i].1 == strokes[i - 1].3 }
+
+        // Four days old and never moved: three strokes along the middle, at the right-hand end.
+        click(mut d, account_id(1))
+        let card = d.strokes_at()
+        assert card.len() == GRID_LINES + 3
+        assert card[GRID_LINES].1 == card[1].1 && card[GRID_LINES + 2].3 == card[1].1
+        assert card[GRID_LINES].0 > strokes[GRID_LINES + 80].0
+
+        // Opened today: one short mark at the right-hand edge. Not open yet: no chart, and it says so.
+        for (name, opened, marks) in [("Today", "2026-12-23", 1u64), ("Later", "2027-01-02", 0)] {
+            click(mut d, side_id().child("actions").child("new"))
+            d.type_text(name)
+            d.state.account_form.opened = opened.clone()
+            click(mut d, create_id())
+            let drawn = d.strokes_at()
+            assert drawn.len() == if marks == 0 { 0 } else { GRID_LINES + marks }
+            assert (d.text(main_id().child("no_chart")) is .Some(_)) == (marks == 0)
+            if marks == 1 { assert drawn[GRID_LINES].2 == strokes[0].2 && drawn[GRID_LINES].0 < drawn[GRID_LINES].2 }
+        }
+        assert detail(d) == "Opens Jan 2, 2027 with $$0.00."
+    }
+}
+
+test "clicking an account selects it, even before the ledger answers" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        assert d.click(account_id(1))
+        assert d.state.selected == .Some(ledger.AccountId { n: 2 })
+        // An answer about the account left behind does not bring it back.
+        update(mut d.state, .Answered(ledger.answer(.Show { account: .Some(ledger.AccountId { n: 1 }) }, today())), mut ui.Cmds.new<Msg>())
+        assert d.state.selected == .Some(ledger.AccountId { n: 2 })
+        answer_all(mut d)
+        assert d.text(balance_id()) == .Some("$$200.00") && d.rows().is_empty()
+        assert detail(d) == "Amount owed. Opened Dec 20, 2026 with $$200.00."
+        update(mut d.state, .Answered(ledger.answer(.Show { account: .Some(ledger.AccountId { n: 1 }) }, today())), mut ui.Cmds.new<Msg>())
+        d.step()
+        assert d.text(balance_id()) == .Some("$$200.00")
+    }
+}
+
+test "adding a transaction changes the list, balance, chart, sidebar and net worth at once" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        let before = d.strokes_at()
+        assert d.state.entry_form.day == "2026-12-23"
+        fill(mut d, entry_field("name"), "Bookshop")
+        fill(mut d, entry_field("amount"), "85.25")
+        click(mut d, add_id())
+        assert d.rows()[0] == "Dec 23, 2026 | Bookshop | -$$85.25" && d.rows().len() == 4
+        assert d.text(balance_id()) == .Some("$$800.00") && d.accounts()[0] == "Checking | Checking | $$800.00"
+        assert d.text(net_worth_id()) == .Some("$$600.00")
+        assert d.strokes_at().len() == before.len() && d.strokes_at() != before
+        // Ready for the next one, by keyboard alone.
+        assert d.state.entry_form.name == "" && d.state.entry_form.amount == "" && d.focused() == entry_field("name")
+        d.type_text("Refund")
+        d.press(.Tab, ui.Mods {})
+        assert d.focused() == entry_field("amount")
+        d.type_text("0.75")
+        assert d.click(flow_id(.Inflow)) && d.state.entry_form.flow == .Inflow
+        assert d.click(entry_field("amount"))
+        d.press(.Enter, ui.Mods {})
+        answer_all(mut d)
+        assert d.rows()[0] == "Dec 23, 2026 | Refund | $$0.75" && d.text(balance_id()) == .Some("$$800.75")
+    }
+}
+
+test "a planned transaction is in the balance and the note says so" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        assert d.click(entry_field("day"))
+        for _ in 0u64..10 {
+            d.press(.End, ui.Mods {})
+            d.press(.Backspace, ui.Mods {})
+        }
+        d.type_text("2027-01-04")
+        fill(mut d, entry_field("name"), "Insurance")
+        fill(mut d, entry_field("amount"), "85.25")
+        click(mut d, add_id())
+        assert d.text(balance_id()) == .Some("$$800.00")
+        assert detail(d).ends_with("Includes 1 transaction dated after today.")
+        assert d.spoken(main_id().child("chart").child("plot")).contains("to $$885.25 on Dec 23, 2026")
+    }
+}
+
+test "what cannot be added says why and keeps what was typed" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        d.state.entry_form.flow = .Inflow
+        let error = main_id().child("entry_error")
+        click(mut d, add_id())
+        assert d.text(error) == .Some("Type the amount as digits, like 1234.56.")
+        for (day, name, size, why) in [
+            ("2026-13-01", "x", "1", "Type the date as YYYY-MM-DD, like 2026-01-31."),
+            ("2026-05-31", "x", "1", "This account opened on 2026-06-01. Use that date or a later one."),
+            ("2026-12-01", " ", "1", "Type a name."),
+            ("2026-12-01", "x", "0", "The amount has to be more than zero."),
+            ("2026-12-01", "x", "1,000", "Type the amount as digits, like 1234.56."),
+            ("2026-12-01", "x", "1.005", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", "1.23456", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", ".00001", "An amount in dollars has at most two decimal places."),
+            ("2026-12-01", "x", "1.2.3", "Type the amount as digits, like 1234.56."),
+            ("2026-12-01", "x", "-5", "The amount has to be more than zero."),
+            ("2026-12-01", "x", "922337203685477", "That amount is too large for the ledger."),
+            ("2026-12-01", "x", "99999999999999999999", "That amount is too large for the ledger."),
+        ] {
+            d.state.entry_form.day = day.clone()
+            d.state.entry_form.name = name.clone()
+            d.state.entry_form.amount = size.clone()
+            d.step()
+            click(mut d, add_id())
+            assert d.text(error) == .Some(why.clone())
+            assert d.state.entry_form.name == name && d.rows().len() == 3
+        }
+        click(mut d, side_id().child("actions").child("new"))
+        click(mut d, create_id())
+        assert d.text(main_id().child("form").child("error")) == .Some("Type a name.") && d.state.account_form.open
+        click(mut d, main_id().child("form").child("buttons").child("cancel"))
+        assert d.text(balance_id()) == .Some("$$885.25")
+    }
+}
+
+test "a transaction goes to the account on screen, not to one clicked a moment ago" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        fill(mut d, entry_field("name"), "Bookshop")
+        fill(mut d, entry_field("amount"), "1")
+        assert d.click(account_id(1)) && d.click(add_id())
+        assert d.state.outbox[1] is .AddTransaction(new) && new.account == ledger.AccountId { n: 1 }
+        answer_all(mut d)
+        assert d.text(balance_id()) == .Some("$$200.00") && d.accounts()[0] == "Checking | Checking | $$884.25"
+        // Asking again, as the app does every minute, stays with the account selected.
+        update(mut d.state, .Refresh, mut ui.Cmds.new<Msg>())
+        assert d.state.outbox == [ledger.Request.Show { account: .Some(ledger.AccountId { n: 2 }) }]
+    }
+}
+
+test "moving to another account leaves the form, the message and the long list behind" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, add_id())
+        assert d.state.entry_form.error != ""
+        d.state.limit = 3 * PAGE
+        click(mut d, side_id().child("actions").child("new"))
+        assert d.state.account_form.open && d.spoken(account_id(0)).contains("selected")
+        click(mut d, account_id(1))
+        assert !d.state.account_form.open && d.state.entry_form.error == "" && d.state.limit == PAGE
+        assert d.spoken(account_id(1)).contains("selected") && !d.spoken(account_id(0)).contains("selected")
+
+        d.state.limit = 3 * PAGE
+        assert d.click(filter_id())
+        d.type_text("coffee")
+        assert d.state.limit == PAGE && d.state.filter == "coffee"
+        // A new account starts with everything in it on show.
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        d.type_text("Third")
+        click(mut d, create_id())
+        assert d.state.filter == "" && d.text(main_id().child("heading").child("account")) == .Some("Third")
+    }
+}
+
+test "a second press while the ledger is busy does nothing" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        fill(mut d, entry_field("name"), "Once")
+        fill(mut d, entry_field("amount"), "1")
+        assert d.click(add_id()) && d.click(add_id())
+        assert d.state.outbox.len() == 1
+        answer_all(mut d)
+        assert d.rows().len() == 4 && !d.state.entry_form.sent
+    }
+}
+
+test "typing filters the list by name, date or amount" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        d.press(.Char { ch: 'f' }, ui.Mods { cmd: true })
+        assert d.focused() == filter_id()
+        for c in ["r", "E", "n"] { d.type_text(c) }
+        assert d.rows() == ["Dec 1, 2026 | Rent | -$$610.00"]
+        assert d.text(main_id().child("tools").child("count")) == .Some("1 of 3")
+        d.type_text("zz")
+        assert d.rows().is_empty() && d.text(main_id().child("list").child("none")) == .Some("No transactions match the filter.")
+        for _ in 0u64..5 { d.press(.Backspace, ui.Mods {}) }
+        assert d.rows().len() == 3
+        d.type_text("2026-11")
+        assert d.rows() == ["Nov 2, 2026 | Payroll | $$500.00"]
+        for _ in 0u64..7 { d.press(.Backspace, ui.Mods {}) }
+        d.type_text("4.75")
+        assert d.rows() == ["Dec 23, 2026 | Corner Coffee | -$$4.75"]
+    }
+}
+
+test "a filter finds dates and amounts as the list shows them and as the form takes them" {
+    let b = stocked()?
+    let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: day("2026-12-09"), name: "Tax", flow: .Outflow, amount: amount("1410") })?
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        for typed in ["1410", "1410.00", "-1410", "-$$1,410.00", "1,410", "2026-12-09", "Dec 9", "dec 9, 2026", " tax "] {
+            d.state.filter = typed.clone()
+            d.step()
+            assert (typed.clone(), d.rows()) == (typed.clone(), ["Dec 9, 2026 | Tax | -$$1,410.00"])
+        }
+        d.state.filter = "14100"
+        assert d.state.matching().is_empty()
+    }
+}
+
+test "a long list is shown a page at a time" {
+    let b = stocked()?
+    for i in 0u64..250 { let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 1 }, day: day("2026-12-22"), name: "Item $i", flow: .Outflow, amount: amount("1") })? }
+    provide { ledger.Ledger.Memory(b) } {
+        let d = opened_desk()
+        assert d.rows().len() == PAGE && d.rows()[0].contains("Corner Coffee") && d.rows()[1].contains("Item 249")
+        for more in [2 * PAGE, 253] {
+            // The button is under the last row.
+            for _ in 0u64..40 { d.send(.Wheel { x: 700.0, y: 700.0, dy: 400.0 }) }
+            click(mut d, main_id().child("list").child("more"))
+            assert d.rows().len() == more
+        }
+        assert d.text(main_id().child("list").child("more")) is .None
+    }
+}
+
+test "the theme button changes the theme, and Cmd+N opens the account form" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = opened_desk()
+        click(mut d, side_id().child("actions").child("theme"))
+        assert d.state.dark
+        d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+        assert d.state.account_form.open && d.state.account_form.opened == "2026-12-23"
+    }
+}
+
+test "trouble reading the ledger is shown, and goes away when it can be read again" {
+    provide { ledger.Ledger.Memory(stocked()?) } {
+        let d = Desk.open(State.start())
+        let why = ledger.Refusal.Unavailable { detail: "The disk is gone." }
+        update(mut d.state, .Answered(.Refused { request: .Show { account: .None }, why: why.clone() }), mut ui.Cmds.new<Msg>())
+        d.step()
+        assert d.text(main_id().child("notice")) == .Some("The disk is gone.")
+        d.state.entry_form = EntryForm { name: "Saved", amount: "1", sent: true }
+        update(mut d.state, .Answered(.SavedUnread { why }), mut ui.Cmds.new<Msg>())
+        assert d.state.entry_form.name == "" && d.state.notice == "Your change was saved. The disk is gone."
+        update(mut d.state, .Refresh, mut ui.Cmds.new<Msg>())
+        answer_all(mut d)
+        assert d.text(main_id().child("notice")) is .None && d.rows().len() == 3
+    }
+}
+
+test "money, dates and typed amounts as text" {
+    for (units, text) in [(0i64, "$$0.00"), (-1_234_567_800, "-$$123,456.78"), (50, "$$0.01"), (std.i64.MAX, "$$922,337,203,685,477.58")] {
+        assert money_text(ledger.Amount.from_units(units)?) == text
+    }
+    assert day_text(day("2026-02-03")) == "Feb 3, 2026"
+    for text in ["12", " 12.00 ", "012", "12."] { assert (try parse_money(text)) == .Ok(amount("12")) }
+    assert (try parse_money("-3.5")) == .Ok(amount("-3.5"))
+    for text in ["", "-", ".", "1e3", "+4", "$$5", "1 000", "1.2.3", "--1"] { assert (try parse_money(text)).is_err() }
+    assert contains_fold("Whole Foods", "FOOD") && contains_fold("Café Ünal", "ünal") && !contains_fold("Shell", "shells")
+}

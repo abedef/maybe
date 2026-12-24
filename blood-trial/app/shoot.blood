@@ -1,0 +1,39 @@
+/// Pictures of the window without a display: the same `draw`, through the same Metal renderer.
+namespace app
+
+priv const WIDTH: f32 = 1120.0
+priv const HEIGHT: f32 = 760.0
+
+/// A short session, typed as a user would: open an account, then three transactions.
+pub fn session(today: ledger.Day) -> Vec<screen.Msg> {
+    let out: Vec<screen.Msg> = [
+        .Refresh, .OpenAccountForm, .AccountName("Everyday checking"), .AccountOpening("2450.00"),
+        .AccountOpened(today.plus(-75).to_text()), .SubmitAccount,
+    ]
+    for (ago, name, amount, flow) in [
+        (48i64, "Payroll", "1825.50", ledger.Flow.Inflow),
+        (30, "Rent", "1410", .Outflow),
+        (6, "Corner Coffee", "4.75", .Outflow),
+    ] {
+        out.push(.EntryDay(today.plus(-ago).to_text()))
+        out.push(.EntryName(name.clone()))
+        out.push(.EntryAmount(amount.clone()))
+        out.push(.EntryFlow(flow))
+        out.push(.SubmitEntry)
+    }
+    out
+}
+
+/// Draws `s` off-screen and writes it as a PNG at twice the size in points.
+pub fn shoot(s: screen.State, path: str) -> bool needs { ui.WindowHost } {
+    let window = ui.Window.open(WIDTH, HEIGHT, "Maybe", if s.dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
+    defer window.close()
+    if !window.is_open() { return false }
+    let scene = ui.Scene.open<screen.Msg>(NODES, WIDTH, HEIGHT)
+    for _ in 0u64..3 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, screen.draw)
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    window.screenshot(path)
+}

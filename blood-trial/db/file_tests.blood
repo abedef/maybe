@@ -1,0 +1,65 @@
+/// The file itself: it survives closing, says when it is damaged, and refuses bad rows.
+namespace db
+
+test "everything is still there after the file is closed and opened again" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("db")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/nested/ledger.db"
+        let today = day("2026-12-23")
+        let before = provide { sql.sqlite.Open(path, .{}), Sqlite } {
+            assert prepare()? == 1
+            assert sql.sqlite.Sqlite.pragma_i64("synchronous")? == 2
+            ledger.Ledger.create_account(opening("Checking", .Checking, "250", "2026-11-01"))?
+            ledger.Ledger.add_transaction(moving(1, "2026-12-02", "Payroll", .Inflow, "1825.5"))?
+            ledger.Ledger.add_transaction(moving(1, "2026-12-03", "Rent", .Outflow, "610"))?
+            ledger.answer(.Show { account: .None }, today)
+        }
+        let after = provide { sql.sqlite.Open(path, .{}), Sqlite } {
+            assert prepare()? == 0
+            ledger.answer(.Show { account: .None }, today)
+        }
+        assert after == before
+        let .Shown(s) = after else { assert false; return }
+        assert s.overview.net_worth == amount("1465.5")
+    }
+}
+
+test "columns hold whole ten-thousandths and day numbers, positive for money in" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        prepare()?
+        ledger.Ledger.create_account(opening("Card", .CreditCard, "12.34", "1970-01-02"))?
+        ledger.Ledger.add_transaction(moving(1, "1970-01-11", "Refund", .Inflow, "0.5"))?
+        ledger.Ledger.add_transaction(moving(1, "1970-01-11", "Lunch", .Outflow, "0.5"))?
+        assert sql.scalar<i64>("SELECT opening FROM accounts", [])? == 123_400
+        assert sql.scalar<i64>("SELECT opened FROM accounts", [])? == 1
+        assert sql.scalar<str>("SELECT kind FROM accounts", [])? == "credit_card"
+        assert sql.column<i64>(sql"SELECT amount FROM entries WHERE day = 10 ORDER BY id")? == [5000, -5000]
+    }
+}
+
+test "the tables refuse what the ledger would never write" {
+    provide { sql.sqlite.Memory } {
+        prepare()?
+        for bad in [
+            "INSERT INTO accounts VALUES (1, 'A', 'cash', 'USD', 0, 0)",
+            "INSERT INTO accounts VALUES (1, '', 'loan', 'USD', 0, 0)",
+            "INSERT INTO accounts VALUES (1, 'A', 'loan', 'USD', 12.5, 0)",
+            "INSERT INTO entries VALUES (1, 7, 0, 'orphan', 1)",
+        ] {
+            assert (try sql.exec(bad, [])).is_err()
+        }
+        sql.exec("INSERT INTO accounts VALUES (1, 'A', 'loan', 'USD', 0, 0)", [])?
+        assert (try sql.exec("INSERT INTO entries VALUES (1, 1, 0, 'nothing', 0)", [])).is_err()
+    }
+}
+
+test "an unreadable ledger is refused as unavailable, not shown as empty" {
+    provide { sql.sqlite.Memory, Sqlite } {
+        let missing = try ledger.Ledger.overview()
+        assert missing.err() is .Some(ledger.Refusal.Unavailable { .. })
+        prepare()?
+        sql.exec("INSERT INTO accounts VALUES (1, 'A', 'loan', 'USD', 0, 999999999)", [])?
+        assert (try ledger.Ledger.overview()).err() is .Some(ledger.Refusal.Unavailable { .. })
+    }
+}

@@ -1,0 +1,123 @@
+/// A whole session by clicks and keys: window, ledger and SQLite file together, then the file
+/// opened again.
+namespace app
+
+priv fn day() -> ledger.Day { ledger.Day.parse("2026-12-23") ?? ledger.Day.EPOCH }
+
+priv fn answer_all(mut d: screen.Desk) needs { ledger.Ledger } {
+    let cmds = ui.Cmds.new<screen.Msg>()
+    carry_out(mut d.state, day(), mut cmds)
+    d.settle(move cmds)
+}
+
+priv fn open_desk() -> screen.Desk needs { ledger.Ledger } {
+    let d = screen.Desk.open(screen.State.start())
+    answer_all(mut d)
+    d
+}
+
+/// Replaces what a field holds, a key at a time.
+priv fn retype(mut d: screen.Desk, field: ui.Id, text: str) needs { std.test.Asserts } {
+    assert d.click(field)
+    d.press(.End, ui.Mods {})
+    for _ in 0u64..12 { d.press(.Backspace, ui.Mods {}) }
+    for i in 0..text.len() {
+        let key: view str = text[i..i + 1]
+        d.type_text("$key")
+    }
+}
+
+priv fn add(mut d: screen.Desk, on: str, name: str, size: str, flow: ledger.Flow) needs { ledger.Ledger, std.test.Asserts } {
+    retype(mut d, screen.entry_field("day"), on)
+    retype(mut d, screen.entry_field("name"), name)
+    retype(mut d, screen.entry_field("amount"), size)
+    assert d.click(screen.flow_id(flow)) && d.click(screen.add_id())
+    answer_all(mut d)
+}
+
+/// All a user can read off the window.
+priv fn seen(d: screen.Desk) -> Vec<str> {
+    let out = d.accounts()
+    out.append_move(d.rows())
+    out.push(d.text(screen.net_worth_id()) ?? "")
+    out.push(d.text(screen.balance_id()) ?? "")
+    for k in d.strokes_at() { out.push("${std.text.show(k)}") }
+    out
+}
+
+test "a session survives closing the program" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.with_prefix("maybe")?
+        defer std.test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/ledger.db"
+        let before = provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            assert db.prepare()? == 1
+            let d = open_desk()
+            d.type_text("Checking")
+            retype(mut d, screen.account_field("opening"), "1000")
+            retype(mut d, screen.account_field("opened"), "2026-10-01")
+            assert d.click(screen.create_id())
+            answer_all(mut d)
+            add(mut d, "2026-11-02", "Payroll", "1500.50", .Inflow)
+            add(mut d, "2026-12-23", "Corner Coffee", "4.75", .Outflow)
+            add(mut d, "2026-12-01", "Rent", "900", .Outflow)
+            assert d.rows() == ["Dec 23, 2026 | Corner Coffee | -$$4.75", "Dec 1, 2026 | Rent | -$$900.00", "Nov 2, 2026 | Payroll | $$1,500.50"]
+
+            d.press(.Char { ch: 'n' }, ui.Mods { cmd: true })
+            retype(mut d, screen.account_field("name"), "Card")
+            assert d.click(screen.kind_id(.CreditCard))
+            retype(mut d, screen.account_field("opening"), "300")
+            retype(mut d, screen.account_field("opened"), "2026-12-01")
+            assert d.click(screen.create_id())
+            answer_all(mut d)
+            add(mut d, "2026-12-05", "Payment", "120", .Inflow)
+            assert d.text(screen.balance_id()) == .Some("$$180.00")
+            assert d.text(screen.net_worth_id()) == .Some("$$1,415.75")
+
+            assert d.click(screen.account_id(0))
+            answer_all(mut d)
+            let seen = seen(d)
+            db.tidy()?
+            seen
+        }
+        // The one file is the whole ledger: nothing is left beside it.
+        assert std.sys.Fs.read("$path-wal")?.is_empty()
+
+        let after = provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+            assert db.prepare()? == 0
+            let d = open_desk()
+            assert !d.state.account_form.open
+            let seen = seen(d)
+            assert d.click(screen.filter_id())
+            d.type_text("rent")
+            assert d.rows() == ["Dec 1, 2026 | Rent | -$$900.00"]
+            seen
+        }
+        assert after == before && after.len() > 90
+    }
+}
+
+test "the scripted session behind --shoot does what it says" {
+    provide { ledger.Ledger.Memory(ledger.Book {}) } {
+        let s = screen.State.start()
+        for msg in move session(day()) { act(mut s, move msg, day(), mut ui.Cmds.new<screen.Msg>()) }
+        let .Some(shown) = s.statement else { assert false; return }
+        assert shown.transactions.len() == 3 && screen.money_text(shown.standing.balance) == "$$2,860.75"
+        assert s.outbox.is_empty() && s.entry_form.error == "" && s.account_form.error == ""
+    }
+}
+
+/// One in the morning on 1970-01-02 in UTC, somewhere `east` seconds east of it, or nowhere known.
+priv layer Somewhere(east: Option<i64>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 25 * 3_600_000_000_000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        east ?? fail std.sys.IoError { kind: .NotFound, path: "zone" }
+    }
+    ..
+}
+
+test "today is the local date, or the date in UTC when the zone is not known" {
+    for (east, day) in [(Option<i64>.Some(0), 1i64), (.Some(-5 * 3600), 0), (.Some(9 * 3600), 1), (.None, 1)] {
+        provide { std.sys.Clock.Fixed, Somewhere(east) } { assert today().to_number() == day }
+    }
+}

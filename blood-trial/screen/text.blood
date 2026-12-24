@@ -1,0 +1,79 @@
+/// Text in and out of the window: money, dates, what was typed, and why something was refused.
+namespace screen
+
+/// `-$1,234.56`, through the `money` package. Its `Currencies` service needs a table and `draw`
+/// cannot have needs, so the one currency's format is written out here.
+pub fn money_text(a: ledger.Amount) -> str {
+    let dollars = money.FormatOptions { unit: "$$", precision: 2, delimiter: ",", separator: ".", format: "%u%n" }
+    // An `Amount` is far inside the range where formatting can overflow.
+    money.Money.new(a.to_decimal(), money.DEFAULT_CURRENCY).format_with(dollars) ?? a.to_decimal().to_str()
+}
+
+/// `Dec 23, 2026`.
+pub fn day_text(d: ledger.Day) -> str {
+    let midnight = std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 }
+    std.time.format_civil(std.time.DateTime { date: std.time.civil_from_days(d.to_number()), time: midnight }, "%b %e, %Y").replace("  ", " ")
+}
+
+pub fn kind_text(k: ledger.Kind) -> str {
+    match k {
+        .Checking => "Checking",
+        .Savings => "Savings",
+        .CreditCard => "Credit card",
+        .Investment => "Investment",
+        .Loan => "Loan",
+        .Property => "Property",
+    }
+}
+
+pub fn flow_text(f: ledger.Flow) -> str {
+    match f { .Outflow => "Money out", .Inflow => "Money in" }
+}
+
+/// What to tell the user about something typed. The text is a whole sentence.
+@derive(Eq, Show)
+pub struct Mistyped { pub message: str }
+
+priv const NOT_DIGITS: str = "Type the amount as digits, like 1234.56."
+priv const TOO_FINE: str = "An amount in dollars has at most two decimal places."
+
+/// Reads a typed amount: digits with at most two decimal places and an optional minus.
+pub fn parse_money(text: str) -> ledger.Amount fails { Mistyped } {
+    let typed = text.trim()
+    for i in 0..typed.len() {
+        let c = typed.byte(i)
+        if !(c >= '0' && c <= '9') && c != '.' && !(c == '-' && i == 0) {
+            fail Mistyped { message: NOT_DIGITS.clone() }
+        }
+    }
+    let amount = ledger.Amount.parse(typed) catch { _ => fail Mistyped { message: unusable(typed) } }
+    if amount.to_units() % 100 != 0 { fail Mistyped { message: TOO_FINE.clone() } }
+    amount
+}
+
+/// Why digits, points and a minus made no `Amount`.
+priv fn unusable(typed: str) -> str {
+    let parts = typed.split(".")
+    if parts.len() > 2 || typed.replace(".", "").replace("-", "").is_empty() { return NOT_DIGITS.clone() }
+    // A whole part this short always fits, so the trouble is behind the point.
+    if parts[0].len() < 15 { TOO_FINE.clone() } else { refusal_text(.TooLarge) }
+}
+
+pub fn parse_day(text: str) -> ledger.Day fails { Mistyped } {
+    ledger.Day.parse(text.trim()) catch { _ => fail Mistyped { message: "Type the date as YYYY-MM-DD, like 2026-01-31." } }
+}
+
+pub fn refusal_text(r: ledger.Refusal) -> str {
+    match r {
+        .UnknownAccount { .. } => "That account is not in the ledger.",
+        .BlankName => "Type a name.",
+        .NoAmount => "The amount has to be more than zero.",
+        .BeforeOpening { opened } => "This account opened on ${opened.to_text()}. Use that date or a later one.",
+        .FixedBalance { kind } => "${kind_text(kind)} accounts do not take transactions.",
+        .TooLarge => "That amount is too large for the ledger.",
+        .Unavailable { detail } => detail.clone(),
+    }
+}
+
+/// Whether `text` holds `needle`, whatever the case of either.
+pub fn contains_fold(text: str, needle: str) -> bool { std.text.lower(text).contains(std.text.lower(needle)) }

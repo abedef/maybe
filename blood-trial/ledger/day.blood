@@ -1,0 +1,35 @@
+namespace ledger
+
+/// A calendar day, kept as days since 1970-01-01 and limited to the years 1900 to 2199, so that a
+/// mistyped year cannot ask for a million daily balances.
+@derive(Copy, Eq, Ord, Show)
+pub struct Day { priv n: i64 }
+
+/// Text or a number that names no day the ledger accepts.
+@derive(Eq, Show)
+pub struct NotADay { pub text: str }
+
+/// 1970-01-01, the day numbers count from.
+pub const Day.EPOCH: Day = Day { n: 0 }
+
+priv const FIRST_DAY: i64 = -25_567
+priv const LAST_DAY: i64 = 84_005
+
+pub fn Day.from_number(n: i64) -> Day fails { NotADay } {
+    if n < FIRST_DAY || n > LAST_DAY { fail NotADay { text: "$n" } }
+    Day { n }
+}
+
+/// Reads `YYYY-MM-DD`.
+pub fn Day.parse(text: str) -> Day fails { NotADay } {
+    let date = std.time.parse_date(text) catch { _ => fail NotADay { text: text.clone() } }
+    Day.from_number(std.time.days_from_civil(date)) catch { _ => fail NotADay { text: text.clone() } }
+}
+
+pub fn Day.to_number(d: Day) -> i64 { d.n }
+
+/// `2026-12-23`.
+pub fn Day.to_text(d: Day) -> str { std.time.format_date(std.time.civil_from_days(d.n)) }
+
+/// The day `n` days later, held at either end of the accepted range.
+pub fn Day.plus(d: Day, n: i64) -> Day { Day { n: std.num.clamp(d.n + n, FIRST_DAY, LAST_DAY) } }

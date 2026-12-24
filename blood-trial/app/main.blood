@@ -1,0 +1,121 @@
+/// `maybe`: the ledger in a window.
+///
+///   maybe [FILE]        open the ledger in FILE, creating it if missing
+///   maybe --shoot DIR   run a scripted session on DIR/shoot.db and write pictures of it to DIR
+namespace app
+
+/// Room for this many nodes before the scene has to grow.
+priv const NODES: u64 = 1024
+
+@derive(Copy, Eq, Show) priv enum Win { Main }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let shooting = args.len() == 2 && args[0] == "--shoot"
+        if !shooting && (args.len() > 1 || (args.len() == 1 && args[0].starts_with("-"))) {
+            std.sys.Stdio.eprintln("usage: maybe [FILE] | maybe --shoot DIR")
+            return 2
+        }
+        let path = if shooting { "${args[1]}/shoot.db" } else if args.len() == 1 { args[0].clone() } else { default_path() }
+        if path.is_empty() {
+            std.sys.Stdio.eprintln("maybe: HOME is not set, so name a ledger file: maybe FILE")
+            return 2
+        }
+        try {
+            if shooting {
+                if !clear(path) { return unusable(path, "an earlier run's file could not be removed") }
+                let day = today()
+                provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
+                    db.prepare()?
+                    let s = screen.State.start()
+                    for msg in move session(day) { act(mut s, move msg, day, mut ui.Cmds.new<screen.Msg>()) }
+                    db.tidy()?
+                }
+                // Drawn from the file as a new process would find it.
+                provide { sql.sqlite.Open(path, .{}), db.Sqlite, ui.WindowHost } {
+                    db.prepare()?
+                    return shoot_all(args[1], day)
+                }
+            }
+            provide { sql.sqlite.Open(path, .{}), db.Sqlite, ui.WindowHost } {
+                db.prepare()?
+                let status = show()
+                db.tidy()?
+                status
+            }
+        } catch {
+            e => unusable(path, "${reason(e)} (${std.text.show(e)})"),
+        }
+    }
+}
+
+/// Removes the file an earlier `--shoot` left.
+priv fn clear(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        for end in ["", "-wal", "-shm"] {
+            if std.sys.Fs.exists("$path$end")? { std.sys.Fs.remove("$path$end")? }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// What an error on opening a ledger most likely means to the person who named the file.
+priv fn reason(e: sql.Error) -> str {
+    match e {
+        .Busy | .Timeout => "another program is using it, try again",
+        .Connection => "it could not be opened",
+        .MigrationMismatch { .. } => "its tables were made by a different version of this program",
+        _ => "it is not a ledger, or it is damaged",
+    }
+}
+
+priv fn unusable(path: str, why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("maybe: cannot use $path: $why")
+    1
+}
+
+priv fn default_path() -> str needs { std.sys.Env } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return "" }
+    if home.is_empty() { "" } else { "$home/Library/Application Support/Maybe/ledger.db" }
+}
+
+priv fn shoot_all(dir: str, day: ledger.Day) -> u8 needs { ui.WindowHost, ledger.Ledger, std.sys.Stdio } {
+    let cmds = ui.Cmds.new<screen.Msg>()
+    let s = screen.State.start()
+    carry_out(mut s, day, mut cmds)
+    let light = shoot(s, "$dir/light.png")
+    act(mut s, .ToggleTheme, day, mut cmds)
+    act(mut s, .Filter("rent"), day, mut cmds)
+    let dark = shoot(s, "$dir/dark.png")
+    act(mut s, .ToggleTheme, day, mut cmds)
+    act(mut s, .OpenAccountForm, day, mut cmds)
+    act(mut s, .AccountKind(.CreditCard), day, mut cmds)
+    let form = shoot(s, "$dir/form.png")
+    if light && dark && form { return 0 }
+    std.sys.Stdio.eprintln("maybe: could not draw the window into $dir")
+    1
+}
+
+priv fn show() -> u8 needs { ui.WindowHost, ledger.Ledger, std.sys.Clock, std.sys.Stdio } {
+    let runner = ui.app.Runner.open<Win, screen.Msg>()
+    defer runner.close()
+    let s = screen.State.start()
+    carry_out(mut s, today(), mut ui.Cmds.new<screen.Msg>())
+    while runner.next(mut s, { s, mut shell =>
+        shell.window_with(.Main, "Maybe", ui.app.WindowSpec {
+            kind: .Standard { initial_size: .new(WIDTH, HEIGHT), min: .Some(.new(900.0, 560.0)) }
+            theme: if s.dark { .Dark } else { .Light }
+            capacity: NODES
+        })
+        // The chart ends today, so a window left open has to notice midnight.
+        shell.every("today", std.time.millis(60_000), .Refresh)
+    }, { _win, s, mut v => screen.draw(s, mut v) }, { mut s, move msg, mut cmds => act(mut s, move msg, today(), mut cmds) }) {
+        // Without a display the runner would try to open the window for ever.
+        if runner.open_error_count() > 0 {
+            std.sys.Stdio.eprintln("maybe: no window could be opened")
+            return 1
+        }
+    }
+    0
+}

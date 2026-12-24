@@ -1,0 +1,23 @@
+/// Between the window and the ledger: carries out what `screen` asked for, and says what day it is.
+namespace app
+
+/// Answers every request `update` left behind. The ledger is in this process and answers in
+/// milliseconds, so this happens between two frames; a slower ledger would need a worker.
+pub fn carry_out(mut s: screen.State, today: ledger.Day, mut cmds: ui.Cmds<screen.Msg>) needs { ledger.Ledger } {
+    for request in move std.mem.take(mut s.outbox) {
+        screen.update(mut s, .Answered(ledger.answer(request, today)), mut cmds)
+    }
+}
+
+/// One user action and its consequences.
+pub fn act(mut s: screen.State, move msg: screen.Msg, today: ledger.Day, mut cmds: ui.Cmds<screen.Msg>) needs { ledger.Ledger } {
+    screen.update(mut s, move msg, mut cmds)
+    carry_out(mut s, today, mut cmds)
+}
+
+/// The date on this computer's clock and in its time zone, or in UTC if the zone cannot be read.
+pub fn today() -> ledger.Day needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let civil = std.time.local(now) catch { std.sys.IoError { .. } => std.time.utc(now) }
+    ledger.Day.from_number(std.time.days_from_civil(civil.date)) ?? ledger.Day.EPOCH
+}
