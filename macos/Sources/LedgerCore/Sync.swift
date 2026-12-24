@@ -139,6 +139,13 @@ enum SyncMerge {
                 result[column] = mine
             }
         }
+        // One side changed the quantity and the other the price, so neither side's amount fits both.
+        if result["quantity"] != server["quantity"] || result["price"] != server["price"],
+           result["quantity"] != local["quantity"] || result["price"] != local["price"],
+           case .text(let quantity)? = result["quantity"], case .text(let price)? = result["price"],
+           let quantity = Decimal(plain: quantity), let price = Decimal(plain: price) {
+            result["amount"] = .decimal((quantity * price).rounded(4))
+        }
         return result
     }
 

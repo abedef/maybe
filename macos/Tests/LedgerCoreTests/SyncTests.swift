@@ -153,6 +153,26 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(b.book.prices[downloaded.id]?.price, 98)
     }
 
+    func testTradeAmountFitsQuantityAndPriceFromBothSides() throws {
+        var f = Fixture()
+        let account = f.account(.investment)
+        let trade = try f.book.addTrade(accountID: account.id, ticker: "VTI", isSale: false, quantity: 2, price: 100, date: today, today: today)
+        let (a, b) = try pair(f.book)
+        func edit(_ mac: Mac, quantity: Decimal, price: Decimal) {
+            mac.book.entries.update(trade.id) { entry in
+                guard case .trade(var info) = entry.payload else { return }
+                info.quantity = quantity
+                info.price = price
+                entry.payload = .trade(info)
+                entry.amount = quantity * price
+            }
+        }
+        edit(a, quantity: 3, price: 100)
+        edit(b, quantity: 2, price: 110)
+        try settle(a, b)
+        XCTAssertEqual(a.book.entries[trade.id]?.amount, 330)
+    }
+
     func testDeletingWinsOverEditing() throws {
         let (f, _, entry) = ledger()
         let (a, b) = try pair(f.book)
