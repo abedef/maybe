@@ -1,0 +1,128 @@
+/// Account value, requests and refreshing. The operations themselves are tested in
+/// file/contract_tests.blood, against both places a portfolio is kept.
+namespace portfolio
+
+priv fn date(text: str) -> ledger.Day { ledger.Day.parse(text) ?? ledger.Day.EPOCH }
+priv fn cash(text: str) -> ledger.Amount { ledger.Amount.parse(text) ?? ledger.Amount.ZERO }
+priv fn number(text: str) -> decimal.Decimal { decimal.Decimal.parse_exact(text) ?? decimal.Decimal.MIN }
+
+priv const ME: ledger.AccountId = ledger.AccountId { n: 1 }
+
+priv fn buying(ticker: str, on: str, count: str, price: str) -> NewTrade {
+    NewTrade { account: ME, security: .Ticker(ticker.clone()), day: date(on), side: .Buy, shares: Shares.parse(count) ?? Shares.ZERO, price: cash(price) }
+}
+
+/// A ledger with one investment account holding 1,000 since Dec 1 and 200 more since Dec 3.
+priv fn funded() -> ledger.Book fails { ledger.Refusal } {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "Broker", kind: .Investment, opening: cash("1000"), opened: date("2026-12-01") })?
+    let _ = b.add_transaction(ledger.NewTransaction { account: ME, day: date("2026-12-03"), name: "Deposit", flow: .Inflow, amount: cash("200") })?
+    b
+}
+
+test "shares are exact or refused" {
+    assert Shares.parse("1.2345")?.to_units() == 12_345 && Shares.parse("1.2345")?.to_decimal().to_str() == "1.2345"
+    for text in ["1.23456", "", "ten", "922337203685477.5808"] { assert (try Shares.parse(text)).is_err() }
+    assert Shares.from_units(7)?.to_units() == 7 && (try Shares.from_units(std.i64.MIN)).is_err()
+    assert !Shares.ZERO.is_positive() && Shares.from_units(1)?.is_positive()
+}
+
+test "an account is worth its cash and its holdings, and buying at the market price changes nothing" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let _ = Portfolio.add_trade(buying("ACME", "2026-12-02", "10", "30.5"))?
+        let _ = Portfolio.set_price(SecurityId { n: 1 }, date("2026-12-04"), cash("31.25"))?
+        let balances = ledger.Ledger.statement(ME, date("2026-12-04"), 90)?.history
+        let h = Portfolio.history(ME, date("2026-12-04"), 90)?
+        let worth = h.worth(balances)?
+        assert [w.cash for w in worth] == [number("1000"), number("695"), number("895"), number("895")]
+        assert worth[0].worth == .Known { total: number("1000") } && worth[1].worth == .Known { total: number("1000") }
+        // Nobody priced the 3rd: the total says so and names the day it rests on.
+        let gap = MissingPrice { security: SecurityId { n: 1 }, ticker: "ACME", day: date("2026-12-03"), last: date("2026-12-02") }
+        assert worth[2].worth == .Estimate { total: number("1200"), missing: [gap.clone()] } && h.missing() == [gap]
+        assert worth[3].worth == .Known { total: number("1207.5") } && worth[3].worth.total() == number("1207.5")
+        assert h.latest() is .Some(d) && d.day == date("2026-12-04")
+        assert (try h.worth(balances[..3])).err() == .Some(NoBalance { day: date("2026-12-04") })
+        assert (History { account: ME, days: [] }).latest() is .None
+    }
+}
+
+test "shares bought with money that is not there leave negative cash" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let _ = Portfolio.add_trade(buying("ACME", "2026-12-02", "100", "30"))?
+        let d = Portfolio.history(ME, date("2026-12-02"), 1)?.days[0].clone()
+        assert d.cash(cash("1000")) == number("-2000") && d.worth(d.cash(cash("1000"))).total() == number("1000")
+    }
+}
+
+test "a request answers with what the window should show next" {
+    let today = date("2026-12-10")
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let .Shown(first) = answer(.Show { account: ME }, today) else { assert false; return }
+        assert first.today == today && first.account == ME && first.trades.is_empty() && first.history.days.len() == 10
+        let .Changed(added) = answer(.AddTrade(buying("ACME", "2026-12-02", "10", "30")), today) else { assert false; return }
+        assert added.securities.len() == 1 && added.trades.len() == 1 && added.history.days[9].holdings.len() == 1
+        let id = added.trades[0].id
+        let .Changed(edited) = answer(.EditTrade { id, trade: buying("ACME", "2026-12-02", "4", "30") }, today) else { assert false; return }
+        assert edited.trades[0].shares == Shares.parse("4")?
+        let bad = Request.AddTrade(buying("ACME", "2026-12-02", "0", "30"))
+        assert answer(bad.clone(), today) == .Refused { request: bad, why: .NoShares }
+        let .Changed(gone) = answer(.DeleteTrade { id, account: ME }, today) else { assert false; return }
+        assert gone.trades.is_empty() && gone.history.days[9].holdings.is_empty()
+        let missing = Request.Show { account: ledger.AccountId { n: 9 } }
+        assert answer(missing.clone(), today) is .Refused { why: .UnknownAccount { .. }, .. }
+        // Deleted, but the account to show next is not there: the user must not be told to try again.
+        let .Changed(more) = answer(.AddTrade(buying("ACME", "2026-12-02", "1", "30")), today) else { assert false; return }
+        assert answer(.DeleteTrade { id: more.trades[0].id, account: ledger.AccountId { n: 9 } }, today) is .SavedUnread { .. }
+        assert Portfolio.trades(ME)?.is_empty()
+    }
+}
+
+/// Closes that remember what was asked on standard error, and know nothing of `LOST`.
+priv layer Prices.Asked: Prices needs { std.sys.Stdio } {
+    fn between(security: Security, from: ledger.Day, to: ledger.Day) -> Vec<DayPrice> fails { FetchError } {
+        std.sys.Stdio.eprintln("${security.ticker} ${from.to_text()} ${to.to_text()}")
+        if security.ticker == "LOST" { fail .Refused { status: 404 } }
+        [DayPrice { day: d, price: cash("50") } for d in [from, to]]
+    }
+}
+
+test "refreshing asks for the days that are missing, and one ticker's trouble stops no other" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}), std.sys.Stdio.Capture } {
+        for t in [buying("LOST", "2026-12-02", "1", "1"), buying("ACME", "2026-12-03", "1", "1"), buying("ACME", "2026-12-07", "1", "1")] { let _ = Portfolio.add_trade(t)? }
+        let _ = Portfolio.add_security(NewSecurity { ticker: "IDLE", currency: "USD" })?
+        let _ = Portfolio.set_price(SecurityId { n: 2 }, date("2026-12-03"), cash("40"))?
+        provide { Prices.Asked } {
+            let first = refresh(ME, date("2026-12-10"))?
+            assert first == [
+                Refreshed { security: SecurityId { n: 2 }, ticker: "ACME", outcome: .Kept(1) },
+                Refreshed { security: SecurityId { n: 1 }, ticker: "LOST", outcome: .Failed(.Refused { status: 404 }) },
+            ]
+            assert [(p.price, p.origin) for p in Portfolio.prices(SecurityId { n: 2 })?] == [(cash("40"), Origin.Typed), (cash("50"), .Fetched)]
+            // The one fetched day is far after the first trade, so the gap before it is asked for again.
+            let _ = refresh(ME, date("2026-12-11"))?
+            let _ = Portfolio.keep_fetched(SecurityId { n: 2 }, [DayPrice { day: date("2026-12-04"), price: cash("41") }])?
+            // From here on only what follows the last fetched day, that day included.
+            let _ = refresh(ME, date("2026-12-14"))?
+        }
+        let asked = std.sys.Stdio.CaptureControl.stderr_text()?
+        assert [l.clone() for l in asked.lines() if l.starts_with("ACME")] == ["ACME 2026-12-03 2026-12-10", "ACME 2026-12-03 2026-12-11", "ACME 2026-12-11 2026-12-14"]
+        assert !asked.contains("IDLE")
+    }
+}
+
+test "a price that cannot be kept is reported, and typed prices can be read as a source" {
+    provide { ledger.Ledger.Memory(funded()?), Portfolio.Memory(Book {}) } {
+        let _ = Portfolio.add_trade(buying("ACME", "2026-12-02", "1000", "1"))?
+        let closes: Vec<(str, DayPrice)> = [("ACME", DayPrice { day: date("2026-12-03"), price: cash("900000000000000") }), ("OTHER", DayPrice { day: date("2026-12-03"), price: cash("2") })]
+        provide { Prices.Memory(move closes) } {
+            assert refresh(ME, date("2026-12-05"))?[0].outcome == .NotKept(.TooLarge)
+            assert Portfolio.prices(SecurityId { n: 1 })?.is_empty()
+        }
+        let acme = Portfolio.securities()?[0].clone()
+        for (on, price) in [("2026-12-03", "2"), ("2026-12-05", "3"), ("2026-12-08", "4")] { let _ = Portfolio.set_price(acme.id, date(on), cash(price))? }
+        let _ = Portfolio.keep_fetched(acme.id, [DayPrice { day: date("2026-12-04"), price: cash("9") }])?
+        provide { Prices.Typed } {
+            assert Prices.between(acme, date("2026-12-03"), date("2026-12-05"))? == [DayPrice { day: date("2026-12-03"), price: cash("2") }, DayPrice { day: date("2026-12-05"), price: cash("3") }]
+        }
+    }
+}

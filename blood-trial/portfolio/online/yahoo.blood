@@ -1,0 +1,51 @@
+/// Daily closes from Yahoo's chart endpoint: any ticker, no key, and no promise that it stays. It is
+/// unofficial and turns clients away (429) when asked too often.
+namespace portfolio.online
+
+/// `portfolio.Prices` from Yahoo. The security's ticker is used as Yahoo writes it (`SHOP.TO`), and the
+/// answer must be in the security's currency.
+pub layer Yahoo: portfolio.Prices needs { Web } {
+    fn between(security: portfolio.Security, from: ledger.Day, to: ledger.Day) -> Vec<portfolio.DayPrice> fails { portfolio.FetchError } {
+        [p for p in parse_chart(Web.get(chart_url(security.ticker, from, to))?.text()?, security.currency)? if p.day >= from && p.day <= to]
+    }
+}
+
+pub fn chart_url(ticker: str, from: ledger.Day, to: ledger.Day) -> str {
+    let start = from.to_number() * 86_400
+    let end = (to.to_number() + 1) * 86_400
+    // The two characters a ticker may hold that a path may not.
+    let name = ticker.replace("^", "%5E").replace("=", "%3D")
+    "https://query1.finance.yahoo.com/v8/finance/chart/$name?interval=1d&period1=$start&period2=$end"
+}
+
+/// Closes by day of the exchange's own calendar. Yahoo sends 32-bit floats printed in full
+/// (`328.7300109863281`), so a price is rounded to the four places kept, halves away from zero. A null
+/// close, one that rounds to nothing, and the running price of a session that has not ended are left out.
+pub fn parse_chart(text: str, currency: str) -> Vec<portfolio.DayPrice> fails { portfolio.FetchError } {
+    try {
+        let result = std.json.Cursor.new(text).field("chart")?.field("result")?.index(0)?
+        let meta = result.field("meta")?
+        let quoted = meta.field("currency")?.as_str()?
+        if quoted != currency { fail portfolio.FetchError.WrongCurrency { quoted } }
+        let offset = meta.field("gmtoffset")?.as_i64()?
+        let session = meta.field("currentTradingPeriod")?.field("regular")?
+        let last_trade = meta.field("regularMarketTime")?.as_i64()?
+        let unfinished = if last_trade < session.field("end")?.as_i64()? { session.field("start")?.as_i64()? } else { std.i64.MAX }
+        // A range without a trading day has no `timestamp` at all.
+        let times = result.field("timestamp") catch { std.json.Bad { .. } => return [] }
+        let closes = result.field("indicators")?.field("quote")?.index(0)?.field("close")?
+        let out: Vec<portfolio.DayPrice> = []
+        while times.next_elem()? is .Some(time) {
+            let .Some(close) = closes.next_elem()? else { fail portfolio.FetchError.Unreadable { reason: "fewer closes than days" } }
+            let at = time.as_i64()?
+            if close.kind()? is .Null || at >= unfinished { continue }
+            let price = ledger.Amount.from_decimal(decimal.Decimal.parse_bytes(close.raw()?)?.round_dp_with(ledger.SCALE, .HalfAwayFromZero)?)?
+            if !price.is_positive() { continue }
+            out.push(portfolio.DayPrice { day: ledger.Day.from_number(std.i64.div_floor(at + offset, 86_400))?, price })
+        }
+        out
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } | ledger.NotAnAmount { .. } | ledger.NotADay { .. } => fail .Unreadable { reason: "not a Yahoo price chart" },
+        _ => ?,
+    }
+}

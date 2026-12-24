@@ -1,0 +1,29 @@
+namespace portfolio.online
+
+/// Prints a ticker's closes, to see by hand whether the source still works:
+/// `blood run portfolio.online.main -- AAPL USD 2026-12-10 2026-12-23`. No test runs this.
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let args = provide { std.sys.Host } { std.os.args() }
+    if args.len() != 4 { return complain("usage: TICKER CURRENCY FROM TO") }
+    let from = ledger.Day.parse(args[2]) catch { _ => return complain("not a date: ${args[2]}") }
+    let to = ledger.Day.parse(args[3]) catch { _ => return complain("not a date: ${args[3]}") }
+    let security = portfolio.Security { id: portfolio.SecurityId { n: 1 }, ticker: args[0].clone(), name: args[0].clone(), exchange: "", currency: args[1].clone() }
+    try {
+        provide { http.Client.Host } {
+            provide { http.Client.Retry(retry_policy()), http.Client.Redirects(http.RedirectConfig {}), Web.Live, Yahoo } {
+                for p in portfolio.Prices.between(security, from, to)? {
+                    std.sys.Stdio.write_out("${p.day.to_text()} ${p.price.to_decimal().to_str()}\n")?
+                }
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        why => complain(std.text.show(why)),
+    }
+}
+
+priv fn complain(what: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(what)
+    1
+}
