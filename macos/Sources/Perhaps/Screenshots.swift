@@ -92,16 +92,12 @@ enum Screenshots {
             model.sheet = nil
             try await settle()
         }
-<<<<<<< HEAD
         let importing = NSWindow(contentViewController: NSHostingController(rootView: ImportView(snapshot: Snapshot(book: book), sample: try sampleImport(book)).environment(model)))
         importing.isReleasedWhenClosed = false
         importing.makeKeyAndOrderFront(nil)
         try await snap("import-rows", importing)
         importing.close()
-        for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-data", .data)] {
-=======
         for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-icloud", .cloud), ("settings-data", .data)] {
->>>>>>> origin/swift
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
             settings.title = "Settings"
