@@ -79,6 +79,9 @@ test "changes to transactions that are not there are left out, and the last of t
         Change { transaction: test_id('1', 1), edit: .Tags(test_id('a', 2)) },
     ])
     assert rows == [Transaction { tags: [test_id('a', 2)], ..txn(1, "second") }]
+    // Alone, so that no later change can cover up one made to the wrong transaction.
+    record(mut rows, [Change { transaction: test_id('1', 9), edit: .Merchant(test_id('d', 1)) }])
+    assert rows == [Transaction { tags: [test_id('a', 2)], ..txn(1, "second") }]
 }
 
 test "the caller's transactions are not changed" {

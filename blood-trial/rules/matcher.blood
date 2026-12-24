@@ -28,9 +28,13 @@ pub fn Rule.matcher(r: Rule) -> Matcher fails { Fault } {
     read_matcher(r)?
 }
 
+priv fn check_resource(r: Rule) fails { Fault } {
+    if r.resource_type != "transaction" { fail Fault.UnsupportedResource { name: r.resource_type.clone() } }
+}
+
 /// The part of `Rule.matcher` that doesn't look at values.
 priv fn check_supported(r: Rule) fails { Fault } {
-    if r.resource_type != "transaction" { fail Fault.UnsupportedResource { name: r.resource_type.clone() } }
+    check_resource(r)?
     for c in r.conditions { check_kind(c)? }
     for c in r.conditions { check_operator(c)? }
 }

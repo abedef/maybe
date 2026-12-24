@@ -68,7 +68,7 @@ PostgreSQL reads the merchant id: either letter case, in braces or not, a hyphen
 2. A condition of an unknown type, anywhere in the tree: `Unsupported condition type: x`.
 3. An operator the condition does not have: `Unsupported operator: x for type: text|number|select`. `like` on an amount ends in a `NoMethodError` at the same point.
 4. For an action: its type is unknown, or it is an AI action and there is no provider: `Unsupported action type: x`.
-5. When the query runs: a merchant value that is no id, a number PostgreSQL refuses.
+5. When the query runs: a merchant value that is no id, a number PostgreSQL refuses; of several, the first in the list. A value that never gets into the query is not checked, and Rails shortens an `or`: when one part of it is, as SQL, also a condition the query has already (one listed before it, or part of an `and` before it), the whole `or` is left out. The transactions found are the same, but a bad value in another part of that `or` then goes unnoticed. `name like whole` and (`name like whole` or `merchant = nope`) runs; with the two conditions the other way round it fails.
 
 ## Applying
 
@@ -119,12 +119,13 @@ All broken rules are listed, each text once, in this order.
 | No actions | `must have at least one action` |
 | Two actions of one type | `Rule cannot have duplicate actions ["a", "a"]`, all types in Ruby's `inspect` form |
 
-Blank is empty or only Unicode white space. A rule name of only ASCII spaces and NULs is stored as NULL.
+Blank is empty or only Unicode white space: the characters with the property White_Space, so U+0085 and U+00A0 but not U+180E, U+200B, U+2060 or U+FEFF. A rule name of only ASCII spaces and NULs is stored as NULL.
 
 ## Other questions
 
-- **Title**: `No conditions`, or `If transaction amount > 60` for the first condition; a compound shows its first sub-condition. A merchant is shown by name, and by nothing when no transaction uses it. An empty compound, or a compound in a compound, fails as an unsupported condition.
-- **`eligible_for_category_rule?`**: no rule of the family has a `set_transaction_category` action whose value is, as text, this category's id.
+- **Title**: `No conditions`, or `If transaction amount > 60` for the first condition; a compound shows its first sub-condition. A merchant is shown by name, and by nothing when no transaction uses it. An empty compound, or a compound in a compound, fails as an unsupported condition. A rule that is not about transactions fails as an unsupported resource, unless it has no conditions.
+- **The value of an action** (`value_display`): the name of the record, nothing when there is no such record, and `""` for an action without a list of records. A blank value is `""` before the action's type or the rule's resource is looked at, so it never fails; with a value, an unknown type or resource does.
+- **`eligible_for_category_rule?`**: no rule of the family has a `set_transaction_category` action whose value is, as text, this category's id. For a transaction without a category that is a rule whose action has a NULL value.
 
 ## Left undefined by Ruby or SQL
 
@@ -132,6 +133,7 @@ Blank is empty or only Unicode white space. A rule name of only ASCII spaces and
 - **The order of transactions** within an action. It changes no result.
 - **`lower`** depends on the C library and the locale of the database. The reference is `en_US.utf8` in the `postgres:16` image. It knows none of the 48 pairs of capitals newer than its Unicode tables.
 - **A NULL in `locked_attributes`**: the column allows it. The query then skips the transaction, as if everything were locked, and `locked?` raises. The default is `{}` and nothing writes NULL. Not in the fixtures.
+- **A lock without a value**: a key whose value is null, false or `""` is a lock for the query, which only looks for the key, and none for `locked?`, which asks for a value. Such an attribute is kept, unless `ignore_attribute_locks` is set: then it is overwritten (seen in a run). The app always stores a time. Not in the fixtures.
 - **A NULL date**: the column allows it, the model does not. Such a row would match only a rule without an effective date. Not in the fixtures.
 
 ## Found in the Ruby original
@@ -151,4 +153,6 @@ Seen in a run unless marked "read".
 11. **Amounts are compared without currency** (read). 100 JPY and 100 EUR both pass `> 60`.
 12. **`belongs_to :rule, optional: -> { ... }`** makes the rule always optional: the block is never called, only found to be there (read). A condition with no rule and no parent is valid.
 13. **The minimum length of a rule's name can't fail**: blank names become NULL first.
-14. **The rules list shows nothing for a new name**: `value_display` is empty for an action without a list of options.
+14. **Whether a bad value is noticed can depend on the order of conditions**, because Rails leaves parts of an `or` out of the query (see "What fails").
+15. **Removing a transaction's category from its menu can fail** (read): `TransactionCategoriesController` asks `eligible_for_category_rule?` and then for the name of a category that is nil. `TransactionsController` checks for one first.
+16. **The rules list shows nothing for a new name**: `value_display` is empty for an action without a list of options.

@@ -5,8 +5,9 @@
 #
 # Writes blood-trial/fixtures/rules_oracle.json. First replays the inputs of
 # blood-trial/fixtures/rules.json (transcribed from the Ruby tests) and stops if Rails disagrees
-# with an expected value there. Every case starts from its own rows inside a transaction that is
-# rolled back, so the database is left as it was found. No Rails code is changed or replaced; the
+# with an expected value there. Cases run in transactions that empty the tables first
+# and are rolled back at the end. Every case adds its own rows in a savepoint that is rolled back too,
+# so no case sees another's and the database is left as it was found. No Rails code is changed or replaced; the
 # clock is stopped with Rails' own `travel_to`, and jobs go to Rails' own test queue.
 
 require "json"
@@ -64,7 +65,7 @@ class RulesOracle
         # Without validation, because imports store entries (a blank name, an old date) that the
         # model would refuse.
         Entry.new(account: accounts[[ t["family"], t["status"] ]], name: t["name"], date: t["date"], amount: BigDecimal(t["amount"]),
-                  currency: "USD", entryable: transaction, locked_attributes: locks.(t["entry_locked"])).save!(validate: false)
+                  currency: t.fetch("currency", "USD"), entryable: transaction, locked_attributes: locks.(t["entry_locked"])).save!(validate: false)
         Array(t["tags"]).each { |tag| Tagging.create!(tag_id: tag, taggable: transaction) }
         t["id"]
       end
@@ -172,6 +173,14 @@ class RulesOracle
       { "title" => title, "actions" => actions }
     end
 
+    # What it shows for one action, without asking for the action's label first.
+    def op_value(input)
+      rule = saved(input["rule"])
+      value = nil
+      failure = guarded { value = rule.actions.first.value_display }
+      failure.any? ? failure : { "value" => value }
+    end
+
     def op_eligible(input)
       saved(input["rule"])
       { "eligible" => Transaction.find(input["transaction"]).eligible_for_category_rule? }
@@ -199,29 +208,45 @@ class RulesOracle
 end
 
 oracle = RulesOracle.new
+made = RulesCases.new
+cases = []
 counts = -> { [ Family, Account, Entry, Transaction, Rule, Rule::Condition, Rule::Action, Merchant, Tag, Tagging, Category, DataEnrichment, Sync ].map(&:count) }
 before = counts.()
+in_empty_tables = lambda do |&work|
+  ActiveRecord::Base.transaction do
+    ActiveRecord::Base.connection.execute("TRUNCATE families, merchants, data_enrichments, entries, transactions, taggings, syncs CASCADE")
+    abort "the tables are not empty: #{counts.()}" unless counts.().all?(&:zero?)
+    work.call
+    raise ActiveRecord::Rollback
+  end
+end
 
 test_layer = RulesOracle::FIXTURES.join("rules.json")
 if test_layer.exist?
   fixture = JSON.parse(test_layer.read)
-  fixture["cases"].each do |c|
-    actual = oracle.evaluate(c["op"], c["input"], fixture["worlds"])
-    c["expected"].each do |key, want|
-      got = actual[key]
-      if key == "after"
-        rows = got.to_h { |r| [ r["id"], r ] }
-        abort "#{c["id"]}: other transactions changed" unless rows.keys == want.map { |w| w["id"] }
-        got = want.map { |w| rows[w["id"]].slice(*w.keys) }
+  in_empty_tables.() do
+    fixture["cases"].each do |c|
+      actual = oracle.evaluate(c["op"], c["input"], fixture["worlds"])
+      c["expected"].each do |key, want|
+        got = actual[key]
+        if key == "after"
+          rows = got.to_h { |r| [ r["id"], r ] }
+          abort "#{c["id"]}: other transactions changed" unless rows.keys == want.map { |w| w["id"] }
+          got = want.map { |w| rows[w["id"]].slice(*w.keys) }
+        end
+        abort "#{c["id"]} #{key}: the Ruby test says #{want.inspect}, Rails says #{got.inspect}" unless got == want
       end
-      abort "#{c["id"]} #{key}: the Ruby test says #{want.inspect}, Rails says #{got.inspect}" unless got == want
     end
   end
   puts "replayed #{fixture["cases"].size} cases of rules.json: Rails agrees"
 end
 
-made = RulesCases.new
-cases = made.cases.map { |c| c.merge("expected" => oracle.evaluate(c["op"], c["input"], made.worlds)) }
+# In parts, because PostgreSQL slows down when one transaction leaves many dead rows behind.
+made.cases.each_slice(100) do |part|
+  in_empty_tables.() do
+    cases += part.map { |c| c.merge("expected" => oracle.evaluate(c["op"], c["input"], made.worlds)) }
+  end
+end
 abort "the database changed" unless counts.() == before
 
 header = {

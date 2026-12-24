@@ -11,15 +11,25 @@ priv struct Tally { cases: u64 = 0, skipped: u64 = 0, fields: u64 = 0 }
 /// Why this port gives another answer to a fixture case. `check_skipped` checks what the answer is.
 priv struct Skip { id: str, reason: str }
 
+/// See difference 13 in the README.
+priv const DROPPED: str = "Rails leaves an `or` out of the query when a part of it is also a condition outside, so the database never sees the bad value of another part"
+
 priv fn skipped_cases() -> Vec<Skip> {
     [
         Skip { id: "validate-010", reason: "Rails tells a missing action type (nil) from an empty one; here both are empty" },
+        Skip { id: "match-1118", reason: DROPPED },
+        Skip { id: "match-1119", reason: DROPPED },
+        Skip { id: "match-1120", reason: DROPPED },
+        Skip { id: "match-1122", reason: DROPPED },
         Skip { id: "lower-001", reason: "Blood's Unicode tables are newer than those of the C library PostgreSQL uses" },
     ]
 }
 
 /// Fails for a case that is skipped but does not differ the way it is documented to.
-priv fn check_skipped(id: str, c: std.json.Value) needs { std.test.Asserts } fails { NotFound, Malformed } {
+priv fn check_skipped(id: str, c: std.json.Value, root: std.json.Value)
+    needs { std.test.Asserts }
+    fails { NotFound, Malformed, std.Overflow, decimal.Inexact, transfer.UnknownAccountStatus }
+{
     let want = member(c, "expected")?
     match id {
         "validate-010" => {
@@ -27,6 +37,20 @@ priv fn check_skipped(id: str, c: std.json.Value) needs { std.test.Asserts } fai
             std.test.assert_eq("$id number of messages", messages.len(), 2u64)
             std.test.assert_eq_str("$id first message", messages[0], as_text(item(member(want, "messages")?, 0)?)?)
             std.test.assert_eq_str("$id second message", messages[1], "Rule cannot have duplicate actions [\"\", \"\"]")
+        },
+        "match-1118" | "match-1119" | "match-1120" | "match-1122" => {
+            let r = read_rule(member(member(c, "input")?, "rule")?)?
+            let result = try r.matcher()
+            let .Err(fault) = result else {
+                std.test.fail_msg("$id should have failed")
+                return
+            }
+            let is_bad_value = if id == "match-1120" { fault == Fault.NumberOutOfRange { text: "1e131072" } } else { fault == Fault.NotAnId { text: "nope" } }
+            std.test.assert_msg(is_bad_value, "$id fault")
+            // The answer of Rails is that of the rule without the `or`, which is its last condition.
+            let _ = r.conditions.pop()?
+            let world = member(member(root, "worlds")?, "ledger")?
+            std.test.assert_eq("$id expected fields", check_match(id, r, read_transactions(world)?, want)?, want.len())
         },
         "lower-001" => {
             // 1,460 characters agree. 48 more have a lower case here and none in PostgreSQL.
@@ -183,8 +207,17 @@ priv fn error_name(f: Fault) -> str {
     }
 }
 
-/// Compares a fault with `error` and, where the words are the app's own, `message`. Returns how
-/// many expected fields that covers.
+/// The text of that error. Ruby's own for a `NoMethodError`, which tells its two causes apart.
+priv fn error_message(f: Fault) -> str {
+    match f {
+        .UnsupportedOperator { operator, kind } if operator == "like" && kind is .Amount => "undefined method 'include?' for an instance of BigDecimal",
+        .TargetMissing { .. } => "undefined method 'id' for nil",
+        _ => f.message(),
+    }
+}
+
+/// Compares a fault with `error` and, but for the database's errors, `message`. Returns how many
+/// expected fields that covers.
 priv fn check_fault(label: str, got: Option<Fault>, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound } {
     let .Some(fault) = got else {
         std.test.assert_msg(want.get_view("error").is_none(), "$label should have failed")
@@ -193,7 +226,7 @@ priv fn check_fault(label: str, got: Option<Fault>, want: std.json.Value) -> u64
     let error = error_name(fault)
     std.test.assert_eq_str("$label error", error, text_or(want, "error", "none"))
     if want.get_view("message") is .Some(message) {
-        if error != "NoMethodError" { std.test.assert_eq_str("$label message", fault.message(), as_text(message)?) }
+        std.test.assert_eq_str("$label message", error_message(fault), as_text(message)?)
         return 2
     }
     1
@@ -339,12 +372,17 @@ priv fn check_validate(label: str, input: std.json.Value, want: std.json.Value) 
     3
 }
 
-/// What the list of rules shows: the title, and the record each action names.
-priv struct Shown { title: str, values: Vec<Option<str>> = [] }
+/// What the list of rules shows: the title, and for each action its label and the record it names.
+priv struct Shown { title: str, labels: Vec<str> = [], values: Vec<Option<str>> = [] }
 
 priv fn show_rule(r: Rule, catalog: Catalog) -> Shown fails { Fault } {
     let shown = Shown { title: r.title(catalog)? }
-    for a in r.actions { shown.values.push(a.value_name(catalog)?) }
+    for a in r.actions {
+        // The label comes first, and an unknown action has none.
+        let .Some(kind) = ActionKind.from_key(a.kind, catalog.has_ai) else { fail Fault.UnsupportedAction { name: a.kind.clone() } }
+        shown.labels.push(kind.label(false))
+        shown.values.push(a.value_name(catalog)?)
+    }
     shown
 }
 
@@ -358,11 +396,22 @@ priv fn check_describe(label: str, r: Rule, catalog: Catalog, want: std.json.Val
             std.test.assert_eq("$label number of actions", shown.values.len(), actions.len())
             for i in 0..actions.len() {
                 let w = item(actions, i)?
-                let .Some(kind) = ActionKind.from_key(r.actions[i].kind, catalog.has_ai) else { fail NotFound {} }
-                std.test.assert_eq_str("$label action $i label", kind.label(false), text(w, "label")?)
+                std.test.assert_eq_str("$label action $i label", shown.labels[i], text(w, "label")?)
                 std.test.assert_msg(shown.values[i] == member(w, "value")?.as_str(), "$label action $i value")
             }
             2
+        },
+    }
+}
+
+/// What the list shows for the rule's only action.
+priv fn check_value(label: str, r: Rule, catalog: Catalog, want: std.json.Value) -> u64 needs { std.test.Asserts } fails { NotFound } {
+    let result = try r.actions[0].value_name(catalog)
+    match result {
+        .Err(fault) => check_fault(label, .Some(fault.clone()), want)?,
+        .Ok(shown) => {
+            std.test.assert_msg(shown == member(want, "value")?.as_str(), "$label value")
+            1
         },
     }
 }
@@ -472,6 +521,7 @@ priv fn run_case(label: str, c: std.json.Value, root: std.json.Value) -> u64
             check_apply(label, input, r, transactions, catalog, day_of(today)?, want)?
         },
         "describe" => check_describe(label, r, catalog, want)?,
+        "value" => check_value(label, r, catalog, want)?,
         "eligible" => {
             let id = as_id(member(input, "transaction")?)?
             let .Some(at) = (transactions.find_index { t => t.id == id }) else { fail NotFound {} }
@@ -499,7 +549,7 @@ priv fn run_fixture(name: str) -> Tally
         let c = item(cases, i)?
         let id = text(c, "id")?
         if (skips.any { s => s.id == id && !s.reason.is_empty() }) {
-            check_skipped(id, c)?
+            check_skipped(id, c, root)?
             tally.skipped += 1
             continue
         }
@@ -517,8 +567,8 @@ test "fixture: all 13 cases from the Ruby tests pass, none skipped" {
     }
 }
 
-test "fixture: 1144 of 1146 cases generated by Rails pass, two are skipped" {
+test "fixture: 1658 of 1664 cases generated by Rails pass, six are skipped" {
     provide { std.sys.SystemFs } {
-        assert run_fixture("rules_oracle.json")? == Tally { cases: 1144, skipped: 2, fields: 2625 }
+        assert run_fixture("rules_oracle.json")? == Tally { cases: 1658, skipped: 6, fields: 3868 }
     }
 }

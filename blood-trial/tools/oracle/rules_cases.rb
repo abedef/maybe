@@ -15,7 +15,8 @@ class RulesCases
     make_worlds
     %i[names amounts merchants dates_and_accounts compounds unsupported random_matches
        one_action locks several_actions missing_records old_entries ai_actions odd_actions random_applications
-       validations descriptions eligibility registries lowercase].each do |group|
+       validations descriptions eligibility registries lowercase
+       audit_names audit_amounts audit_dates audit_dropped_parts audit_locks audit_actions audit_blanks audit_inspect audit_descriptions].each do |group|
       @group = group
       send(group)
     end
@@ -460,5 +461,157 @@ class RulesCases
 
     def lowercase
       add("lower", "every character PostgreSQL lower-cases", {})
+    end
+
+    # --- edges added by an audit ------------------------------------------------
+
+    AUDIT_NAMES = [
+      "50%_off\\", "50%_OFF\\", "50x_off", "\\", "%", "_", "\\%", "%%", "'; DROP TABLE rules; --", "a?b", "$1 $2", "E'\\n'", "\u13A0\u13A1", "\uAB70\uAB71", "\u{10400}desert", "\u{10428}desert",
+      "\uFB01nance", "FINANCE", "\u0149", "\u01F0", "\u1E9E", "\u00DF", "\u03A3", "\u03C3", "\u03C2", "\u0130", "i\u0307", "\u0131", "I", "i", "\u212A", "K", "\u2126", "\u03C9", "\u00C5", "A\u030A", "a\u030A", "\u00E5",
+      "\u200Ba", "a", "\uFEFFbom", "\u05E9\u05DC\u05D5\u05DD", "e\u0301", "\u00E9", "trailing ", "trailing", "trailing\n", "x" * 300, "\u2160", "\u2170", "\u24B6", "\u24D0"
+    ].freeze
+
+    def audit_names
+      @worlds["audit names"] = { "transactions" => AUDIT_NAMES.each_with_index.map { |n, i| txn(i + 1, name: n) } }
+      AUDIT_NAMES.each do |n|
+        label = n.size > 60 ? "a name of #{n.size} characters" : n.inspect
+        match("audit: name equal to #{label}", "audit names", name_is(n))
+        match("audit: name contains #{label}", "audit names", name_like(n))
+      end
+      [ "\\%_", "%_off", "_OFF\\", "ff\\", "X" * 299, "X" * 301, "trailing\n", "g\n", "drop table", "fi", "\u030A", "\u0307", "?B", "$1" ].each { |v| match("audit: name contains #{v.size > 60 ? "#{v.size} characters" : v.inspect}", "audit names", name_like(v)) }
+    end
+
+    AUDIT_NUMBERS = [
+      "1_.5", "1._5", "1.5_", "1.5_e1", "1e5_", "1e", "1e-", "1e+", "1ee1", "1e1.5", "_1", "+_1", "+.5", "-.5", "+-.5", ".", "-", "+", "e", "e5", "1.", "1.e", "-1.", "-e1", "\n1", "\v\f\r1", "\u20031", "1\u2003", "1\u00a0000",
+      "-0.0", "-0e5", "-1e-99999999999999999999", "0.00004999", "0.0001000", "0.00010000000000000000000000001", "0.00009999999999999999999999999", "1.49995", "1.50005", "1.99999999999999999999999999999999", "49.9999", "49.99985", "49.99990000000000000000000000000000001",
+      "00000000000000000000000000000000000000050", "50.#{"0" * 40}", "50.#{"0" * 40}1", "#{"0" * 40}.5", "999999999999999.99990", "999999999999999.99991", "999999999999999.99989", "-999999999999999.9999", "1D1", "1d+1", "1d-1", "500E-0001", "5e00000000000000000000000000001",
+      "9223372036854775807", "9223372036854775808", "18446744073709551616", "1e18", "1e19", "1e-4", "1e-5", "10e-5", "1e27", "1e28", "1e29", "123456789012.34560000000000000000001", "\uFF11", "\u0661", "1/2", "50%", "(50)", "\u221250", "\u20AC50", "1 000", "1'000", "0b1", "0o7", "1e0", "NAN", "INFINITY", "-NaN", "Infinity5", "- Infinity", "Infinity Infinity"
+    ].freeze
+
+    def audit_amounts
+      AUDIT_NUMBERS.each { |v| %w[< =].each { |op| match("audit: amount #{op} #{v.inspect}", "amounts", amount(op, v)) } }
+      %w[0 -0.00001 0.0001 -999999999999999.9999 999999999999999.9999].each { |v| %w[> >= <=].each { |op| match("audit: amount #{op} #{v}", "amounts", amount(op, v)) } }
+      # The currency of the entry and of its account plays no part.
+      @worlds["currencies"] = { "transactions" => %w[USD EUR JPY KWD BTC].each_with_index.flat_map { |c, i| [ txn(2 * i + 1, amount: "60", currency: c), txn(2 * i + 2, amount: "-60.0001", currency: c) ] } }
+      AMOUNT_OPERATORS.each { |op| match("audit: amount #{op} 60 in several currencies", "currencies", amount(op, "60")) }
+      match("audit: opposite bounds meet", "amounts", amount(">=", "50"), amount("<=", "50"))
+      match("audit: opposite strict bounds", "amounts", amount(">", "50"), amount("<", "50.0001"))
+    end
+
+    def audit_dates
+      days = %w[0001-01-01 0004-02-29 1582-10-04 1582-10-15 1900-02-28 1900-03-01 1999-12-31 2000-02-29 2000-03-01 2100-02-28 2100-03-01 2400-02-29 9999-12-30 9999-12-31]
+      @worlds["audit dates"] = { "transactions" => days.each_with_index.map { |d, i| txn(i + 1, date: d) } }
+      days.each { |d| match("audit: effective #{d}", "audit dates", effective_date: d) }
+      apply("audit: a name from an effective date on", "audit dates", [], [ set_name("X") ], effective_date: "1999-12-31", today: "2030-02-28")
+      { "2024-02-29" => %w[1994-02-27 1994-02-28 1994-03-01], "2025-03-31" => %w[1995-03-30 1995-03-31 1995-04-01], "2030-02-28" => %w[2000-02-27 2000-02-28 2000-02-29], "2030-03-01" => %w[2000-02-29 2000-03-01 2000-03-02],
+        "2026-01-01" => %w[1995-12-31 1996-01-01 1996-01-02], "2026-12-31" => %w[1996-12-30 1996-12-31 1997-01-01], "2026-02-28" => %w[1996-02-28 1996-02-29 1996-03-01], "2000-02-29" => %w[1970-02-27 1970-02-28 1970-03-01] }.each do |today, around|
+        apply("audit: 30 years before #{today}", { "transactions" => around.each_with_index.map { |d, i| txn(i + 1, date: d) } }, [], [ set_name("X") ], today: today)
+      end
+    end
+
+    # Rails leaves the other parts of an `or` out of the query when one part is also a condition
+    # outside of it, so the database never sees a value it would refuse.
+    def audit_dropped_parts
+      whole, bad, large = name_like("whole"), merchant("nope"), amount("=", "1e131072")
+      match("audit: or repeats a condition outside, next to a bad merchant", "ledger", whole, compound("or", whole, bad))
+      match("audit: or repeats a condition outside, after a bad merchant", "ledger", whole, compound("or", bad, whole))
+      match("audit: or repeats a condition outside, next to a bad amount", "ledger", whole, compound("or", large, whole))
+      match("audit: the condition outside comes last", "ledger", compound("or", whole, bad), whole)
+      match("audit: or repeats a condition of an and", "ledger", compound("and", whole, amount(">", "1")), compound("or", bad, amount(">", "1.0")))
+      match("audit: the bad merchant is also outside", "ledger", bad, compound("or", whole, bad))
+      match("audit: or repeats a condition outside, all good", "ledger", whole, compound("or", whole, merchant(m(2))))
+      match("audit: the same bad merchant twice in or", "ledger", compound("or", bad, bad))
+      match("audit: a bad amount before a bad merchant", "ledger", large, bad)
+      match("audit: a bad merchant before a bad amount", "ledger", bad, large)
+      match("audit: a bad amount before a bad merchant in or", "ledger", compound("or", large, bad))
+      match("audit: a bad merchant before a bad amount in or", "ledger", compound("or", bad, large))
+    end
+
+    # Every lock alone, for every action, with and without the flag.
+    def audit_locks
+      names = %w[category_id tag_ids merchant_id name]
+      rows = names.each_with_index.map { |n, i| txn(i + 1, name: "own #{n}", locked: [ n ]) } + names.each_with_index.map { |n, i| txn(i + 5, name: "entry #{n}", entry_locked: [ n ]) } + [ txn(9, name: "none"), txn(10, name: "case", locked: %w[Category_id CATEGORY_ID tags merchant category]) ]
+      @worlds["single locks"] = @worlds["ledger"].slice("categories", "tags", "merchants").merge("transactions" => rows)
+      gone = self.class.id("e", 1)
+      [ set_category, set_tags, set_merchant, set_name ].each { |a| [ nil, true ].each { |flag| apply("audit: single locks, #{a["type"]}#{", ignoring locks" if flag}", "single locks", [], [ a ], ignore_locks: flag) } }
+      [ act("auto_categorize"), act("auto_detect_merchants") ].each { |a| apply("audit: single locks, #{a["type"]}", "single locks", [], [ a ], ai: true) }
+      { "category_id" => set_category(gone), "tag_ids" => set_tags(gone) }.each do |lock, a|
+        names.each { |n| [ nil, true ].each { |flag| apply("audit: a missing record for #{lock} with only #{n} locked#{", ignoring locks" if flag}", "single locks", [ name_is("own #{n}") ], [ a ], ignore_locks: flag) } }
+      end
+    end
+
+    def audit_actions
+      cat, tag, shop, name = set_category(c(2)), set_tags(g(2)), set_merchant(m(2)), set_name("shell")
+      apply("audit: a merchant that starts to match", "ledger", [ compound("or", merchant(m(2)), amount("=", "200")) ], [ shop, cat, name ])
+      apply("audit: a merchant that starts to match, run twice", "ledger", [ compound("or", merchant(m(2)), amount("=", "200")) ], [ shop, cat, name ], runs: 2)
+      apply("audit: values that are set already", "ledger", [], [ cat, tag, shop, name ], runs: 3)
+      apply("audit: AI after the rule's own category", "ledger", [], [ cat, act("auto_categorize"), shop, act("auto_detect_merchants") ], ai: true, runs: 2)
+      apply("audit: AI, then a missing category", "ledger", [], [ act("auto_categorize"), set_category("") ], ai: true)
+      apply("audit: a fault on the second run too", "ledger", [ name_like("whole") ], [ set_name("Whole Foods"), set_tags("") ], runs: 2)
+      apply("audit: a missing category once nothing matches any more", "ledger", [ name_like("whole") ], [ set_name("Gone"), set_category("") ])
+      apply("audit: AI with a value", "ledger", [ name_like("whole") ], [ act("auto_categorize", "x") ], ai: true)
+      apply("audit: AI with a bad merchant condition", "ledger", [ merchant("nope") ], [ act("auto_detect_merchants") ], ai: true)
+      apply("audit: a merchant and a tag with each other's ids", "ledger", [], [ set_merchant(g(1)), set_tags(m(1)) ])
+      apply("audit: a name of 300 characters", "ledger", [ name_is("Amazon") ], [ set_name("x" * 300) ])
+      apply("audit: a name with a line end", "ledger", [ name_is("Amazon") ], [ set_name("\n a \n") ])
+      apply("audit: a name in another normal form", "ledger", [], [ set_name("Cafe\u0301") ])
+      apply("audit: a disabled account's transaction by name", "ledger", [ name_is("Whole Foods hidden") ], [ set_name("X"), cat ])
+      [ "#{c(2)}--", "{#{c(2)}--}", "-#{c(2)}", "{-#{c(2)}}", "#{c(2)}-}", "{#{c(2)}-", "}", "{", "{}", "-", "-}", "{-}", "--", c(2) + "0", c(2)[0..-2], "c000-0000-0000-4000-8000-0000-0000-0002-", "{C0000000000040008000000000000002-}", "c0000000_0000_4000_8000_000000000002", "\t#{c(2)}" ].each do |v|
+        apply("audit: category id #{v.inspect}", "ledger", [ amount("=", "200") ], [ set_category(v) ])
+      end
+      [ 1, 39, 41, 60 ].each do |n|
+        rows = (1..n).map { |i| txn((i * 7919) % 9973, amount: i.to_s, locked: i % 7 == 0 ? %w[merchant_id] : (i % 5 == 0 ? %w[category_id] : [])) }
+        apply("audit: #{n} transactions in batches", { "transactions" => rows }, [ amount(">", "1") ], [ act("auto_detect_merchants"), act("auto_categorize") ], ai: true)
+      end
+    end
+
+    # Every character that is a space somewhere, and some that look like one.
+    SPACES = [ *(9..13), 0x1c, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x180e, *(0x2000..0x200d), 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff ].freeze
+
+    def audit_blanks
+      SPACES.each do |code|
+        s = [ code ].pack("U")
+        label = format("U+%04X", code)
+        apply("audit: a new name of #{label}", "ledger", [ amount("=", "200") ], [ set_name(s) ])
+        add("validate", "audit: #{label} everywhere", { "rule" => rule([ cond(s, s, s), compound(s, name_is("a")) ], [ act(s) ], resource_type: s, name: s) })
+      end
+      [ "\0a", "a\0", " a\0 ", "\0\t\0", "\u0085", "\u200b" ].each { |v| add("validate", "audit: rule name #{v.inspect}", { "rule" => rule([], [ set_name ], name: v) }) }
+    end
+
+    def audit_inspect
+      { "NUL" => "\u0000", "a control character before a digit" => "\u00011", "a soft hyphen" => "\u00ad", "a zero-width space" => "\u200b", "a byte order mark" => "\ufeff", "a direction mark" => "\u202e", "private use" => "\ue000", "the last control characters" => "\u009f\u00a0", "a combining accent first" => "\u0301", "a family" => "\u{1F468}\u200D\u{1F469}", "# last" => "a#", "# and an escaped quote" => "\#\"{", "two #" => "\#\#{", "a line and paragraph end" => "\u2028\u2029" }.each do |what, v|
+        add("validate", "audit: duplicate types with #{what}", { "rule" => rule([], [ act(v), act(v) ]) })
+      end
+      add("validate", "audit: three kinds, one twice", { "rule" => rule([], [ act("a"), act("b"), act("a") ]) })
+      add("validate", "audit: types that differ in letter case", { "rule" => rule([], [ act("a"), act("A") ]) })
+    end
+
+    def audit_descriptions
+      show = ->(name, conditions, actions = [ set_name ], ai: nil, **rest) { add("describe", "audit: #{name}", { "world" => "ledger", "rule" => rule(conditions, actions, **rest), "ai" => ai }.compact) }
+      # Without an action, whose label would fail in the same way.
+      show.("an unknown resource", [ name_is("a") ], [], resource_type: "account")
+      show.("an unknown resource and an unknown condition", [ cond("nope", "=", "a") ], [], resource_type: "account")
+      show.("an unknown resource without conditions", [], [], resource_type: "account")
+      show.("an unknown resource with an empty compound", [ compound("or") ], [], resource_type: "account")
+      show.("parts of a condition that is no compound", [ amount("<", "5").merge("subs" => [ name_is("a") ]) ])
+      show.("a merchant id in braces", [ merchant("{#{m(1)}}") ])
+      show.("a merchant that is no id", [ merchant("nope") ])
+      show.("a merchant of a disabled account", [ merchant(m(1)) ])
+      show.("a no-break space as a value", [ name_is("\u00a0") ])
+      show.("a value with spaces around", [ name_like(" a ") ])
+      show.("a compound of a compound and a condition", [ compound("and", compound("and"), name_is("a")) ])
+      show.("an amount with an empty operator", [ amount("", "5") ])
+      show.("an AI action without a provider", [], [ act("auto_categorize") ])
+
+      ask = ->(name, action, ai: nil, **rest) { add("value", "audit: #{name}", { "world" => "ledger", "rule" => rule([], [ action ], **rest), "ai" => ai }.compact) }
+      ask.("a category", set_category)
+      ask.("a category that does not exist", set_category(c(9)))
+      ask.("a new name", set_name)
+      ask.("an unknown action", act("nope", "x"))
+      ask.("an unknown action without a value", act("nope"))
+      ask.("an unknown action with a blank value", act("nope", " \u00a0"))
+      ask.("an AI action without a provider", act("auto_categorize", "x"))
+      ask.("an AI action without a provider or a value", act("auto_categorize"))
+      ask.("an AI action with a value", act("auto_categorize", "x"), ai: true)
     end
 end

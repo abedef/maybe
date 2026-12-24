@@ -59,7 +59,7 @@ provide { balance.Calendar.Utc } {    // needs std.sys.Clock
 - `Rule.matcher() -> Matcher fails { Fault }` reads the conditions once; `Matcher.matches(transaction) -> bool`. `Rule.matching(transactions) -> Vec<std.Uuid> fails { Fault }` keeps their order.
 - `Rule.apply(transactions, catalog, ignore_locks) -> Outcome needs { balance.Calendar } fails { Stopped }`. `Outcome { changes, batches }`. `Change { transaction, edit, is_saved }`; the edit is `Category`, `Tags`, `Merchant` or `Name`, and `edit.attribute()` is the name the app records it under. `AiBatch { task, transactions }` is a job to queue. `Stopped { fault, done }` carries what the actions before the failed one did.
 - `record(mut transactions, changes)` makes the changes in a list of transactions.
-- `Rule.title(catalog)`, `Action.value_name(catalog)`: what the list of rules shows.
+- `Rule.title(catalog) -> str fails { Fault }`, `Action.value_name(catalog) -> Option<str> fails { Fault }`: what the list of rules shows.
 - `CONDITION_KINDS`, `action_kinds(has_ai)`, and on a kind `key()`, `label()`, `value_type()`, `operators()`, `options(catalog)`: what a form offers.
 - `rule_name(text)`, `is_eligible_for_category_rule(rules, category)`.
 
@@ -84,15 +84,15 @@ bin/dx oracle test/models/rule_test.rb      # once per database, loads the schem
 bin/dx rails bin/rails runner -e test blood-trial/tools/oracle/rules.rb
 ```
 
-The script first replays `rules.json` through Rails and stops if a transcribed value disagrees. Every case runs in a transaction that is rolled back.
+The script first replays `rules.json` through Rails and stops if a transcribed value disagrees. Cases run in transactions that empty the tables first and are rolled back. It takes about three minutes.
 
 ## Tests
 
-- **Fixtures.** 13 cases from the 12 Ruby tests and 1,146 from Rails: 793 matching (150 random rules), 256 applying (120 random), 61 validating, 24 describing, 8 eligibility, 3 registry and the lower case of every character. The tests pin the number of cases and of expected fields compared (14 and 2,625), check that no other transaction changed, and fail on an expected field they do not know. Two cases are skipped, and checked to differ as documented (differences 1 and 2).
+- **Fixtures.** 13 cases from the 12 Ruby tests and 1,664 from Rails: 1,129 matching (150 random rules), 361 applying (120 random), 116 validating, 37 describing, 9 action values, 8 eligibility, 3 registry and the lower case of every character. The tests pin the number of cases and of expected fields compared (14 and 3,868), check that no other transaction changed, and fail on an expected field they do not know. Six cases are skipped, and checked to differ as documented (differences 1, 2 and 13).
 - **Laws** (`laws_tests.blood`, with `verify`): `like` agrees with a LIKE matcher run on the pattern Rails builds; amounts compare as decimals do, without their sign, and a value differing from an amount in the 20th or 220th decimal falls on the right side; `and` is an intersection and `or` a union, in any order; nothing outside the family, the visible accounts or the effective date matches; moving all dates changes nothing; a locked attribute never changes; `ignore_locks` makes no difference but for a name locked at the transaction; what doesn't match at first is never touched; running again changes nothing but sets tags again; several actions are each of them in turn; batches are complete, sorted and full; an id reads back in any spelling. One more test checks that the generated rules match, edit, lock and batch.
 - **By hand** (`rules_tests.blood`): when the clock is asked, the contents of failures, `record`, how a long number is cut.
-- **Mutation check.** 96 one-line breaks were tried. Four passed at first. Two showed code that did nothing, now removed. Two showed missing cases, now in the oracle: a missing tag with only the tags locked, and an id with an opening brace and one digit too many. One break of the shortened code passes because it is no change (leaving a loop at the end of a function).
-- **More random rules.** 1,600 further random rules (900 matching, 700 applying, not kept) were run through Rails once and agreed.
+- **Mutation check.** 96 one-line breaks were tried. Four passed at first. Two showed code that did nothing, now removed. Two showed missing cases, now in the oracle: a missing tag with only the tags locked, and an id with an opening brace and one digit too many. One break of the shortened code passes because it is no change (leaving a loop at the end of a function). An audit by someone else tried 165 more. Two passed at first and are now caught: the title of a condition that has parts but is no group, and an edit made to the wrong transaction by `record`.
+- **More random rules.** 1,600 further random rules (900 matching, 700 applying, not kept) were run through Rails once and agreed. The audit ran 8,771 more random cases (names, spellings of numbers and ids, whole rules, validations), also not kept: no difference.
 
 ## Differences from Ruby
 
@@ -108,6 +108,10 @@ The script first replays `rules.json` through Rails and stops if a transcribed v
 10. **`inspect`** escapes control characters and the two Unicode line ends. Ruby also escapes characters its Unicode tables don't know. It matters only for two actions of the same, unknown type.
 11. **`number_step`**, the step of the amount field, is a currency's and not here.
 12. **Amount conditions** tell numbers apart up to 28 digits, which is more than an amount has.
+13. **A bad value is always a fault here.** Rails leaves an `or` out of the query when one of its parts is also a condition before it, so a bad merchant id or number in another part of that `or` goes unnoticed. The transactions are the same.
+14. **`Action.value_name`** does not know the rule, and takes it to be about transactions. In Rails an action with a value fails when the rule is about anything else.
+15. **`is_eligible_for_category_rule`** is asked about a category. For a transaction without one Rails says yes, unless a rule has a category action with a NULL value.
+16. **A lock is a yes or no.** In the database it is a key with a time. A key with a null or empty value, which the app never stores, protects an attribute only as long as `ignore_attribute_locks` is off.
 
 ## Blood features used
 
@@ -116,7 +120,7 @@ The script first replays `rules.json` through Rails and stops if a transcribed v
 - **`priv` fields**: a `Matcher` can only come from `Rule.matcher`.
 - **A failure that carries the work done** (`Stopped.done`), because the app doesn't undo it. The caller can't overlook it as it could a field of a result.
 - **A service** for the clock, `balance.Calendar`, asked only when a name is set. A test provides a layer that stops when it is asked.
-- **A contract**: `Rule.matching` never returns more ids than transactions.
+- **A contract**: `Rule.matching` never returns more ids than transactions. It is a weak promise: it stops on an id given twice only when nearly everything matches, and the laws and fixtures see that too.
 - **`transfer.AccountStatus`** is reused for which accounts are visible.
 - **`verify.property`**, derived `std.Draw` for the generators, derived `Eq` to compare whole outcomes.
 
