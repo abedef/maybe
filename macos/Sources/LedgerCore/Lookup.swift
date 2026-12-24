@@ -164,7 +164,7 @@ public struct Lookup: Sendable {
             let matches = sharing.rowCount == 0 ? [] : entries.map { (id: $0.id, accountID: $0.accountID, text: json(view.line($0))) }
             return LookupAnswer(text: json(page), kind: .transactions, accounts: searched, rows: rows, matches: matches) { ids in
                 json(TransactionPage(transactions: rows.filter { ids.contains($0.id) }.map(\.line),
-                                     leftOut: "The user held back some of the matching transactions, so there are no totals."))
+                                     leftOut: "The user held back some of the matching transactions. What these add up to is not the whole amount."))
             }
         }
     }
@@ -173,9 +173,15 @@ public struct Lookup: Sendable {
     private func hiding(_ accounts: [Account], in line: TransactionLine, of entry: Entry) -> TransactionLine {
         var line = line
         if let account = accounts.first(where: { $0.id == entry.accountID }) { line.account = sharing.label(account) }
-        let isTransfer = entry.transaction?.kind.isTransfer == true
-            || ["Transfer to ", "Transfer from ", "Payment to ", "Payment from "].contains { line.name.hasPrefix($0) }
-        guard isTransfer else { return line }
+        let start = ["Transfer to ", "Transfer from ", "Payment to ", "Payment from "].first { line.name.hasPrefix($0) }
+        guard start != nil || entry.transaction?.kind.isTransfer == true else { return line }
+        // The name may be one the account no longer has, so it goes whatever it says.
+        if let start, let transfer = everything.book.transfer(for: entry.id),
+           let otherEnd = everything.book.entries[transfer.inflowID == entry.id ? transfer.outflowID : transfer.inflowID]?.accountID,
+           let account = accounts.first(where: { $0.id == otherEnd }) {
+            line.name = start + sharing.label(account)
+            return line
+        }
         for account in accounts {
             line.name = line.name.replacingOccurrences(of: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: account.name) + "(?![\\p{L}\\p{N}])",
                                                        with: NSRegularExpression.escapedTemplate(for: sharing.label(account)),

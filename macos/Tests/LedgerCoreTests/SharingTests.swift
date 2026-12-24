@@ -77,6 +77,23 @@ final class SharingTests: XCTestCase {
         XCTAssertTrue(answer.text.contains("Transfer to ") && answer.text.contains("Ally Cafe"), answer.text)
     }
 
+    /// The app names a transfer once, so a later rename leaves the account's old name behind in it.
+    func testTransferNamesHideAnOldName() throws {
+        var f = Fixture()
+        let checking = f.account(name: "Chase"), savings = f.account(name: "Ally")
+        try f.book.addTransfer(from: checking.id, to: savings.id, amount: 50, date: Day(2025, 1, 2), rates: RateTable([]), today: Day(2025, 1, 15))
+        f.book.accounts.update(savings.id) { $0.name = "Rainy Day" }
+        f.book.accounts.update(checking.id) { $0.name = "Everyday" }
+        var sharing = sharing(.always, .transactions, checking)
+        sharing.number(f.book.accounts.all)
+        for choice in [SharingChoice.ask, .never] {
+            sharing.set(choice, for: [SharingScope(savings.id, .transactions)])
+            let text = Lookup(f.snapshot, sharing: sharing).transactions(.init()).text
+            XCTAssertTrue(text.contains("Transfer to \(sharing.label(savings))"), text)
+            XCTAssertFalse(text.contains("Ally") || text.contains("Rainy Day"), text)
+        }
+    }
+
     func testSingleRows() throws {
         var f = Fixture()
         let checking = f.account(name: "Chase")
