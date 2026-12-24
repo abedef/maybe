@@ -45,7 +45,8 @@ struct ImportView: View {
             HStack {
                 Text("Import CSV").font(.title3.weight(.semibold))
                 Spacer()
-                Text("Step \(position + 1) of \(steps.count): \(step.title)").foregroundStyle(.secondary)
+                // A recognized bank file has fewer steps, so the total waits for the file.
+                Text(draft == nil ? step.title : "Step \(position + 1) of \(steps.count): \(step.title)").foregroundStyle(.secondary)
             }
             .padding(20)
             Divider()
@@ -61,7 +62,7 @@ struct ImportView: View {
             Divider()
             footer
         }
-        .frame(width: 780, height: 600)
+        .frame(width: 880, height: 600)
     }
 
     // MARK: Moving along
@@ -255,7 +256,8 @@ struct ImportView: View {
                 Spacer()
                 Text("\(value.includedRows.count) of \(checked.count) rows will be imported").foregroundStyle(.secondary)
             }
-            .padding(12)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
             let remarks = notices(value)
             if !remarks.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -264,7 +266,8 @@ struct ImportView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding([.horizontal, .bottom], 12)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
             }
             if shown.isEmpty {
                 ContentUnavailableView(shownRows == .duplicates ? "Nothing here is in the ledger yet" : "Every row reads fine", systemImage: "checkmark.circle")
@@ -273,28 +276,30 @@ struct ImportView: View {
                     LazyVStack(alignment: .leading, spacing: 4, pinnedViews: .sectionHeaders) {
                         Section {
                             ForEach(shown, id: \.row.id) { item in
-                                HStack {
-                                    Toggle("Import", isOn: Binding(get: { !value.skipped.contains(item.row.id) }, set: { on in
-                                        if on { draft.wrappedValue.skipped.remove(item.row.id) } else { draft.wrappedValue.skipped.insert(item.row.id) }
-                                    }))
-                                    .labelsHidden()
-                                    .frame(width: 50)
-                                    ForEach(columns) { column in cell(draft, item.row, column, item.problems[column]) }
-                                    remark(value, item.row.id)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Toggle("Import", isOn: Binding(get: { !value.skipped.contains(item.row.id) }, set: { on in
+                                            if on { draft.wrappedValue.skipped.remove(item.row.id) } else { draft.wrappedValue.skipped.insert(item.row.id) }
+                                        }))
+                                        .labelsHidden()
+                                        .frame(width: 50)
+                                        ForEach(columns) { column in cell(draft, item.row, column, item.problems[column]) }
+                                    }
+                                    remark(value, item.row.id).padding(.leading, 58)
                                 }
                                 .opacity(value.skipped.contains(item.row.id) ? 0.45 : 1)
                             }
                         } header: {
                             HStack {
                                 Text("Import").frame(width: 50)
-                                ForEach(columns) { Text($0.label(value.kind)).frame(width: 130, alignment: .leading) }
+                                ForEach(columns) { Text($0.label(value.kind)).frame(width: width($0), alignment: .leading) }
                             }
                             .font(.caption.weight(.semibold))
                             .padding(.vertical, 4)
                             .background(.background)
                         }
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 20)
                 }
             }
         }
@@ -314,7 +319,7 @@ struct ImportView: View {
         if let duplicate = draft.duplicates[row] {
             let entry = book.entries[duplicate.entryID]
             Text((duplicate.isCertain ? "Already there: " : "Maybe: ") + (entry.map { "\($0.date) \($0.name)" } ?? ""))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(width: 260, alignment: .leading)
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         } else if draft.pending.contains(row) {
             Text("Pending").font(.caption).foregroundStyle(.secondary)
         } else if draft.empty.contains(row) {
@@ -322,11 +327,22 @@ struct ImportView: View {
         }
     }
 
+    /// Leaves room for the last digits of an account number, and lets a bank's columns fit without scrolling.
+    private func width(_ column: ImportDraft.Column) -> CGFloat {
+        switch column {
+        case .name: return 200
+        case .account: return 185
+        case .currency: return 60
+        case .date, .amount, .moneyOut, .moneyIn, .quantity, .price, .ticker, .type: return 90
+        case .notes, .category, .tags: return 110
+        }
+    }
+
     private func cell(_ draft: Binding<ImportDraft>, _ row: ImportDraft.Row, _ column: ImportDraft.Column, _ problem: String?) -> some View {
         CommitField(column.rawValue, value: row[column]) { draft.wrappedValue.edits[row.id, default: [:]][column] = $0 }
             .labelsHidden()
             .textFieldStyle(.roundedBorder)
-            .frame(width: 130)
+            .frame(width: width(column))
             .overlay { if problem != nil { RoundedRectangle(cornerRadius: 5).strokeBorder(Color.loss) } }
             .help(problem.map { "\(column.label(draft.wrappedValue.kind)) \($0)" } ?? "")
     }

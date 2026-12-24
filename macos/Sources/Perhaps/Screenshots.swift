@@ -29,7 +29,7 @@ enum Screenshots {
         let known = book.entries.all.filter { $0.accountID == account?.id && $0.transaction != nil }.sorted { ($0.date, $0.id) > ($1.date, $1.id) }.prefix(3)
         func line(_ day: Day, _ name: String, _ amount: Decimal) -> String {
             let c = day.components
-            return "Chequing,00000-0001234,\(c.month)/\(c.day)/\(c.year),,\"\(name)\",,\(amount.plain),,"
+            return "Chequing,00000-0001234,\(c.month)/\(c.day)/\(c.year),,\"\(name)\",,,\(amount.plain),"
         }
         let lines = ["Account Type,Account Number,Transaction Date,Cheque Number,Description 1,Description 2,CAD$,USD$"]
             + known.map { line($0.date, $0.name, -$0.amount) } + [line(.today - 1, "CORNER CAFE", -4), line(.today, "BOOK SHOP", -28)]

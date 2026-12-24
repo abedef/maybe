@@ -142,6 +142,21 @@ final class BankFormatTests: XCTestCase {
         XCTAssertEqual(draft.skipped, [])
     }
 
+    /// A bank file can state another currency than the account it goes to.
+    func testDuplicatesGoByTheRowsCurrency() throws {
+        var f = Fixture()
+        let account = f.account(currency: "USD")
+        let text = "date,name,amount,currency\n01/05/2025,CAFE,-4,CAD"
+        var draft = try draft(text, f.book)
+        draft.accountID = account.id
+        f.transaction(account, Day(2025, 1, 5), 4, currency: "USD", name: "CAFE")
+        draft.findDuplicates(in: f.book)
+        XCTAssertEqual(draft.duplicates, [:])
+        f.transaction(account, Day(2025, 1, 5), 4, currency: "CAD", name: "CAFE")
+        draft.findDuplicates(in: f.book)
+        XCTAssertEqual(draft.skipped, [0])
+    }
+
     func testColumnSetupIsRemembered() throws {
         var f = Fixture()
         let account = f.account()
