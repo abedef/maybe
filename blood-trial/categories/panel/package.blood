@@ -1,0 +1,9 @@
+Package {
+    name: "categories.panel"
+    version: "0.1.0"
+    entry: "categories.panel.main"
+    deps: [
+        Dep { name: "categories", source: .Path { path: ".." }, caps: [.Clock] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+}

@@ -1,0 +1,31 @@
+namespace categories.panel
+
+/// `1 transaction`, `2 transactions`.
+priv fn counted(n: u64, one: str, more: str) -> str { if n == 1 { "1 $one" } else { "$n $more" } }
+
+/// What a screen reader calls each colour of `categories.PALETTE`.
+priv const COLOR_NAMES: [str; 10] = ["Orange", "Green", "Indigo", "Red", "Pink", "Purple", "Vermilion", "Sky", "Violet", "Mint"]
+
+pub fn refusal_text(r: categories.Refusal) -> str {
+    match r {
+        .UnknownCategory { .. } => "That category does not exist any more.",
+        .UnknownTag { .. } => "That tag does not exist any more.",
+        .UnknownMerchant { .. } => "That merchant does not exist any more.",
+        .UnknownTransaction { .. } => "That transaction does not exist any more.",
+        .BlankName => "Type a name.",
+        .BlankIcon => "Type the name of an icon, like shopping-cart.",
+        .NameTaken { name } => "There is already one called \"$name\".",
+        .TooDeep { .. } => "The parent is a subcategory itself. Choose a top-level category.",
+        .HasSubcategories { .. } => "This category has subcategories, so it cannot become one.",
+        .OwnParent => "A category cannot be its own parent.",
+        .OtherSide { parent } => match parent {
+            .Income => "The parent is an income category, so this has to be one too.",
+            .Expense => "The parent is an expense category, so this has to be one too.",
+        },
+        .ReplacesItself => "Choose another one to take its place.",
+        .Unavailable { detail } => detail.clone(),
+    }
+}
+
+/// Whether `text` holds `needle`, whatever the case of either.
+priv fn contains_fold(text: str, needle: str) -> bool { std.text.lower(text).contains(std.text.lower(needle)) }

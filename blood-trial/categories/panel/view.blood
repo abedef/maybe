@@ -1,0 +1,175 @@
+/// The panel as a function of `State`. Nothing here holds state or changes it.
+namespace categories.panel
+
+/// A field of the panel that can have the keyboard.
+@derive(Copy, Eq, Show)
+pub enum Field { Name, Icon, ParentFilter, ReplacementFilter }
+
+/// Where a field is, for a panel drawn in the scope or container `at`.
+pub fn Field.id(f: Field, at: ui.Id) -> ui.Id {
+    let form = at.child("categories").child("body").child("form")
+    match f {
+        .Name => form.child("name").child("field"),
+        .Icon => form.child("icon").child("field"),
+        .ParentFilter => form.child("parent").child("pick").child("picker").child("filter"),
+        .ReplacementFilter => at.child("categories").child("list").child("removal").child("pick").child("picker").child("filter"),
+    }
+}
+
+pub fn draw(s: State, dark: bool, mut v: ui.View<Msg>) {
+    let k = look(dark)
+    v.col("categories", ui.Box { h: .Fill, gap: 16.0, style: v.style(ui.Style.plain().with_bg(k.bg).with_pad_all(24.0)) }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(34.0), gap: 12.0, align: .Center }) { mut v =>
+            v.text_box("title", "Categories", .Fill, .Hug, v.style(strong(k.text, 22.0)))
+            if !s.form.open { button(mut v, "new", "New category", .Primary, k, .New) }
+        }
+        if !s.notice.is_empty() { v.text("notice", s.notice, v.style(ink(k.warn, 13.0))) }
+        if s.form.open {
+            // In place of the list, and scrolling, so that a low window can still reach the buttons.
+            v.scroll("body", ui.Box { h: .Fill }) { mut v => form(s, dark, k, mut v) }
+            return
+        }
+        let .Some(all) = s.catalog else { return }
+        if all.categories.is_empty() {
+            v.text("empty", "There are no categories yet.", v.style(ink(k.quiet, 13.0)))
+            v.row("start", ui.Box {}) { mut v => button(mut v, "defaults", "Add the usual categories", .Plain, k, .AddDefaults) }
+            return
+        }
+        v.scroll("list", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            let n: u64 = 0
+            for side in [categories.Side.Income, .Expense] {
+                let groups = all.groups(side)
+                if groups.is_empty() { continue }
+                let title = match side { .Income => "Income", .Expense => "Expenses" }
+                v.text(title, title, v.style(strong(k.quiet, 12.0).with_pad_xy(8.0, 6.0)))
+                for g in groups {
+                    category_row(s, all, g.category, n, dark, k, mut v)
+                    n += 1
+                    for x in g.subcategories {
+                        category_row(s, all, x, n, dark, k, mut v)
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The `n`th category as listed, and under it the question before it is deleted.
+priv fn category_row(s: State, all: categories.Catalog, x: categories.Category, n: u64, dark: bool, k: Look, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style.plain().with_pad_xy(8.0, 4.0).with_radius(6.0).with_hover_bg(k.text.with_alpha(0.05)))
+    let uses = all.uses_of(x.id)
+    v.row_at("row", n, ui.Box { gap: 10.0, align: .Center, style: row }) { mut v =>
+        if x.parent is .Some(_) { v.spacer("indent", .Fixed(24.0), .Fixed(1.0)) }
+        badge(mut v, x)
+        v.text_box("name", x.name, .Fill, .Hug, v.style(ink(k.text, 13.5)))
+        v.text_box("uses", if uses == 0 { "" } else { counted(uses, "transaction", "transactions") }, .Hug, .Hug, v.style(ink(k.quiet, 12.0)))
+        button(mut v, "edit", "Edit", .Quiet, k, .Edit(x.id))
+        v.describe(0, "Edit ${x.name}")
+        button(mut v, "delete", "Delete", .Quiet, k, .Delete(x.id))
+        v.describe(0, "Delete ${x.name}")
+    }
+    if s.removal.id == .Some(x.id) { removal(s, x, uses, all.subcategories(x.id).len(), dark, k, mut v) }
+}
+
+/// The first letter on a tint of the colour: icons are only names here.
+priv fn badge(mut v: ui.View<Msg>, x: categories.Category) {
+    let color = rgb(x.color.to_rgb())
+    let face = ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+    let round = v.style(ui.Style.plain().with_bg(color.with_alpha(0.14)).with_radius(13.0))
+    let letter: view str = x.name[0..x.name.floor_char_boundary(first_len(x.name))]
+    v.row("badge", ui.Box { w: .Fixed(26.0), h: .Fixed(26.0), align: .Center, justify: .Center, style: round }) { mut v =>
+        v.text_box("letter", std.text.upper(letter), .Fill, .Hug, v.style(ui.Style.plain().with_color(color).with_font(face)))
+        v.decorative()
+    }
+}
+
+/// The length in bytes of the first character of a name, which is never empty.
+priv fn first_len(name: str) -> u64 {
+    let n: u64 = 1
+    while n < name.len() && !name.is_char_boundary(n) { n += 1 }
+    n
+}
+
+priv fn removal(s: State, x: categories.Category, uses: u64, under: u64, dark: bool, k: Look, mut v: ui.View<Msg>) {
+    let box = v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(8.0).with_pad_all(14.0))
+    let others = s.replacements()
+    let to: Option<str> = .None
+    for o in others {
+        if s.removal.replacement.chosen == .Some(o.id) { to = .Some(o.name.clone()) }
+    }
+    v.col("removal", ui.Box { gap: 10.0, max_w: 560.0, style: box }) { mut v =>
+        v.text("question", "Delete \"${x.name}\"?", v.style(strong(k.text, 14.0)))
+        let moving = if uses == 0 { "No transactions are in it." } else { "What should happen to its ${counted(uses, "transaction", "transactions")}?" }
+        let freed = if under == 0 { "" } else { " Its ${counted(under, "subcategory becomes a top-level category", "subcategories become top-level categories")}." }
+        v.text("consequence", "$moving$freed", v.style(ink(k.quiet, 12.5)))
+        if uses > 0 {
+            v.scope("pick", { move p: CategoryPick => .Replacement(move p) }) { mut v =>
+                draw_category_picker(s.removal.replacement, others, "Leave uncategorized", dark, mut v)
+            }
+        }
+        if !s.removal.error.is_empty() { v.text("error", s.removal.error, v.style(ink(k.warn, 13.0))) }
+        v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+            let label = if uses == 0 { "Delete" } else if to is .Some(name) { "Delete and move to $name" } else { "Delete and leave uncategorized" }
+            button(mut v, "confirm", label, .Danger, k, .ConfirmDelete)
+            button(mut v, "keep", "Cancel", .Plain, k, .KeepIt)
+        }
+    }
+}
+
+priv struct Typed { caption: str, hint: str, value: str }
+
+/// A caption over a text field; Enter in the field does what the form's button does.
+priv fn labelled(mut v: ui.View<Msg>, key: str, f: Typed, k: Look, send: |move str| -> Msg) {
+    let style = field_style(f.value, k, mut v)
+    v.col(key, ui.Box { gap: 5.0 }) { mut v =>
+        v.text("caption", f.caption, v.style(ink(k.quiet, 11.5)))
+        v.field("field", f.hint, f.value, ui.FieldSpec { style }, send)
+        v.on_key(.Enter, ui.Mods {}, .Submit)
+    }
+}
+
+priv fn form(s: State, dark: bool, k: Look, mut v: ui.View<Msg>) {
+    let f: view Form = s.form
+    let quiet = v.style(ink(k.quiet, 11.5))
+    let parents = s.parents()
+    v.col("form", ui.Box { gap: 14.0, max_w: 560.0, style: v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(8.0).with_pad_all(16.0)) }) { mut v =>
+        v.text("title", if f.id is .Some(_) { "Edit category" } else { "New category" }, v.style(strong(k.text, 15.0)))
+        labelled(mut v, "name", Typed { caption: "Name", hint: "Groceries", value: f.name.clone() }, k) { move text => .Name(move text) }
+        v.col("side", ui.Box { gap: 5.0 }) { mut v =>
+            v.text("caption", "Counts as", quiet)
+            ui.kit.segments(mut v, "choice", ["Expense", "Income"], if f.side is .Expense { 0 } else { 1 }, 220.0, k.theme) { i => .Side(if i == 0 { .Expense } else { .Income }) }
+        }
+        if !parents.is_empty() {
+            v.col("parent", ui.Box { gap: 5.0 }) { mut v =>
+                v.text("caption", "Parent category (optional)", quiet)
+                v.scope("pick", { move p: CategoryPick => .Parent(move p) }) { mut v =>
+                    draw_category_picker(f.parent, parents, "None", dark, mut v)
+                }
+            }
+        }
+        v.col("color", ui.Box { gap: 7.0 }) { mut v =>
+            v.text("caption", if f.parent.chosen is .Some(_) { "A subcategory has its parent's color." } else { "Color" }, quiet)
+            if f.parent.chosen is .None {
+                v.row("choices", ui.Box { gap: 8.0 }) { mut v =>
+                    for i in 0..categories.PALETTE.len() { swatch(mut v, i, categories.PALETTE[i] == f.color, k) }
+                }
+            }
+        }
+        labelled(mut v, "icon", Typed { caption: "Icon name", hint: "shopping-cart", value: f.icon.clone() }, k) { move text => .Icon(move text) }
+        if !f.error.is_empty() { v.text("error", f.error, v.style(ink(k.warn, 13.0))) }
+        v.row("buttons", ui.Box { gap: 10.0 }) { mut v =>
+            button(mut v, "save", if f.id is .Some(_) { "Save" } else { "Create category" }, .Primary, k, .Submit)
+            button(mut v, "cancel", "Cancel", .Plain, k, .CloseForm)
+        }
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, i: u64, chosen: bool, k: Look) {
+    let ring = v.style(ui.Style.plain().with_radius(14.0).with_border(2.0, if chosen { k.text } else { ui.Color.clear() }).with_hover_border(k.quiet))
+    v.row_at("swatch", i, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+        v.on_click(.Color(categories.PALETTE[i]))
+        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, COLOR_NAMES[i])
+        dot(mut v, categories.PALETTE[i], 18.0)
+    }
+}

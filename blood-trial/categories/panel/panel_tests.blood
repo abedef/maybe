@@ -1,0 +1,276 @@
+/// Every action in the panel, by clicks and keys, against categories in memory.
+namespace categories.panel
+
+priv fn c(n: i64) -> categories.CategoryId { categories.CategoryId { n } }
+
+priv fn draft(name: str, side: categories.Side, parent: Option<categories.CategoryId>) -> categories.CategoryDraft {
+    categories.CategoryDraft { name: name.clone(), color: categories.PALETTE[1], icon: "bus", side, parent }
+}
+
+/// Food (3 transactions) with Fruit (1) and Bread, Rent, and Pay on the income side; two tags.
+priv fn stocked() -> categories.Book fails { categories.Refusal } {
+    let b = categories.Book { transactions: [1, 2, 3, 4, 5] }
+    b.create_category(draft("Food", .Expense, .None))?
+    b.create_category(draft("Fruit", .Expense, .Some(c(1))))?
+    b.create_category(draft("Bread", .Expense, .Some(c(1))))?
+    b.create_category(draft("Rent", .Expense, .None))?
+    b.create_category(draft("Pay", .Income, .None))?
+    b.categorize([1, 2, 3], .Some(c(1)))?
+    b.categorize([4], .Some(c(2)))?
+    for name in ["Trip", "Gift"] { b.create_tag(categories.TagDraft { name: name.clone(), color: categories.PALETTE[0] })? }
+    b
+}
+
+priv const LISTED: [str; 5] = ["Pay | ", "Food | 3 transactions", "- Bread | ", "- Fruit | 1 transaction", "Rent | "]
+
+priv fn check_listed(d: Desk) needs { std.test.Asserts } { assert rows(d) == [x.clone() for x in LISTED] }
+
+test "without categories the panel offers the usual ones" {
+    provide { categories.Categories.Memory(categories.Book {}) } {
+        let d = open_desk()
+        assert rows(d).is_empty() && text(d, body().child("empty")) is .Some(_)
+        click(mut d, body().child("start").child("defaults"))
+        assert rows(d).len() == 14 && rows(d)[0] == "Income | " && rows(d)[13] == "Travel | "
+        assert text(d, body().child("empty")) is .None
+    }
+}
+
+test "the list groups by side, puts subcategories under their parent and counts transactions" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        check_listed(d)
+        assert text(d, body().child("list").child("Income")) == .Some("Income") && text(d, body().child("list").child("Expenses")) == .Some("Expenses")
+        assert text(d, listed(3).child("badge").child("letter")) == .Some("F")
+        assert spoken(d, listed(3).child("edit")).contains("Edit Fruit") && spoken(d, listed(3).child("delete")).contains("Delete Fruit")
+    }
+}
+
+test "a name may start with any character" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        categories.Categories.create_category(draft("élan", .Income, .None))?
+        categories.Categories.create_category(draft("家賃", .Income, .None))?
+        let d = open_desk()
+        assert text(d, listed(1).child("name")) == .Some("élan") && text(d, listed(1).child("badge").child("letter")) == .Some("É")
+        assert text(d, listed(2).child("badge").child("letter")) == .Some("家")
+    }
+}
+
+test "a category is created by typing, and the form goes away" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        assert d.scene.focused() == Field.Name.id(panel_at())
+        assert rows(d).is_empty() && text(d, form_button("save")) == .Some("Create category")
+        type_text(mut d, "Holiday")
+        click(mut d, form_at().child("color").child("choices").child("swatch").index(4))
+        assert d.state.panel.form.color == categories.PALETTE[4]
+        assert spoken(d, form_at().child("color").child("choices").child("swatch").index(4)).contains("Pink")
+        press(mut d, Field.Icon.id(panel_at()))
+        assert d.scene.focused() == Field.Icon.id(panel_at()) && d.state.panel.form.icon == "shapes"
+        key(mut d, .Enter)
+        assert !d.state.panel.form.open && rows(d).contains("Holiday | ")
+        let .Some(all) = d.state.panel.catalog else { assert false; return }
+        assert all.category(c(6)) is .Some(x) && x.color == categories.PALETTE[4] && x.icon == "shapes" && x.side == .Expense && x.parent == .None
+    }
+}
+
+test "a subcategory is made by choosing a parent, whose colour it has" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Tips")
+        press(mut d, parent_at().child("current"))
+        assert offers(d, parent_at()) == ["(None)", "Food", "Rent"] && d.scene.focused() == Field.ParentFilter.id(panel_at())
+        // The other side has other parents.
+        press(mut d, form_at().child("side").child("choice").child("items").child("Income"))
+        assert d.state.panel.form.side == .Income && !d.state.panel.form.parent.open
+        press(mut d, parent_at().child("current"))
+        assert offers(d, parent_at()) == ["(None)", "Pay"]
+        press(mut d, parent_at().child("choices").child("choice").index(0))
+        assert text(d, parent_at().child("current").child("name")) == .Some("Pay")
+        assert text(d, form_at().child("color").child("choices")) is .None && d.scene.rect_of(form_at().child("color").child("choices")) is .None
+        click(mut d, form_button("save"))
+        assert rows(d)[0..2] == ["Pay | ", "- Tips | "]
+
+        // Going back to the first side lets go of the parent.
+        press(mut d, listed(1).child("edit"))
+        assert d.state.panel.form.parent.chosen == .Some(c(5))
+        press(mut d, form_at().child("side").child("choice").child("items").child("Income"))
+        assert d.state.panel.form.parent.chosen == .Some(c(5))
+        press(mut d, form_at().child("side").child("choice").child("items").child("Expense"))
+        assert d.state.panel.form.parent.chosen == .None
+    }
+}
+
+test "editing starts from what there is, and a category with subcategories is not offered a parent" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(1).child("edit"))
+        assert text(d, form_at().child("title")) == .Some("Edit category") && d.state.panel.form.name == "Food" && d.state.panel.form.icon == "bus"
+        assert d.scene.focused() == Field.Name.id(panel_at())
+        assert d.state.panel.parents().is_empty() && d.scene.rect_of(parent_at()) is .None
+        send(mut d, .Key { key: .End, mods: ui.Mods {} })
+        type_text(mut d, "s")
+        click(mut d, form_button("save"))
+        assert rows(d)[1] == "Foods | 3 transactions" && rows(d).len() == 5
+
+        // Neither itself nor a subcategory can be its parent.
+        press(mut d, listed(4).child("edit"))
+        press(mut d, parent_at().child("current"))
+        assert offers(d, parent_at()) == ["(None)", "Foods"]
+        press(mut d, form_button("cancel"))
+        assert !d.state.panel.form.open && d.state.panel.outbox.is_empty() && rows(d).len() == 5
+    }
+}
+
+test "a refused form says why and keeps what was typed" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        click(mut d, form_button("save"))
+        assert text(d, form_at().child("error")) == .Some("Type a name.")
+        press(mut d, Field.Name.id(panel_at()))
+        type_text(mut d, "Rent")
+        click(mut d, form_button("save"))
+        assert text(d, form_at().child("error")) == .Some("There is already one called \"Rent\".") && d.state.panel.form.name == "Rent"
+        type_text(mut d, "al")
+        d.state.panel.form.icon = ""
+        click(mut d, form_button("save"))
+        assert text(d, form_at().child("error")) == .Some("Type the name of an icon, like shopping-cart.")
+    }
+}
+
+test "a second press before the answer does nothing" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Once")
+        press(mut d, form_button("save"))
+        press(mut d, form_button("save"))
+        assert d.state.panel.outbox.len() == 1
+        settle(mut d)
+        assert rows(d).contains("Once | ")
+        press(mut d, listed(0).child("delete"))
+        press(mut d, removal_at().child("buttons").child("confirm"))
+        press(mut d, removal_at().child("buttons").child("confirm"))
+        assert d.state.panel.outbox.len() == 1
+    }
+}
+
+test "deleting asks under the row, and nothing happens until it is confirmed" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        click(mut d, listed(1).child("delete"))
+        assert text(d, removal_at().child("question")) == .Some("Delete \"Food\"?")
+        assert text(d, removal_at().child("consequence")) == .Some("What should happen to its 3 transactions? Its 2 subcategories become top-level categories.")
+        assert text(d, removal_at().child("buttons").child("confirm")) == .Some("Delete and leave uncategorized")
+        check_listed(d)
+        click(mut d, removal_at().child("buttons").child("keep"))
+        assert d.scene.rect_of(removal_at()) is .None
+        check_listed(d)
+
+        click(mut d, listed(1).child("delete"))
+        click(mut d, removal_at().child("buttons").child("confirm"))
+        assert rows(d) == ["Pay | ", "Bread | ", "Fruit | 1 transaction", "Rent | "] && d.scene.rect_of(removal_at()) is .None
+        assert categories.Categories.details([1])?[0].category == .None
+
+        // One subcategory's worth of words, and no picker where there is nothing to move.
+        click(mut d, listed(1).child("delete"))
+        assert text(d, removal_at().child("consequence")) == .Some("No transactions are in it.")
+        assert text(d, removal_at().child("buttons").child("confirm")) == .Some("Delete") && d.scene.rect_of(replacement_at()) is .None
+    }
+}
+
+test "deleting can move the transactions to another category" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(3).child("delete"))
+        assert text(d, removal_at().child("consequence")) == .Some("What should happen to its 1 transaction?")
+        press(mut d, replacement_at().child("current"))
+        assert d.scene.focused() == Field.ReplacementFilter.id(panel_at())
+        // Everything but itself, on either side.
+        assert offers(d, replacement_at()) == ["(Leave uncategorized)", "Food", "- Bread", "Pay", "Rent"]
+        type_text(mut d, "ren")
+        key(mut d, .Enter)
+        assert text(d, removal_at().child("buttons").child("confirm")) == .Some("Delete and move to Rent")
+        click(mut d, removal_at().child("buttons").child("confirm"))
+        assert rows(d) == ["Pay | ", "Food | 3 transactions", "- Bread | ", "Rent | 1 transaction"]
+    }
+}
+
+test "what changed elsewhere meanwhile is noticed" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        // The replacement goes away before the confirmation.
+        press(mut d, listed(1).child("delete"))
+        update_demo(mut d.state, .Panel(.Replacement(.Choose(.Some(c(4))))), mut ui.Cmds.new<DemoMsg>())
+        categories.Categories.delete_category(c(4), .None)?
+        step(mut d)
+        click(mut d, removal_at().child("buttons").child("confirm"))
+        assert text(d, removal_at().child("error")) == .Some("That category does not exist any more.")
+        // So does the category itself: there is no question left to answer.
+        categories.Categories.delete_category(c(1), .None)?
+        update_demo(mut d.state, .Panel(.Refresh), mut ui.Cmds.new<DemoMsg>())
+        settle(mut d)
+        assert d.state.panel.removal.id == .None && rows(d) == ["Pay | ", "Bread | ", "Fruit | 1 transaction"]
+    }
+}
+
+test "an answer that comes late does not touch a form opened since" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        for name in ["First", "Rent"] {
+            let d = open_desk()
+            press(mut d, body().child("heading").child("new"))
+            type_text(mut d, name)
+            press(mut d, form_button("save"))
+            press(mut d, form_button("cancel"))
+            press(mut d, listed(0).child("edit"))
+            settle(mut d)
+            assert d.state.panel.form.open && d.state.panel.form.name == "Pay" && d.state.panel.form.error == ""
+            // A refusal is not lost with its form.
+            assert text(d, body().child("notice")) == if name == "Rent" { .Some("There is already one called \"Rent\".") } else { .None }
+        }
+    }
+}
+
+test "opening a form puts the question away, and asking puts the form away" {
+    provide { categories.Categories.Memory(stocked()?) } {
+        let d = open_desk()
+        press(mut d, listed(0).child("delete"))
+        press(mut d, listed(1).child("edit"))
+        assert d.state.panel.removal.id == .None && d.state.panel.form.id == .Some(c(1))
+        update_demo(mut d.state, .Panel(.Delete(c(4))), mut ui.Cmds.new<DemoMsg>())
+        assert !d.state.panel.form.open && d.state.panel.removal.id == .Some(c(4))
+        press(mut d, body().child("heading").child("title"))
+        update_demo(mut d.state, .Panel(.New), mut ui.Cmds.new<DemoMsg>())
+        assert d.state.panel.removal.id == .None && d.state.panel.form.id == .None
+    }
+}
+
+/// Reads that fail once `broken` changes were made are the panel's to explain.
+priv layer NoReading: categories.Categories needs { categories.Categories } {
+    fn catalog() -> categories.Catalog fails { categories.Refusal } { fail .Unavailable { detail: "The disk is gone." } }
+    ..
+}
+
+test "trouble with the file is shown, and a saved change is not called refused" {
+    provide { categories.Categories.Memory(stocked()?), NoReading } {
+        let d = open_desk()
+        assert text(d, body().child("notice")) == .Some("The disk is gone.") && rows(d).is_empty()
+        press(mut d, body().child("heading").child("new"))
+        type_text(mut d, "Kept")
+        click(mut d, form_button("save"))
+        assert !d.state.panel.form.open && text(d, body().child("notice")) == .Some("Your change was saved. The disk is gone.")
+    }
+}
+
+test "every refusal is a sentence" {
+    for r in [
+        categories.Refusal.UnknownCategory { category: c(1) }, .UnknownTag { tag: categories.TagId { n: 1 } }, .UnknownMerchant { merchant: categories.MerchantId { n: 1 } },
+        .UnknownTransaction { transaction: 1 }, .BlankName, .BlankIcon, .NameTaken { name: "x" }, .TooDeep { parent: c(1) }, .HasSubcategories { count: 1 }, .OwnParent,
+        .OtherSide { parent: .Income }, .OtherSide { parent: .Expense }, .ReplacesItself, .Unavailable { detail: "Broken." },
+    ] {
+        assert refusal_text(r).ends_with(".")
+    }
+    assert refusal_text(.OtherSide { parent: .Income }).contains("income") && refusal_text(.OtherSide { parent: .Expense }).contains("expense")
+}

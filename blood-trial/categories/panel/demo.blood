@@ -1,0 +1,57 @@
+/// The panel beside a small transaction form that embeds both pickers: what the pictures show and
+/// the tests drive, and an example of how to hold them.
+namespace categories.panel
+
+priv struct Demo {
+    panel: State
+    category: CategoryPicker = CategoryPicker {}
+    tags: TagPicker = TagPicker {}
+    dark: bool = false
+}
+
+priv enum DemoMsg { Panel(Msg), Category(CategoryPick), Tags(TagPick) }
+
+/// Where `draw_demo` puts the panel, the category picker and the tag picker.
+priv fn panel_at() -> ui.Id { ui.key("root").child("panel") }
+priv fn category_at() -> ui.Id { ui.key("root").child("entry").child("category").child("picker") }
+priv fn tags_at() -> ui.Id { ui.key("root").child("entry").child("tag").child("tags") }
+
+priv fn draw_demo(s: Demo, mut v: ui.View<DemoMsg>) {
+    let k = look(s.dark)
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style.plain().with_bg(k.bg)) }) { mut v =>
+        v.scope("panel", { move m: Msg => .Panel(move m) }) { mut v => draw(s.panel, s.dark, mut v) }
+        let .Some(all) = s.panel.catalog else { return }
+        let side = v.style(ui.Style.plain().with_pad_all(24.0).with_border(1.0, k.line))
+        v.col("entry", ui.Box { w: .Fixed(320.0), h: .Fill, gap: 8.0, style: side }) { mut v =>
+            v.text("category_caption", "Category", v.style(ink(k.quiet, 11.5)))
+            v.scope("category", { move p: CategoryPick => .Category(move p) }) { mut v => draw_category_picker(s.category, all.categories, "Uncategorized", s.dark, mut v) }
+            v.text("tags_caption", "Tags", v.style(ink(k.quiet, 11.5)))
+            v.scope("tag", { move p: TagPick => .Tags(move p) }) { mut v => draw_tag_picker(s.tags, all, s.dark, mut v) }
+        }
+    }
+}
+
+priv fn update_demo(mut s: Demo, move msg: DemoMsg, mut cmds: ui.Cmds<DemoMsg>) {
+    match move msg {
+        .Panel(m) => {
+            let field = update(mut s.panel, move m)
+            if field is .Some(f) { cmds.focus(f.id(panel_at())) }
+            if s.panel.catalog is .Some(all) { s.tags.catch_up(all) }
+        },
+        .Category(p) => {
+            s.category.update(p)
+            if p is .Toggle && s.category.open { cmds.focus(category_at().child("filter")) }
+        },
+        .Tags(p) => {
+            let .Some(all) = s.panel.catalog else { return }
+            if s.tags.update(p, all) is .Some(request) { s.panel.outbox.push(request.clone()) }
+        },
+    }
+}
+
+/// Has everything carried out that was asked for, as the program that holds the panel does.
+priv fn carry_out(mut s: Demo, mut cmds: ui.Cmds<DemoMsg>) needs { categories.Categories } {
+    for request in move std.mem.take(mut s.panel.outbox) {
+        update_demo(mut s, .Panel(.Answered(categories.answer(move request))), mut cmds)
+    }
+}

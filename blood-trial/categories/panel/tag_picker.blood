@@ -1,0 +1,88 @@
+/// Chooses any number of tags, and creates one that is missing. A form keeps a `TagPicker`, draws it
+/// in a `v.scope`, sends on what `update` returns, and calls `catch_up` whenever a catalog arrives.
+namespace categories.panel
+
+@derive(Eq, Show)
+pub struct TagPicker {
+    pub chosen: Vec<categories.TagId> = []
+    pub filter: str = ""
+    /// A tag asked for by name and not seen in a catalog yet.
+    pub wanted: str = ""
+}
+
+@derive(Eq, Show)
+pub enum TagPick {
+    Filter(str)
+    Toggle(categories.TagId)
+    /// Create a tag named like what was typed, and choose it.
+    Create
+}
+
+/// Returns a request for the tag to create, if there is one.
+pub fn TagPicker.update(mut p: TagPicker, pick: TagPick, catalog: categories.Catalog) -> Option<categories.Request> {
+    match pick {
+        .Filter(text) => p.filter = text.clone(),
+        .Toggle(id) => {
+            if p.chosen.contains(id) { p.chosen.retain { t => t != id } } else { p.chosen.push(id) }
+            p.filter = ""
+        },
+        .Create => {
+            let name = p.filter.trim()
+            if name.is_empty() { return .None }
+            p.filter = ""
+            p.wanted = name.clone()
+            // Already there, perhaps by a second press: there is only something to choose.
+            p.catch_up(catalog)
+            if p.wanted.is_empty() { return .None }
+            let color = categories.PALETTE[catalog.tags.len() % categories.PALETTE.len()]
+            return .Some(.CreateTag(categories.TagDraft { name, color }))
+        },
+    }
+    .None
+}
+
+/// Chooses the tag that was asked for once it exists, and lets go of tags that are gone.
+pub fn TagPicker.catch_up(mut p: TagPicker, catalog: categories.Catalog) {
+    p.chosen.retain { id => catalog.tag(id) is .Some(_) }
+    if p.wanted.is_empty() { return }
+    for t in catalog.tags {
+        if t.name == p.wanted {
+            if !p.chosen.contains(t.id) { p.chosen.push(t.id) }
+            p.wanted = ""
+            return
+        }
+    }
+}
+
+/// The filter is `tags/filter`, the rows `tags/choices/tag` by position, and `tags/create` creates.
+pub fn draw_tag_picker(p: TagPicker, catalog: categories.Catalog, dark: bool, mut v: ui.View<TagPick>) {
+    let k = look(dark)
+    let needle = p.filter.trim()
+    let found = [i for i in 0..catalog.tags.len() if contains_fold(catalog.tags[i].name, needle)]
+    let exact = catalog.tags.any { t => t.name == needle }
+    v.col("tags", ui.Box { gap: 4.0 }) { mut v =>
+        v.field("filter", "Find or create a tag", p.filter, ui.FieldSpec { style: field_style(p.filter, k, mut v) }) { move text => .Filter(move text) }
+        // Enter takes the first match, and creates only when nothing matches.
+        if !needle.is_empty() { v.on_key(.Enter, ui.Mods {}, if found.is_empty() { .Create } else { .Toggle(catalog.tags[found[0]].id) }) }
+        if !found.is_empty() {
+            let menu = v.style(ui.Style.plain().with_bg(k.card).with_border(1.0, k.line).with_radius(6.0).with_pad_all(4.0))
+            let height = std.num.min(found.len(), 6).to_f32() * 28.0 + 8.0
+            v.scroll("choices", ui.Box { h: .Fixed(height), style: menu }) { mut v =>
+                for n in 0..found.len() {
+                    let t: view categories.Tag = catalog.tags[found[n]]
+                    let chosen = p.chosen.contains(t.id)
+                    v.row_at("tag", n, ui.Box { h: .Fixed(28.0), gap: 8.0, align: .Center, style: v.style(option_style(chosen, k)) }) { mut v =>
+                        v.on_click(.Toggle(t.id))
+                        v.describe(if chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, t.name)
+                        dot(mut v, t.color, 10.0)
+                        v.text_box("name", t.name, .Fill, .Hug, v.style(ink(k.text, 13.0)))
+                        if chosen { v.text_box("mark", "✓", .Hug, .Hug, v.style(strong(k.accent, 13.0))) }
+                    }
+                }
+            }
+        } else if needle.is_empty() {
+            v.text("none", "No tags yet. Type a name to create one.", v.style(ink(k.quiet, 12.0)))
+        }
+        if !needle.is_empty() && !exact { button(mut v, "create", "Create tag \"$needle\"", .Plain, k, .Create) }
+    }
+}

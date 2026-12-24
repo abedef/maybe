@@ -1,0 +1,90 @@
+/// Pictures of the panel and the pickers without a display.
+///
+///   blood run categories.panel.main -- DIR
+namespace categories.panel
+
+priv const WIDTH: f32 = 1040.0
+priv const HEIGHT: f32 = 820.0
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: categories.panel.main DIR")
+            return 2
+        }
+        provide { categories.Categories.Memory(categories.Book { transactions: [1, 2, 3, 4, 5] }), ui.WindowHost } {
+            if shoot_all(args[0]) { 0 } else {
+                std.sys.Stdio.eprintln("the pictures could not be written")
+                1
+            }
+        }
+    }
+}
+
+priv fn act(mut s: Demo, move msg: DemoMsg) needs { categories.Categories } {
+    let cmds = ui.Cmds.new<DemoMsg>()
+    update_demo(mut s, move msg, mut cmds)
+    carry_out(mut s, mut cmds)
+}
+
+priv fn shoot_all(dir: str) -> bool needs { ui.WindowHost, categories.Categories } {
+    let s = Demo { panel: State.start() }
+    carry_out(mut s, mut ui.Cmds.new<DemoMsg>())
+    let fine = shoot(s, "$dir/empty-light.png")
+    act(mut s, .Panel(.AddDefaults))
+    let food = named(s, "Food & Drink")
+    for (name, icon) in [("Groceries", "shopping-cart"), ("Restaurants", "utensils")] {
+        let steps: Vec<Msg> = [.New, .Name(name.clone()), .Icon(icon.clone()), .Parent(.Choose(food)), .Submit]
+        for msg in move steps { act(mut s, .Panel(move msg)) }
+    }
+    for name in ["Holiday", "Reimbursable", "Work"] {
+        act(mut s, .Tags(.Filter(name.clone())))
+        act(mut s, .Tags(.Create))
+    }
+    let _ = categories.answer(.Categorize { transactions: [1, 2, 3], category: food })
+    let _ = categories.answer(.Categorize { transactions: [4], category: named(s, "Travel") })
+    act(mut s, .Panel(.Refresh))
+    act(mut s, .Category(.Choose(named(s, "Groceries"))))
+    for dark in [false, true] {
+        s.dark = dark
+        let mode = if dark { "dark" } else { "light" }
+        fine = shoot(s, "$dir/list-$mode.png") && fine
+        act(mut s, .Panel(.Edit(named(s, "Groceries") ?? categories.CategoryId { n: 0 })))
+        act(mut s, .Category(.Toggle))
+        fine = shoot(s, "$dir/edit-$mode.png") && fine
+        act(mut s, .Category(.Filter("re")))
+        act(mut s, .Tags(.Filter("Hol")))
+        act(mut s, .Panel(.Delete(food ?? categories.CategoryId { n: 0 })))
+        act(mut s, .Panel(.Replacement(.Choose(named(s, "Shopping")))))
+        fine = shoot(s, "$dir/delete-$mode.png") && fine
+        act(mut s, .Panel(.New))
+        act(mut s, .Panel(.Submit))
+        fine = shoot(s, "$dir/new-$mode.png") && fine
+        act(mut s, .Panel(.CloseForm))
+        act(mut s, .Category(.Toggle))
+        act(mut s, .Tags(.Filter("")))
+    }
+    fine
+}
+
+priv fn named(s: Demo, name: str) -> Option<categories.CategoryId> {
+    let .Some(all) = s.panel.catalog else { return .None }
+    for x in all.categories {
+        if x.name == name { return .Some(x.id) }
+    }
+    .None
+}
+
+priv fn shoot(s: Demo, path: str) -> bool needs { ui.WindowHost } {
+    let window = ui.Window.open(WIDTH, HEIGHT, "Categories", if s.dark { .Dark } else { .Light }, .Headless { scale: .Retina2x })
+    defer window.close()
+    if !window.is_open() { return false }
+    let scene = ui.Scene.open<DemoMsg>(1024, WIDTH, HEIGHT)
+    for _ in 0u64..3 {
+        scene.invalidate()
+        let kind = scene.step_host_with(s, mut window, draw_demo)
+        let _ = window.present_offscreen(mut scene, kind, false)
+    }
+    window.screenshot(path)
+}
