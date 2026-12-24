@@ -35,7 +35,7 @@ private struct GeneralSettings: View {
                     if model.perform("Change Currency", { $0.currency = code }) { model.updateRates() }
                 }))
             } footer: {
-                Text("Totals and reports are shown in this currency. Accounts keep their own. Budget amounts are not converted.")
+                FormNote("Totals and reports are shown in this currency. Accounts keep their own. Budget amounts are not converted.")
             }
             Section("About") {
                 Text("Perhaps is a macOS port of the open source Maybe personal finance app, under the AGPLv3 license. It is not affiliated with or endorsed by Maybe Finance Inc.")
@@ -297,7 +297,7 @@ private struct RateSettings: View {
             } header: {
                 Text("Known rates")
             } footer: {
-                Text("Rates come from frankfurter.dev. It is sent currency codes and dates, nothing else.")
+                FormNote("Rates come from frankfurter.dev. It is sent currency codes and dates, nothing else.")
             }
             Section("Enter a rate by hand") {
                 CurrencyPicker("From", code: $from)
@@ -335,7 +335,7 @@ private struct DataSettings: View {
                 Button("Export as CSV and JSON…") { model.exportData() }
                 Button("Show Ledger in Finder") { NSWorkspace.shared.activateFileViewerSelecting([AppModel.folder.appending(path: "Ledger.sqlite")]) }
             } footer: {
-                Text("To restore a backup, quit Perhaps and put the file back as Ledger.sqlite.")
+                FormNote("To restore a backup, quit Perhaps and put the file back as Ledger.sqlite.")
             }
             if !book.imports.isEmpty {
                 Section("Imports") {
@@ -356,7 +356,7 @@ private struct DataSettings: View {
             } header: {
                 Text("Start over")
             } footer: {
-                Text("Each of these replaces the whole ledger.")
+                FormNote("Each of these replaces the whole ledger.")
             }
         }
         .formStyle(.grouped)

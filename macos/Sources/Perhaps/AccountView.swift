@@ -271,7 +271,7 @@ struct AccountForm: View {
                     AmountField(account.kind.valuationName(.openingAnchor), value: $balance)
                     DayPicker("As of", day: $openingDate)
                 } footer: {
-                    Text(account.isAsset ? "Transactions after this day build on it." : "Enter what you owe as a positive amount.")
+                    FormNote(account.isAsset ? "Transactions after this day build on it." : "Enter what you owe as a positive amount.")
                 }
                 if !account.kind.detailFields.isEmpty {
                     Section("Details") {

@@ -166,7 +166,7 @@ struct RuleForm: View {
                         }
                         Toggle("Run now on existing transactions (\(matches) match)", isOn: $runsNow)
                     } footer: {
-                        Text("Names, categories, merchants and tags you changed yourself are left alone.")
+                        FormNote("Names, categories, merchants and tags you changed yourself are left alone.")
                     }
                 }
                 .formStyle(.grouped)

@@ -120,6 +120,20 @@ struct Card<Content: View>: View {
     }
 }
 
+/// A section footer. Grouped forms on macOS push plain footer text to the trailing edge.
+struct FormNote: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+    }
+}
+
 struct PeriodPicker: View {
     @Binding var period: Period
     var body: some View {

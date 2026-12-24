@@ -56,13 +56,16 @@ enum Screenshots {
             try await settle()
         }
         for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-data", .data)] {
-            let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model)))
+            // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
+            let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))
+            settings.title = "Settings"
             settings.isReleasedWhenClosed = false
             settings.orderFront(nil)
             try await snap(name, settings)
             settings.close()
         }
         let welcome = NSWindow(contentViewController: NSHostingController(rootView: WelcomeView().environment(model).frame(width: 900, height: 600)))
+        welcome.title = "Perhaps"
         welcome.isReleasedWhenClosed = false
         welcome.orderFront(nil)
         try await snap("welcome", welcome)
