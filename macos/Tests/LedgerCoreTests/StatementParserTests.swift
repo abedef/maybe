@@ -126,6 +126,21 @@ final class StatementParserTests: XCTestCase {
         XCTAssertEqual(statement.warnings, [])
     }
 
+    func testCurrencyComesFromTheFirstPage() throws {
+        func statement(_ card: String) throws -> Statement {
+            var page = Page()
+            page.line(20, (40, card))
+            page.line(40, (40, "STATEMENT FROM DEC 10 TO JAN 09, 2025"))
+            page.line(92, (40, "DATE"), (100, "DATE"), (160, "ACTIVITY DESCRIPTION"), (330, "AMOUNT ($)"))
+            page.line(107, (40, "DEC 12"), (100, "DEC 13"), (160, "MAPLE GROCER TORONTO ON"), (-380, "$45.50"))
+            var finePrint = Page(number: 1)
+            finePrint.line(20, (40, "Call us about a lost card. For U.S. Dollar Visa cards, call collect."))
+            return try StatementParser.parse(page.words + finePrint.words)
+        }
+        XCTAssertEqual(try statement("RBC Example Mastercard").currency, "CAD")
+        XCTAssertEqual(try statement("RBC U.S. Dollar Visa Example").currency, "USD")
+    }
+
     func testOtherFilesAreRefused() {
         var page = Page()
         page.line(20, (40, "Some other bank"))

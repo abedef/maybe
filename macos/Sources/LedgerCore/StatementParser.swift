@@ -360,9 +360,10 @@ public enum StatementParser {
         return digits.count >= 4 ? String(digits.suffix(4)) : nil
     }
 
-    /// RBC names the currency only on its US dollar accounts and cards.
+    /// RBC names the currency only on its US dollar accounts and cards. The name is on the first page; the fine print
+    /// on later pages can mention US dollar cards on any statement.
     private static func currency(_ lines: [Line]) -> String {
-        let isUS = lines.contains { $0.has("u.s", "personal") || $0.has("us", "personal") || $0.has("u.s", "dollar") && ($0.has("account") || $0.has("visa")) }
+        let isUS = lines.prefix { $0.page == lines[0].page }.contains { $0.has("u.s", "personal") || $0.has("us", "personal") || $0.has("u.s", "dollar") && ($0.has("account") || $0.has("visa")) }
         return isUS ? "USD" : "CAD"
     }
 }
