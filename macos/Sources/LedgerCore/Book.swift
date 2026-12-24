@@ -164,6 +164,18 @@ public struct Book: Equatable, Sendable {
         }
     }
 
+    /// Whether an account's balance follows from its opening balance and its transactions alone. If it is wrong then,
+    /// the opening balance is what needs correcting. A balance recorded later would hide any change to the opening.
+    public func followsFromOpening(_ accountID: String) -> Bool {
+        accounts[accountID]?.kind.balanceType == .cash && !entries.all.contains { $0.accountID == accountID && $0.valuation == .reconciliation }
+    }
+
+    /// Moves every balance of an account by `difference`, by changing what it opened with.
+    public mutating func correctOpening(accountID: String, by difference: Decimal, today: Day = .today) throws {
+        guard followsFromOpening(accountID) else { throw LedgerError("This account has recorded balances. Change those instead.") }
+        try setOpeningBalance(accountID: accountID, balance: (openingEntry(accountID: accountID)?.amount ?? 0) + difference, today: today)
+    }
+
     // MARK: Entries
 
     /// Adds or replaces an entry after checking it.

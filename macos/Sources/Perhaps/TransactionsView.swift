@@ -51,6 +51,9 @@ struct TransactionsView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if model.filter.activeCount > 0 { ActiveFilters(book: snapshot.book) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack(spacing: 24) {
                 Text("\(result.entries.count) transactions")
@@ -172,17 +175,73 @@ struct EntryMenu: View {
 
     var body: some View {
         let single = ids.count == 1 ? snapshot.book.entries[ids.first] : nil
-        if let single, let info = single.transaction {
-            Button("Make a Rule from This…") {
-                let actions = info.categoryID.map { [Rule.Action(kind: .setCategory, value: $0)] } ?? []
-                model.ruleDraft = Rule(name: single.name, groups: [.init(conditions: [.init(field: .name, op: .contains, value: single.name)])], actions: actions)
-                model.sheet = .rule(nil)
-            }
+        if let single, single.transaction != nil {
+            Button("Make a Rule from This…") { model.draftRule(from: single) }
             Divider()
         }
         if !ids.isEmpty && single?.valuation != .openingAnchor {
             Button("Delete", role: .destructive) { model.perform("Delete") { $0.deleteEntries(Array(ids)) } }
         }
+    }
+}
+
+/// The filters that are on, each with a button to drop it.
+private struct ActiveFilters: View {
+    private struct Item: Identifiable {
+        let id: String
+        let label: String
+        let remove: (inout TransactionFilter) -> Void
+    }
+
+    @Environment(AppModel.self) private var model
+    let book: Book
+
+    private var items: [Item] {
+        let filter = model.filter
+        var items: [Item] = TransactionFilter.FlowType.allCases.filter(filter.types.contains).map { type in
+            Item(id: type.rawValue, label: type.rawValue.capitalized) { $0.types.remove(type) }
+        }
+        items += book.sortedAccounts.filter { filter.accountIDs.contains($0.id) }.map { row in Item(id: row.id, label: row.name) { $0.accountIDs.remove(row.id) } }
+        items += ([.uncategorized] + book.categoryTree).filter { filter.categoryIDs.contains($0.id) }.map { row in
+            Item(id: row.id, label: row.name) { $0.categoryIDs.remove(row.id) }
+        }
+        items += book.sortedMerchants.filter { filter.merchantIDs.contains($0.id) }.map { row in Item(id: row.id, label: row.name) { $0.merchantIDs.remove(row.id) } }
+        items += book.sortedTags.filter { filter.tagIDs.contains($0.id) }.map { row in Item(id: row.id, label: "#" + row.name) { $0.tagIDs.remove(row.id) } }
+        if let start = filter.start { items.append(Item(id: "start", label: "From \(start.medium)") { $0.start = nil }) }
+        if let end = filter.end { items.append(Item(id: "end", label: "To \(end.medium)") { $0.end = nil }) }
+        if let amount = filter.amount {
+            let test = switch filter.amountTest { case .equal: "Exactly"; case .less: "Under"; case .greater: "Over" }
+            items.append(Item(id: "amount", label: "\(test) \(AmountField.display(amount))") { $0.amount = nil })
+        }
+        return items
+    }
+
+    var body: some View {
+        HStack {
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(items) { item in
+                        Button { item.remove(&model.filter) } label: {
+                            HStack(spacing: 4) {
+                                Text(item.label)
+                                Image(systemName: "xmark").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3)
+                            .background(.quaternary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove this filter")
+                    }
+                }
+            }
+            .scrollIndicators(.never)
+            Button("Clear") { model.filter.clear() }.controlSize(.small)
+        }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+        .background(.bar)
     }
 }
 
@@ -206,12 +265,8 @@ private struct FilterView: View {
                 Text("Greater than").tag(TransactionFilter.AmountTest.greater)
             }
             AmountField("Amount", value: $model.filter.amount)
-            Button("Clear Filters") {
-                let text = model.filter.text
-                model.filter = TransactionFilter()
-                model.filter.text = text
-            }
-            .disabled(model.filter.activeCount == 0)
+            Button("Clear Filters") { model.filter.clear() }
+                .disabled(model.filter.activeCount == 0)
         }
         .padding(16)
         .frame(width: 330)

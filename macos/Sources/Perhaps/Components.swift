@@ -24,7 +24,7 @@ extension Color {
 enum Icons {
     static let symbols: [String: String] = [
         "bus": "bus", "circle-dollar-sign": "dollarsign.circle", "ambulance": "cross.case", "apple": "carrot", "award": "rosette",
-        "baby": "figure.and.child.holdinghands", "battery": "battery.75percent", "lightbulb": "lightbulb", "bed-single": "bed.double", "beer": "mug",
+        "baby": "figure.and.child.holdinghands", "battery": "battery.75percent", "lightbulb": "lightbulb", "bed-single": "bed.double", "beer": "mug", "bluetooth": "dot.radiowaves.left.and.right",
         "book": "book", "briefcase": "briefcase", "building": "building.2", "credit-card": "creditcard", "camera": "camera", "utensils": "fork.knife",
         "cooking-pot": "frying.pan", "cookie": "cup.and.saucer", "dices": "dice", "drama": "theatermasks", "dog": "pawprint", "drill": "wrench.and.screwdriver",
         "drum": "music.note", "dumbbell": "dumbbell", "gamepad-2": "gamecontroller", "graduation-cap": "graduationcap", "house": "house",
@@ -219,22 +219,33 @@ struct CommitField: View {
 }
 
 struct CategoryPicker: View {
-    let title: String
+    /// Picking it makes a category instead.
+    private static let newCategory = "new"
+
     let book: Book
+    let flow: Category.Flow
     @Binding var selection: String?
-    init(_ title: String = "Category", book: Book, selection: Binding<String?>) {
-        self.title = title
+    @State private var adding: Category?
+
+    /// `flow` is what a category added from here will be for.
+    init(book: Book, flow: Category.Flow, selection: Binding<String?>) {
         self.book = book
+        self.flow = flow
         _selection = selection
     }
+
     var body: some View {
-        Picker(title, selection: $selection) {
+        Picker("Category", selection: Binding(get: { selection }, set: { id in
+            if id == CategoryPicker.newCategory { adding = .new(in: book, flow: flow) } else { selection = id }
+        })) {
             Text("Uncategorized").tag(String?.none)
+            Text("New Category…").tag(Optional(CategoryPicker.newCategory))
             Divider()
             ForEach(book.categoryTree) { category in
                 Text((category.parentID == nil ? "" : "    ") + category.name).tag(Optional(category.id))
             }
         }
+        .sheet(item: $adding) { category in CategoryForm(book: book, category: category) { selection = category.id } }
     }
 }
 

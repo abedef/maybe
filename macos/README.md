@@ -4,7 +4,7 @@ A native macOS version of the [Maybe](https://github.com/maybe-finance/maybe) pe
 Everything runs on your Mac: the calculations are written in Swift, the data is one SQLite file, and
 there is no server and no account. It needs macOS 27 or later.
 
-Perhaps is a fork of Maybe under the same [AGPLv3 license](../LICENSE). It is not affiliated with or
+Perhaps is based on Maybe Finance. It was rewritten in Swift starting in December 2026, and is under the same [AGPLv3 license](../LICENSE) as Maybe. It is not affiliated with or
 endorsed by Maybe Finance Inc. "Maybe" is a trademark of Maybe Finance Inc., so the app has its own name.
 
 ![Dashboard](docs/screenshots/dashboard.png)
@@ -144,4 +144,8 @@ also trade in an investment account, because some funds share a coin's ticker.
 - Trades have no "exclude" switch. In the Rails app it has no effect, because reports leave trades out anyway.
 - Editing a trade also updates its name, unless you renamed it.
 - The chat uses Claude instead of OpenAI. It can also look up holdings and budgets.
+- Updating the balance of a cash account corrects its opening balance, as in the Rails app, but you can choose to
+  record the balance on that day instead.
+- Budgets show income and spending by category for months without a budget too.
+- Exports leave out transfers, rules and prices, as in the Rails app. A backup in Settings > Data has everything.
 - Rules run on new and imported transactions, or when you ask.

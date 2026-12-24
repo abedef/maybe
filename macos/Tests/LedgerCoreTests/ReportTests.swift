@@ -198,6 +198,23 @@ final class ReportTests: XCTestCase {
         XCTAssertEqual(filter.activeCount, 1)
     }
 
+    /// From test/models/transaction/search_test.rb: only transfers and card payments need no category.
+    func testUncategorizedSearchIncludesOneTimeAndLoanPayments() {
+        f.transaction(checking, today, 10, name: "Standard")
+        f.transaction(checking, today, 10, name: "One-time", kind: .oneTime)
+        f.transaction(checking, today, 10, name: "Loan", kind: .loanPayment)
+        f.transaction(checking, today, 10, name: "Transfer", kind: .fundsMovement)
+        f.transaction(checking, today, 10, name: "Card", kind: .cardPayment)
+        f.transaction(checking, today, 10, name: "Food", category: food)
+        var filter = TransactionFilter()
+        filter.categoryIDs = [Category.uncategorizedID]
+        XCTAssertEqual(Set(f.snapshot.search(filter).entries.map(\.name)), ["Standard", "One-time", "Loan"])
+        filter.text = "loan"
+        filter.clear()
+        XCTAssertEqual(filter.activeCount, 0)
+        XCTAssertEqual(filter.text, "loan")
+    }
+
     func testSnapshotReuseGivesTheSameResult() throws {
         let first = Snapshot(book: try DemoData.book(today: today), today: today)
         var book = first.book

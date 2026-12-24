@@ -327,6 +327,13 @@ public struct TransactionFilter: Equatable, Sendable {
 
     public var isEmpty: Bool { self == TransactionFilter() }
 
+    /// Turns every filter off, and keeps the search text.
+    public mutating func clear() {
+        let text = text
+        self = TransactionFilter()
+        self.text = text
+    }
+
     /// How many kinds of filter are on, leaving out the search text.
     public var activeCount: Int {
         [!types.isEmpty, !accountIDs.isEmpty, !categoryIDs.isEmpty, !merchantIDs.isEmpty, !tagIDs.isEmpty,
@@ -344,7 +351,7 @@ public struct TransactionFilter: Equatable, Sendable {
             if let id = info.categoryID {
                 guard categoryIDs.contains(id) else { return false }
             } else {
-                guard categoryIDs.contains(Category.uncategorizedID), info.kind.countsInReports else { return false }
+                guard categoryIDs.contains(Category.uncategorizedID), info.kind != .fundsMovement, info.kind != .cardPayment else { return false }
             }
         }
         if !merchantIDs.isEmpty {

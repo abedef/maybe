@@ -52,7 +52,7 @@ struct RootView: View {
         case .newTrade(let accountID): TradeForm(snapshot: snapshot, accountID: accountID)
         case .balance(let accountID, let entryID): BalanceForm(snapshot: snapshot, accountID: accountID, entryID: entryID)
         case .rule(let id): RuleForm(snapshot: snapshot, rule: snapshot.book.rules[id])
-        case .importFile: ImportView(snapshot: snapshot)
+        case .importFile(let accountID): ImportView(snapshot: snapshot, accountID: accountID)
         }
     }
 }

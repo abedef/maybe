@@ -311,6 +311,17 @@ public struct ImportDraft: Equatable, Sendable {
         for key in accountKindKeys where accountKinds[key] == nil { accountKinds[key] = ImportDraft.guessKind(key) }
     }
 
+    /// Puts rows that don't say which account they are from in the one the user was looking at. A file that
+    /// names its accounts, or that was imported into another one before, goes by that.
+    public mutating func preferAccount(_ id: String?, _ book: Book) {
+        guard let account = book.accounts[id], kind != .accounts, kind != .trades || account.kind.balanceType == .investment else { return }
+        if bank == nil {
+            if columns[.account] == nil { accountID = account.id }
+        } else if unresolvedAccounts.count == 1 && accountKeys.count == 1 {
+            accountTargets[accountKeys[0]] = .existing(account.id)
+        }
+    }
+
     /// The account an earlier import put these rows in. A file that doesn't tell its accounts apart goes by
     /// the transactions it shares with an account, because the wrong account is worse than a question.
     private func knownAccount(_ file: FileAccount, _ key: String, _ book: Book) -> String? {

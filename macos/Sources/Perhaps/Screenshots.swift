@@ -85,7 +85,8 @@ enum Screenshots {
         model.chat.select(nil)
         try await snap("chat-new")
         let sheets: [(String, Sheet)] = [("new-account", .newAccount), ("new-transaction", .newTransaction(accountID: nil)),
-                                         ("edit-rule", .rule(book.sortedRules.first?.id)), ("import", .importFile)]
+                                         ("edit-rule", .rule(book.sortedRules.first?.id)), ("import", .importFile(accountID: nil)),
+                                         ("update-balance", .balance(accountID: accountID(.depository) ?? "", entryID: nil))]
         for (name, sheet) in sheets {
             model.sheet = sheet
             try await snap(name)
@@ -119,6 +120,14 @@ enum Screenshots {
                 piece.close()
             }
         }
+        // A month without a budget, and the filters above the list.
+        model.section = .budgets
+        model.perform("Remove Budget") { $0.budgets = Table() }
+        try await snap("budget-not-set-up")
+        model.filter.types = [.expense]
+        model.filter.start = Day.today.startOfMonth
+        model.section = .transactions
+        try await snap("transactions-filtered")
         for (name, tab) in [("settings-general", SettingsView.Tab.general), ("settings-categories", .categories), ("settings-rates", .rates), ("settings-claude", .claude), ("settings-icloud", .cloud), ("settings-data", .data)] {
             // The real Settings scene shows these tabs in the toolbar; a plain window needs room above them.
             let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(tab: tab).environment(model).padding(.top, 12)))

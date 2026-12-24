@@ -20,6 +20,9 @@ struct EntryRow: View {
                             .foregroundStyle(transfer.status == .pending ? Color.orange : Color.secondary)
                             .help(transfer.status == .pending ? "Matched automatically. Select to confirm or reject." : "Transfer")
                     }
+                    if entry.transaction?.kind == .oneTime {
+                        Image(systemName: "asterisk").font(.caption).foregroundStyle(.orange).help("One-time. Left out of budgets and averages.")
+                    }
                     if entry.excluded { Image(systemName: "eye.slash").font(.caption).foregroundStyle(.secondary).help("Excluded from reports") }
                 }
                 let detail = detail(book)
@@ -155,6 +158,10 @@ struct EntryInspector: View {
             tradeNumber("Quantity", abs(trade.quantity)) { $0.quantity = $1 }
             tradeNumber("Price per share (\(entry.currency))", trade.price) { $0.price = $1 }
             LabeledContent("Total", value: money(abs(entry.amount), entry.currency))
+            if let account = book.accounts[entry.accountID], let price = snapshot.currentPrice(accountID: account.id, securityID: trade.securityID) {
+                LabeledContent("Price now", value: unitPrice(price, account.currency))
+                if let gain = snapshot.gain(on: entry) { LabeledContent("Return") { TrendLabel(trend: gain, currency: account.currency) } }
+            }
         }
     }
 
@@ -184,7 +191,8 @@ struct EntryInspector: View {
     @ViewBuilder private func transactionSections(_ info: TransactionInfo) -> some View {
         Section("Details") {
             if !info.kind.isTransfer || info.kind == .loanPayment {
-                CategoryPicker(book: book, selection: Binding(get: { info.categoryID }, set: { id in editInfo("Change Category") { $0.categoryID = id } }))
+                CategoryPicker(book: book, flow: entry.isInflow ? .income : .expense,
+                               selection: Binding(get: { info.categoryID }, set: { id in editInfo("Change Category") { $0.categoryID = id } }))
             }
             Picker("Merchant", selection: Binding(get: { info.merchantID }, set: { id in editInfo("Change Merchant") { $0.merchantID = id } })) {
                 Text("None").tag(String?.none)
@@ -193,6 +201,7 @@ struct EntryInspector: View {
             }
             TagMenu(book: book, selection: Binding(get: { info.tagIDs }, set: { ids in editInfo("Change Tags") { $0.tagIDs = ids } }))
             notesField
+            Button("Make a Rule from This…") { model.draftRule(from: entry) }
         }
         Section {
             Toggle("Exclude from reports and budgets", isOn: Binding(get: { entry.excluded }, set: { on in edit("Exclude") { $0.excluded = on } }))
@@ -213,6 +222,9 @@ struct EntryInspector: View {
                 if let other = book.entries[otherID] {
                     LabeledContent(transfer.inflowID == entry.id ? "From" : "To", value: book.accounts[other.accountID]?.name ?? "")
                     LabeledContent("Other side", value: "\(money(abs(other.amount), other.currency)), \(other.date.medium)")
+                }
+                CommitField("Transfer notes", value: transfer.notes, axis: .vertical) { text in
+                    model.perform("Edit Transfer Notes") { $0.transfers.update(transfer.id) { $0.notes = text } }
                 }
                 if transfer.status == .pending {
                     HStack {
@@ -298,7 +310,7 @@ struct TransactionForm: View {
                     accountPicker("To", $otherAccountID)
                 } else {
                     CurrencyPicker(code: $currency)
-                    CategoryPicker(book: snapshot.book, selection: $categoryID)
+                    CategoryPicker(book: snapshot.book, flow: kind == .income ? .income : .expense, selection: $categoryID)
                     TagMenu(book: snapshot.book, selection: $tagIDs)
                 }
                 DayPicker("Date", day: $date)
@@ -382,6 +394,8 @@ struct BalanceForm: View {
     let entryID: String?
     @State private var balance: Decimal?
     @State private var date: Day
+    @State private var correctsOpening: Bool
+    private let canCorrectOpening: Bool
 
     init(snapshot: Snapshot, accountID: String, entryID: String?) {
         self.snapshot = snapshot
@@ -390,18 +404,31 @@ struct BalanceForm: View {
         let entry = snapshot.book.entries[entryID]
         _balance = State(initialValue: entry?.amount ?? snapshot.currentBalance(accountID).rounded(2))
         _date = State(initialValue: entry?.date ?? .today)
+        // With transactions in the account, a wrong balance nearly always means it started out wrong.
+        canCorrectOpening = entry == nil && snapshot.book.followsFromOpening(accountID)
+            && snapshot.entries[accountID]?.contains { $0.valuation == nil } ?? false
+        _correctsOpening = State(initialValue: canCorrectOpening)
     }
 
     var body: some View {
         let account = snapshot.book.accounts[accountID]
-        SheetFrame(title: "Update Balance", action: "Save", canSubmit: balance != nil, submit: save) {
+        let before = snapshot.balance(accountID: accountID, on: date)?.end
+        SheetFrame(title: "Update Balance", action: "Save", canSubmit: balance != nil && (!correctsOpening || before != nil), submit: save) {
             Form {
                 AmountField(account?.isAsset == false ? "Amount owed" : "Balance", value: $balance)
                 DayPicker("On", day: $date)
-                if let account, let balance, let before = snapshot.balance(accountID: accountID, on: date), before.end != balance {
-                    LabeledContent("Change", value: "\(money(before.end, account.currency)) → \(money(balance, account.currency))")
+                if let account, let balance, let before, before != balance {
+                    LabeledContent("Change", value: "\(money(before, account.currency)) → \(money(balance, account.currency))")
                 }
-                Text("Later transactions build on this balance.").font(.callout).foregroundStyle(.secondary)
+                if canCorrectOpening {
+                    Picker("How", selection: $correctsOpening) {
+                        Text("Correct the opening balance").tag(true)
+                        Text("Set the balance from this day on").tag(false)
+                    }
+                    .pickerStyle(.radioGroup)
+                }
+                Text(correctsOpening ? "The whole history shifts, so that the transactions lead to this balance." : "Later transactions build on this balance.")
+                    .font(.callout).foregroundStyle(.secondary)
             }
             .formStyle(.grouped)
         }
@@ -409,6 +436,14 @@ struct BalanceForm: View {
 
     private func save() {
         guard let balance else { return }
-        if model.perform("Update Balance", { try $0.reconcile(accountID: accountID, balance: balance, date: date, replacing: entryID) }) { dismiss() }
+        let before = snapshot.balance(accountID: accountID, on: date)?.end
+        let saved = model.perform("Update Balance") { book in
+            if correctsOpening, let before {
+                try book.correctOpening(accountID: accountID, by: balance - before)
+            } else {
+                try book.reconcile(accountID: accountID, balance: balance, date: date, replacing: entryID)
+            }
+        }
+        if saved { dismiss() }
     }
 }

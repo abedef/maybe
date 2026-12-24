@@ -169,6 +169,31 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(book.openingEntry(accountID: a.id)?.amount, 90)
     }
 
+    /// Cases from test/models/account/current_balance_manager_test.rb.
+    func testCorrectingTheOpeningBalance() throws {
+        for (kind, opening) in [(AccountKind.depository, Decimal(1100)), (.creditCard, 900)] {
+            let a = try book.addAccount(Account(name: "A", kind: kind, currency: "USD"), openingBalance: 1000, openingDate: today.adding(years: -1), today: today)
+            try book.saveEntry(Entry(accountID: a.id, date: today - 10, name: "Expense", amount: 100, currency: "USD"), today: today)
+            let count = book.entries.all.count
+            let balance = Snapshot(book: book, today: today).currentBalance(a.id)
+            try book.correctOpening(accountID: a.id, by: 1000 - balance, today: today)
+            XCTAssertEqual(book.openingEntry(accountID: a.id)?.amount, opening)
+            XCTAssertEqual(Snapshot(book: book, today: today).currentBalance(a.id), 1000)
+            XCTAssertEqual(book.entries.all.count, count)
+        }
+    }
+
+    func testRecordedBalancesAndOtherKindsKeepTheirOpening() throws {
+        let cash = try book.addAccount(Account(name: "A", kind: .depository, currency: "USD"), openingBalance: 1000, openingDate: today - 60, today: today)
+        try book.reconcile(accountID: cash.id, balance: 1200, date: today - 30)
+        XCTAssertFalse(book.followsFromOpening(cash.id))
+        XCTAssertThrowsError(try book.correctOpening(accountID: cash.id, by: 200, today: today))
+        for kind in [AccountKind.property, .vehicle, .otherAsset, .loan, .otherLiability] {
+            let a = try book.addAccount(Account(name: "B", kind: kind, currency: "USD"), openingBalance: 1000, today: today)
+            XCTAssertFalse(book.followsFromOpening(a.id), "\(kind)")
+        }
+    }
+
     func testOlderEntryMovesTheOpeningBack() throws {
         let a = try book.addAccount(Account(name: "A", kind: .depository, currency: "USD"), openingBalance: 100, openingDate: today - 10, today: today)
         try book.saveEntry(Entry(accountID: a.id, date: today - 20, name: "Old", amount: 30, currency: "USD"), today: today)

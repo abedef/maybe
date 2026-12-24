@@ -45,6 +45,7 @@ struct AccountView: View {
                 Button("New Transaction…") { model.sheet = .newTransaction(accountID: account.id) }
                 if isInvestment { Button("New Trade…") { model.sheet = .newTrade(accountID: account.id) } }
                 Button("Update Balance…") { model.sheet = .balance(accountID: account.id, entryID: nil) }
+                Button("Import File…") { model.sheet = .importFile(accountID: account.id) }
             } label: { Label("Add", systemImage: "plus") }
                 .help("Add to this account")
             Menu {
@@ -136,14 +137,30 @@ struct AccountView: View {
             LabeledContent("Currency", value: account.currency)
             if let opening = snapshot.book.openingEntry(accountID: account.id) {
                 LabeledContent(opening.name, value: "\(money(opening.amount, account.currency)) on \(opening.date.medium)")
+                if account.kind == .loan {
+                    LabeledContent("Remaining principal", value: money(snapshot.currentBalance(account.id), account.currency))
+                }
                 if account.kind == .loan, let payment = monthlyPayment(principal: opening.amount) {
                     LabeledContent("Monthly payment", value: money(payment, account.currency))
                 }
             }
-            ForEach(account.kind.detailFields.filter { !account[$0].isEmpty }, id: \.self) { LabeledContent($0.label, value: account[$0]) }
+            if account.kind == .property || account.kind == .vehicle, let change = snapshot.changeSincePurchase(account) {
+                LabeledContent("Value now", value: money(change.current, account.currency))
+                LabeledContent("Since purchase") { TrendLabel(trend: change, currency: account.currency) }
+            }
+            ForEach(account.kind.detailFields.filter { !account[$0].isEmpty }, id: \.self) { LabeledContent($0.label, value: detail($0)) }
             Button("Edit Account…") { model.sheet = .editAccount(account.id) }
         }
         .formStyle(.grouped)
+    }
+
+    private func detail(_ field: DetailField) -> String {
+        let text = account[field]
+        switch field {
+        case .availableCredit, .minimumPayment, .annualFee: return Decimal(plain: text).map { money($0, account.currency) } ?? text
+        case .rateType: return text.capitalized
+        default: return text
+        }
     }
 
     /// The usual annuity formula; only fixed-rate loans have one payment for the whole term.
@@ -258,7 +275,8 @@ private struct HoldingsList: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
-                Text("Cash \(money(snapshot.currentCash(account.id), account.currency))").monospacedDigit()
+                let cash = snapshot.currentCash(account.id), total = snapshot.currentBalance(account.id)
+                Text("Cash \(money(cash, account.currency))" + (total == 0 ? "" : String(format: " (%.1f%%)", (cash / total * 100).double))).monospacedDigit()
                 Spacer()
                 Button("New Trade…") { model.sheet = .newTrade(accountID: account.id) }
             }

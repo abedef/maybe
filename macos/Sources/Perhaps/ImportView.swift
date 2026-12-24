@@ -25,11 +25,19 @@ struct ImportView: View {
     @State private var lockedFile: URL?
     @State private var password = ""
 
-    init(snapshot: Snapshot) { self.snapshot = snapshot }
+    /// The account whose page the import was started from.
+    private let accountID: String?
+
+    init(snapshot: Snapshot, accountID: String?) {
+        self.snapshot = snapshot
+        self.accountID = accountID
+        if snapshot.book.accounts[accountID]?.kind == .investment { _kind = State(initialValue: .trades) }
+    }
 
     /// Opens at the last step, for the screenshots.
     init(snapshot: Snapshot, sample: ImportDraft) {
         self.snapshot = snapshot
+        accountID = nil
         _draft = State(initialValue: sample)
         _step = State(initialValue: .rows)
     }
@@ -150,7 +158,12 @@ struct ImportView: View {
                     Button("Open") { readStatement(lockedFile) }.disabled(password.isEmpty)
                 }
             }
-            Button(draft == nil ? "Choose File…" : "Choose Another File…", action: chooseFile).controlSize(.large).disabled(isReading)
+            HStack {
+                Button(draft == nil ? "Choose File…" : "Choose Another File…", action: chooseFile)
+                Button("Paste CSV Text", action: paste).help("Reads the rows you copied from a spreadsheet or a web page")
+            }
+            .controlSize(.large)
+            .disabled(isReading)
             if let problem { Text(problem).foregroundStyle(Color.loss) }
         }
         .padding(30)
@@ -193,6 +206,15 @@ struct ImportView: View {
         }
     }
 
+    private func paste() {
+        guard let copied = NSPasteboard.general.string(forType: .string), !copied.isEmpty else {
+            problem = "Copy the rows first, with their header line."
+            return
+        }
+        (addsUp, lockedFile, password, text) = (false, nil, "", copied)
+        read("Pasted rows")
+    }
+
     private func readStatement(_ url: URL) {
         (draft, problem, text, isReading) = (nil, nil, "", true)
         let password = self.password.isEmpty ? nil : self.password
@@ -201,6 +223,7 @@ struct ImportView: View {
             do {
                 let statement = try await StatementReader.read(url, password: password)
                 draft = try ImportDraft(fileName: url.lastPathComponent, statement: statement, book: book)
+                draft?.preferAccount(accountID, book)
                 addsUp = statement.addsUp
                 lockedFile = nil
             } catch is StatementReader.LockedPDF {
@@ -214,6 +237,7 @@ struct ImportView: View {
     private func read(_ fileName: String, recognizesBanks: Bool = true) {
         do {
             draft = try ImportDraft(kind: kind, fileName: fileName, text: text, book: book, setups: model.importSetups(), recognizesBanks: recognizesBanks)
+            draft?.preferAccount(accountID, book)
             problem = nil
         } catch {
             draft = nil

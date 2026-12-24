@@ -273,6 +273,25 @@ public struct Snapshot: Sendable {
         return shares == 0 ? nil : cost / shares
     }
 
+    /// What one share is worth today, in the account's currency.
+    public func currentPrice(accountID: String, securityID: String) -> Decimal? {
+        holdings[accountID]?.first { $0.securityID == securityID && $0.date == today }?.price
+    }
+
+    /// What the shares of a purchase cost and what they are worth today, in the account's currency. nil for a sale.
+    public func gain(on entry: Entry) -> Trend? {
+        guard let trade = entry.trade, trade.quantity > 0, let account = book.accounts[entry.accountID],
+              let price = currentPrice(accountID: account.id, securityID: trade.securityID) else { return nil }
+        let cost = rates.convert(trade.price, from: entry.currency, to: account.currency, on: entry.date)
+        return Trend(current: price * trade.quantity, previous: cost * trade.quantity)
+    }
+
+    /// How an account's value changed since the first one recorded, which for a house or car is its purchase price.
+    public func changeSincePurchase(_ account: Account) -> Trend? {
+        guard let first = entries[account.id]?.first(where: { $0.valuation != nil }) else { return nil }
+        return Trend(current: currentBalance(account.id), previous: first.amount, upIsGood: account.isAsset)
+    }
+
     /// Currency pairs that are being counted 1:1 because no rate is known.
     public var missingRates: [(from: String, to: String)] {
         var pairs = Set<[String]>()

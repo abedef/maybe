@@ -15,7 +15,8 @@ enum Sheet: Identifiable, Hashable {
     case newTrade(accountID: String)
     case balance(accountID: String, entryID: String?)
     case rule(String?)
-    case importFile
+    /// The account fills in what the file doesn't say.
+    case importFile(accountID: String?)
 
     var id: Self { self }
 }
@@ -93,6 +94,13 @@ final class AppModel {
 
     var selectedAccountID: String? {
         if case .account(let id)? = section { return id } else { return nil }
+    }
+
+    /// Opens a new rule that would do to similar transactions what was done to this one.
+    func draftRule(from entry: Entry) {
+        let actions = (entry.transaction?.categoryID).map { [Rule.Action(kind: .setCategory, value: $0)] } ?? []
+        ruleDraft = Rule(name: entry.name, groups: [.init(conditions: [.init(field: .name, op: .contains, value: entry.name)])], actions: actions)
+        sheet = .rule(nil)
     }
 
     // MARK: Changing the book

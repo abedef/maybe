@@ -33,8 +33,9 @@ struct BudgetView: View {
                             }
                         }
                     }
-                    .padding(.top, 100)
+                    .padding(.top, 40)
                 }
+                actuals
             }
             .padding(22)
             .frame(maxWidth: 1000)
@@ -46,12 +47,53 @@ struct BudgetView: View {
             Button { month = month.adding(months: -1) } label: { Label("Previous Month", systemImage: "chevron.left") }
                 .disabled(!snapshot.isValidBudgetMonth(month.adding(months: -1)))
                 .help("Previous month")
+            Menu(month.monthName) {
+                ForEach(years, id: \.self) { year in
+                    Section(String(year)) {
+                        ForEach(months.filter { $0.year == year }, id: \.self) { choice in Button(choice.monthName) { month = choice } }
+                    }
+                }
+            }
+            .help("Go to a month")
             Button("This Month") { month = snapshot.today.startOfMonth }.disabled(month == snapshot.today.startOfMonth)
             Button { month = month.adding(months: 1) } label: { Label("Next Month", systemImage: "chevron.right") }
                 .disabled(!snapshot.isValidBudgetMonth(month.adding(months: 1)))
                 .help("Next month")
         }
         .sheet(isPresented: $asksForTotals) { BudgetForm(report: report, currency: currency) }
+    }
+
+    /// Every month that can have a budget, newest first.
+    private var months: [Day] {
+        Array(sequence(first: snapshot.today.startOfMonth) { $0.adding(months: -1) }.prefix(while: snapshot.isValidBudgetMonth))
+    }
+
+    private var years: [Int] { Array(Set(months.map(\.year))).sorted(by: >) }
+
+    /// The month as it went, with or without a budget.
+    @ViewBuilder private var actuals: some View {
+        let statement = snapshot.incomeStatement
+        let sides = [("Income", Category.Flow.income), ("Spending", .expense)].map { (title: $0.0, flow: $0.1, total: statement.total($0.1, in: .month(of: month))) }
+        ForEach(sides.filter { !$0.total.topLevel.isEmpty }, id: \.title) { side in
+            Card {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack {
+                        Text("\(side.title) in \(month.monthName)").font(.headline)
+                        Spacer()
+                        Text(money(side.total.total, currency)).font(.headline).monospacedDigit()
+                    }
+                    ForEach(side.total.topLevel) { line in
+                        HStack(spacing: 10) {
+                            Badge(symbol: Icons.symbol(line.category.icon), color: Color(hex: line.category.colorHex), size: 22)
+                            Button(line.category.name) { show(line.category, side.flow) }.buttonStyle(.plain).help("Show these transactions")
+                            Spacer()
+                            Text(String(format: "%.0f%%", line.weight)).foregroundStyle(.secondary).monospacedDigit()
+                            Text(money(line.total, currency)).monospacedDigit().frame(minWidth: 110, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private var lastBudget: Budget? {
@@ -134,6 +176,7 @@ struct BudgetView: View {
                         .help("Show these transactions")
                     Spacer()
                     Text("\(money(line.actual, currency)) spent, usually \(money(line.median, currency))").font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        .help("\(money(line.average, currency)) a month on average")
                 }
                 BudgetBar(percent: line.percentSpent, color: line.available < 0 ? .loss : color)
             }
@@ -165,11 +208,11 @@ struct BudgetView: View {
         .padding(.vertical, 8)
     }
 
-    private func show(_ category: Category) {
+    private func show(_ category: Category, _ flow: Category.Flow = .expense) {
         var filter = TransactionFilter()
         filter.categoryIDs = Set([category.id] + snapshot.book.categories.all.filter { $0.parentID == category.id }.map(\.id))
-        filter.types = [.expense]
-        if category.id != Category.uncategorizedID { filter.types.insert(.transfer) }
+        // Loan payments are spending here, and transfers in the list.
+        filter.types = flow == .income ? [.income] : [.expense, .transfer]
         filter.start = month
         filter.end = month.endOfMonth
         model.filter = filter

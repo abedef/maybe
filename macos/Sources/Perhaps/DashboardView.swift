@@ -26,7 +26,7 @@ struct DashboardView: View {
                         Text("Add an account by hand, or import one or more from a CSV file.")
                     } actions: {
                         Button("New Account…") { model.sheet = .newAccount }.buttonStyle(.borderedProminent)
-                        Button("Import File…") { model.sheet = .importFile }
+                        Button("Import File…") { model.sheet = .importFile(accountID: nil) }
                     }
                     .padding(.top, 120)
                 }

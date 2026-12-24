@@ -129,6 +129,23 @@ final class BankFormatTests: XCTestCase {
         XCTAssertEqual(try draft(text, f.book).accountTargets["TD"], .existing(account.id))
     }
 
+    func testImportFromAnAccountPage() throws {
+        var f = Fixture()
+        let account = f.account(currency: "CAD"), other = f.account(currency: "CAD")
+        var bank = try draft("01/05/2025,CAFE,4.50,,95.50\n01/06/2025,SHOP,5.00,,90.50", f.book)
+        bank.preferAccount(account.id, f.book)
+        XCTAssertEqual(bank.accountTargets["TD"], .existing(account.id))
+        bank.preferAccount(other.id, f.book)
+        XCTAssertEqual(bank.accountTargets["TD"], .existing(account.id), "an account that is known already stays")
+
+        var plain = try draft("date,name,amount\n01/05/2025,CAFE,-4", f.book)
+        plain.preferAccount(account.id, f.book)
+        XCTAssertEqual(plain.accountID, account.id)
+        var named = try draft("date,name,amount,account\n01/05/2025,CAFE,-4,Savings", f.book)
+        named.preferAccount(account.id, f.book)
+        XCTAssertNil(named.accountID, "the file says which account")
+    }
+
     func testDuplicates() throws {
         var f = Fixture()
         let account = f.account(currency: "CAD")

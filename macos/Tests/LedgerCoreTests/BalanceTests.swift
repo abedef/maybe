@@ -228,6 +228,23 @@ final class HoldingTests: XCTestCase {
         XCTAssertEqual(values(a, "OFFLINE"), [[-3, 1, 90, 90], [-2, 1, 90, 90], [-1, 2, 100, 200], [0, 2, 100, 200]])
     }
 
+    /// Rails' Trade#unrealized_gain_loss: what a purchase cost against the price now, and nothing for a sale.
+    func testGainOnAPurchase() {
+        let a = f.account(.investment)
+        f.trade(a, today - 3, "OFFLINE", 10, 90)
+        f.trade(a, today - 1, "OFFLINE", -2, 100)
+        let trades = f.book.entries.all.sorted { $0.date < $1.date }
+        XCTAssertEqual(f.snapshot.gain(on: trades[0]), Trend(current: 1000, previous: 900))
+        XCTAssertNil(f.snapshot.gain(on: trades[1]))
+    }
+
+    func testChangeSincePurchase() {
+        let house = f.account(.property)
+        f.valuation(house, today - 30, 1000, .openingAnchor)
+        f.valuation(house, today - 5, 1200, .reconciliation)
+        XCTAssertEqual(f.snapshot.changeSincePurchase(house), Trend(current: 1200, previous: 1000))
+    }
+
     func testAverageCostIsWeightedByShares() {
         let a = f.account(.investment)
         f.trade(a, today - 3, "VOO", 30, 100)

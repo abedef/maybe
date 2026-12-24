@@ -26,8 +26,25 @@ struct SettingsView: View {
     }
 }
 
+/// Light or dark, whatever the rest of the Mac uses.
+enum Appearance: String, CaseIterable, Identifiable {
+    case system = "Same as macOS", light = "Light", dark = "Dark"
+    static let key = "appearance"
+    static var current: Appearance { UserDefaults.standard.string(forKey: key).flatMap(Appearance.init) ?? .system }
+    var id: String { rawValue }
+
+    @MainActor func apply() {
+        switch self {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
 private struct GeneralSettings: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
     let snapshot: Snapshot
 
     var body: some View {
@@ -38,6 +55,10 @@ private struct GeneralSettings: View {
                 }))
             } footer: {
                 FormNote("Totals and reports are shown in this currency. Accounts keep their own. Budget amounts are not converted.")
+            }
+            Section {
+                Picker("Appearance", selection: $appearance) { ForEach(Appearance.allCases) { Text($0.rawValue).tag($0) } }
+                    .onChange(of: appearance) { appearance.apply() }
             }
             Section("About") {
                 Text("Perhaps is a macOS port of the open source Maybe personal finance app, under the AGPLv3 license. It is not affiliated with or endorsed by Maybe Finance Inc.")
@@ -70,7 +91,7 @@ private struct CategorySettings: View {
                 .padding(.leading, category.parentID == nil ? 0 : 26)
             }
             BottomBar {
-                Button("New Category…") { editing = Category(name: "", colorHex: Category.palette[book.categories.count % Category.palette.count]) }
+                Button("New Category…") { editing = .new(in: book) }
                 if book.categories.isEmpty {
                     Button("Add the Default Categories") { model.perform("Add Categories") { book in for category in Category.defaults() { book.categories.put(category) } } }
                 }
@@ -86,15 +107,31 @@ private struct CategorySettings: View {
     }
 }
 
-private struct CategoryForm: View {
+extension Category {
+    /// A blank one, in the next color of the palette.
+    static func new(in book: Book, flow: Flow = .expense) -> Category {
+        Category(name: "", colorHex: palette[book.categories.count % palette.count], flow: flow)
+    }
+}
+
+struct CategoryForm: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let book: Book
-    @State var category: Category
+    @State private var category: Category
+    private let saved: () -> Void
+
+    init(book: Book, category: Category, saved: @escaping () -> Void = {}) {
+        self.book = book
+        self.saved = saved
+        _category = State(initialValue: category)
+    }
 
     var body: some View {
         SheetFrame(title: book.categories[category.id] == nil ? "New Category" : "Edit Category", action: "Save", canSubmit: !category.name.isEmpty, submit: {
-            if model.perform("Save Category", { try $0.saveCategory(category) }) { dismiss() }
+            guard model.perform("Save Category", { try $0.saveCategory(category) }) else { return }
+            saved()
+            dismiss()
         }) {
             Form {
                 TextField("Name", text: $category.name)
