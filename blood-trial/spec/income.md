@@ -50,13 +50,16 @@ The size is taken per line and then added. With a negative rate that differs fro
 everything = sum of the side's lines, dates start..end, both included
 for each category of the family, then the uncategorised bucket:
   total  = its own line + the lines of the categories whose parent it is
-  weight = 0 if total is 0, else double(total) / everything * 100
+  weight = 0 if total is 0, else sixteen_digits(double(total)) / everything * 100
 total = sum of the category totals, leaving out categories that have a parent (one that exists)
 ```
 
 The uncategorised bucket has no subcategories. The weight is a display percentage: Ruby turns the
-total into a double, reads that back as its shortest decimal, and divides to 32 digits. A total of
-more than 17 digits so can weigh a little over 100.
+total into a double and divides that by a BigDecimal. `BigDecimal#coerce` (bigdecimal 3.2.2) takes the
+double's shortest decimal text, which has up to 17 digits, and cuts it off after the sixteenth
+without rounding; the division then has at least 32 digits. So the only category there is can weigh
+99.9999999999999689 (`audit-rate-large`), and when the double is above the total, a little over 100
+(`rate-long`). `Money.new` does not cut a Float: it reads its text.
 
 ## Statistics, by interval
 
@@ -92,7 +95,8 @@ Saving checks, in this order, and reports all that fail:
 4. With a parent that exists: the same classification.
 
 Then a subcategory takes its parent's colour, whatever was given. All checks look at what is
-stored. A new category gets colour `#6172F3`, icon `shapes`, classification expense.
+stored. A new category gets colour `#6172F3`, icon `shapes`, classification expense. The
+classification is not checked: Rails saves any text there.
 
 `bootstrap!` creates those of the 14 defaults whose exact name the family does not have.
 `replace_and_destroy!` moves the category's transactions to the replacement or to none, deletes it
@@ -115,6 +119,9 @@ and its budget rows, and makes its subcategories top-level.
 - The order of `category_totals`: `family.categories.all` has no order. The oracle inserts into
   empty tables, where PostgreSQL returns insertion order.
 - The order of the rows of all three queries. Nothing depends on it; the fixtures sort them.
+- An entry without a date, which the model refuses and the table allows: it is in no period, its rate
+  is 1, and in the statistics all of them make one more interval. An account whose status is null is
+  left out of the totals and not of the statistics. Both were tried on Rails; there is no case.
 - A transaction with two entries would be counted four times (the totals query joins `entries` twice). Nothing
   prevents it in the schema. This is from reading the query; it has no case.
 
@@ -139,7 +146,10 @@ Each is reproduced unless the package README lists it as a difference. Case ids 
    (`change-parent-classification`), which then cannot be saved (`change-mixed-again`).
 5. **Colours drift**: a new colour on a parent does not reach its subcategories until they are saved.
 6. **A parent is not checked to be of the same family.** `parent_id` is a permitted parameter. The
-   subcategory's money then leaves the period total (`tree-foreign-parent`).
+   subcategory's money then leaves the period total (`tree-foreign-parent`), and is added to its
+   parent's in the statement of the other family's (`audit-tree-foreign-child`) if that has
+   transactions in it. Saving works as with any parent: its colour is taken and its classification
+   checked (`audit-save-parent-foreign`, `audit-save-parent-foreign-side`).
 7. **`categories.parent_id` has no foreign key.** A category whose parent is gone counts as
    top-level (`tree-dangling`) but `roots` and `Category::Group.for` leave it out.
 8. **Replacing a category by itself** deletes it and leaves its transactions uncategorised

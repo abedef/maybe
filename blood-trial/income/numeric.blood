@@ -106,13 +106,34 @@ priv fn shortest(x: f64) -> decimal.Decimal fails { std.Overflow } {
     }
 }
 
-/// `part` as a percentage of `whole`. Ruby turns the part into a double first, which matters from
-/// the seventeenth digit on, and then divides exactly. For display.
+/// `part` as a percentage of `whole`, for display. Ruby turns the part into a double first, takes
+/// back sixteen digits of it (`Float / BigDecimal`) and then divides exactly.
 priv fn weight(part: decimal.Decimal, whole: decimal.Decimal) -> decimal.Decimal fails { std.Overflow } {
     if part.is_zero() { return decimal.Decimal.ZERO }
-    shortest(part.to_f64())?.checked_mul(decimal.Decimal.ONE_HUNDRED)?.div_with(whole, .HalfAwayFromZero) catch {
+    sixteen_digits(part.to_f64())?.checked_mul(decimal.Decimal.ONE_HUNDRED)?.div_with(whole, .HalfAwayFromZero) catch {
         // The whole is a sum of sizes that has the part in it.
         std.DivByZero { .. } => fail std.Overflow {},
+        _ => ?,
+    }
+}
+
+/// What `BigDecimal#coerce` makes of the double `x`: its shortest decimal, which has up to 17
+/// digits, cut off (not rounded) after the sixteenth.
+priv fn sixteen_digits(x: f64) -> decimal.Decimal fails { std.Overflow } {
+    let shortest: str = ""
+    std.text.push_f64_shortest(mut shortest, x)
+    let text = std.bytes.of_str(shortest)
+    let digits: u64 = 0
+    for c in mut text {
+        // Only the exponent comes after the digits.
+        if c == 'e' { break }
+        if c == '.' || (c == '0' && digits == 0) { continue }
+        digits += 1
+        if digits > 16 { c = '0' }
+    }
+    decimal.Decimal.parse_bytes(text) catch {
+        // Only NaN and infinities, and no total is one.
+        std.Malformed { .. } => fail std.Overflow {},
         _ => ?,
     }
 }

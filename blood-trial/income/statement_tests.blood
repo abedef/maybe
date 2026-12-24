@@ -71,6 +71,20 @@ test "an average keeps as many of PostgreSQL's places as fit" {
     assert average(received)? == dec("8230452600823.033333333333333")?
 }
 
+test "an average of more than 9,999 totals has the places PostgreSQL gives it" {
+    // `SELECT avg(x)` over ten thousand times 1 and one 2 on PostgreSQL 16: 1.00009999000099990001.
+    // The count then takes two of its digit groups, which no fixture has intervals enough for.
+    let sums = [Sum { total: decimal.Decimal.ONE, places: 4, count: 1 } for _ in 0u64..10_000]
+    sums.push(Sum { total: decimal.Decimal.TWO, places: 4, count: 1 })
+    assert average(sums)? == dec("1.00009999000099990001")?
+}
+
+test "a weight has every digit a Decimal can hold, the last one rounded" {
+    // The fixtures compare 26 digits. Ruby has 66.666666666666666666666666666667.
+    assert weight(dec("2")?, dec("3")?)? == dec("66.666666666666666666666666667")?
+    assert weight(dec("1")?, dec("3")?)? == dec("33.333333333333333333333333333")?
+}
+
 test "an interval starts where date_trunc puts it" {
     let day = date("2024-08-31")?
     assert Interval.Day.start(day) == day

@@ -99,7 +99,11 @@ pub fn totals(transactions: [Transaction], currency: money.Code) -> Totals
 }
 
 /// Income and expenses of all time, of the transactions in active and draft accounts.
-pub fn Statement.totals(s: Statement) -> Totals needs { transfer.ExchangeRates } fails { std.Overflow } {
+pub fn Statement.totals(s: Statement) -> Totals
+    needs { transfer.ExchangeRates }
+    fails { std.Overflow }
+    ensures { r => !r.income.is_negative() && !r.expense.is_negative() && r.count <= s.transactions.len() }
+{
     let lines = sums_by<Line>(s.transactions, s.currency) { t => if t.status.is_visible() { .Some(line_of(t)) } else { .None } }?
     add_up(lines, s.currency)?
 }

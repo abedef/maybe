@@ -5,7 +5,7 @@ categories (`Category`) in Blood: income and expenses by category over a period,
 currency, and the median and average per month or week.
 
 Specification: `../spec/income.md`. Cases: `../fixtures/income.json` (22, from the Ruby tests) and
-`../fixtures/income_oracle.json` (400, from running the Rails code).
+`../fixtures/income_oracle.json` (741, from running the Rails code).
 
 ## Public API
 
@@ -59,7 +59,7 @@ which needs `balance.Calendar`. Nothing here reads the clock.
 ```sh
 bin/dx test                     # the whole gate, from the repository root
 cd blood-trial
-blood test income               # 27 tests
+blood test income               # 29 tests
 blood bench -k income
 ```
 
@@ -67,10 +67,12 @@ Regenerating the fixtures: see the end of `../spec/income.md`.
 
 ## Tests
 
-- `fixture_tests.blood` runs all 422 cases: 416 agree with Rails in every value (2,100 questions,
-  39,368 comparisons, both numbers pinned). Six are on the skip list. Each entry says what the case
-  does instead (refuses the currency, refuses the interval, gives another answer), and the test
-  fails if it stops doing that. An expected field nobody compares fails too, and an expected amount
+- `fixture_tests.blood` runs all 763 cases: 753 agree with Rails in every value (3,612 questions,
+  74,940 comparisons, both numbers pinned). Ten are on the skip list. Each entry says what the case
+  does instead (refuses the currency, refuses the interval, gives another answer, and then which
+  one), and the test fails if it stops doing exactly that. The 341 cases whose id starts with
+  `audit-` came from a second look at the port by someone who had not written it. An expected field
+  nobody compares fails too, and an expected amount
   is read with `parse_exact`, so one with too many digits cannot pass by being rounded.
 - `laws_tests.blood`: thirteen laws and `the generated families exercise the laws`. A category's
   total is the plain sum of its transactions and its subcategories'; over all time the period totals
@@ -81,9 +83,11 @@ Regenerating the fixtures: see the end of `../spec/income.md`.
   categories keeps a tree. They also held for 6,000 trials each from other seeds.
 - `statement_tests.blood`: what the rate service is asked, defaults, failures and payloads, digits
   past the 28th, and that a failed `replace_category` changes nothing.
-- Mutation check: 62 small changes to the library. Four survive and none can change a result: the
-  count of a sum of intervals is never read, and three are other ways to find the same PostgreSQL
-  digit group.
+- Mutation check: 136 small changes to the library. Five survive and none can change a result: three
+  are other ways to find the same PostgreSQL digit group, one lowers a floor that is never reached,
+  and one was written to change nothing.
+- Corrupting one expected value for each of the 64 kinds of field in the two files, one at a time,
+  fails the fixture tests every time.
 
 ## Differences from Ruby
 
@@ -97,16 +101,22 @@ Regenerating the fixtures: see the end of `../spec/income.md`.
    uses month and week.
 4. **A parent in another family** is not among the categories, so it looks like one that is gone and
    its subcategory counts as top-level; Ruby leaves it out of the total (`tree-foreign-parent`).
+   Saving under it keeps the category's own colour and does not compare classifications
+   (`audit-save-parent-foreign`, `audit-save-parent-foreign-side`). The other way round, a subcategory
+   of another family is not in its parent's total (`audit-tree-foreign-child`).
 5. **Number range.** PostgreSQL's `numeric` is unbounded, a `Decimal` has about 28 digits. More are
    rounded silently by `checked_mul` and `checked_add` (`digits-many`), and an average keeps as many
    of PostgreSQL's places as fit. With 4 places in the amount and 8 in the rate, that leaves 16
    digits before the point. A weight is compared to 26 digits.
-6. **Nulls.** `excluded` is a `bool`: pass `true` for null. A missing currency is `""`.
+6. **Nulls.** `excluded` is a `bool`: pass `true` for null. A missing currency is `""`, which would
+   find a rate from the empty code where Ruby's null finds none (`audit-code-null-and-empty-rate`).
+   There is no transaction without a date and no account without a status.
 7. **An id that is not in `categories`** is taken for another family's category, as Ruby does: it
    counts in the totals and in the weights' whole and appears in no category.
 8. **`replace_category`** knows categories by id and fails for one that is not there. Budget rows,
    which Ruby deletes with the category, are not part of a `Statement`.
-9. **Not ported:** `Category::Group`, the scopes, `Transaction#set_category!`, and the `_money`
+9. **A classification is income or expense.** Ruby saves any text.
+10. **Not ported:** `Category::Group`, the scopes, `Transaction#set_category!`, and the `_money`
    variants, which every figure already is.
 
 Kept on purpose, with a case each: the statistics' disabled accounts, a category that is its own
@@ -116,8 +126,10 @@ parent, a parent changing sides, and the others in the specification.
 
 Two, both private to `numeric.blood`. PostgreSQL finds a median in doubles, and Ruby puts a double
 into a weight; the last digits of both show it. The same steps are taken and the result goes
-straight back to a `Decimal` as its shortest text, which is what `Money.new` does with a Float in
-Ruby. The median is the only amount that passes through one. Averages and totals never do.
+straight back to a `Decimal`: for a median as its shortest text, which is what `Money.new` does with
+a Float in Ruby, and for a weight as the first sixteen digits of that, which is what `BigDecimal`
+does when it divides a Float. The median is the only amount that passes through one. Averages and
+totals never do.
 
 ## Blood features used
 
@@ -154,6 +166,6 @@ the VM, which refuses `ExchangeRates.Memory`; `verify` runs natively).
 | `blood lint income` | 0 findings. It first reported two structs that could be `Copy` and a clone in a loop of a test |
 | `blood lint --dead` | 3, all in `bench.blood` |
 | `blood map --smells income` | Highest complexity 12, `replace_category`. Public functions have no production caller yet |
-| `blood test --guard`, `--asan` | pass, all 27 |
+| `blood test --guard`, `--asan` | pass, all 29 |
 | `blood test --slowest 5` | The oracle fixture 116 ms, the rest under 100 ms |
 | `blood bench` | A family with 36,500 transactions and 40 categories: a month's total 0.08 ms, ten years of monthly statistics 3.9 ms |

@@ -8,18 +8,23 @@ namespace income
 @derive(Copy, Eq, Show)
 priv enum Instead { RefusesCurrency, RefusesInterval, Differs }
 
-/// A fixture case this port does not answer as Rails does, and why.
-priv struct Skip { id: str, instead: Instead, reason: str }
+/// A fixture case this port does not answer as Rails does, and why. For one that `Differs`, `said`
+/// is everything the comparison finds, so that it may differ in that way only.
+priv struct Skip { id: str, instead: Instead, reason: str, said: str = "" }
 
 /// A case may only be left out by listing it here, and it must still do what is said here.
 priv fn skipped_cases() -> Vec<Skip> {
     [
         Skip { id: "family-unknown-currency-period", instead: .RefusesCurrency, reason: "`money.Code` refuses an unknown currency; Ruby raises only when it makes a Money" },
-        Skip { id: "family-lowercase-currency", instead: .Differs, reason: "`money.Code` is in capitals, so a family in `usd` finds the rate into USD; Ruby finds none" },
+        Skip { id: "family-lowercase-currency", instead: .Differs, reason: "`money.Code` is in capitals, so a family in `usd` finds the rate into USD; Ruby finds none", said: "expense is 2, not 1" },
         Skip { id: "interval-decade", instead: .RefusesInterval, reason: "no interval above a year" },
         Skip { id: "interval-plural", instead: .RefusesInterval, reason: "PostgreSQL's other spellings are not read" },
-        Skip { id: "tree-foreign-parent", instead: .Differs, reason: "a parent in another family is not among the categories, so its subcategory counts as a parent; Ruby loads it" },
-        Skip { id: "digits-many", instead: .Differs, reason: "a `Decimal` has 28 digits and the total 38" },
+        Skip { id: "tree-foreign-parent", instead: .Differs, reason: "a parent in another family is not among the categories, so its subcategory counts as a parent; Ruby loads it", said: "expense from 1900-01-01 is 4, not 1" },
+        Skip { id: "digits-many", instead: .Differs, reason: "a `Decimal` has 28 digits and the total 38", said: "expense is 1234567890123456.7888765432110, not 1234567890123456.7888765432109876543211" },
+        Skip { id: "audit-code-null-and-empty-rate", instead: .Differs, reason: "a missing currency is an empty one here, and can find a rate from the empty code", said: "expense is 15, not 5" },
+        Skip { id: "audit-tree-foreign-child", instead: .Differs, reason: "a subcategory in another family is not among the categories, so its money is not in its parent's total", said: "expense from 1900-01-01 is 1, not 3; expense from 1900-01-01 a is 1, not 3; expense from 1900-01-01 a weighs 33.333333333333333333333333333, not 100" },
+        Skip { id: "audit-save-parent-foreign", instead: .Differs, reason: "a parent in another family is not among the stored categories, so its colour is not taken", said: "color is `#4da568`" },
+        Skip { id: "audit-save-parent-foreign-side", instead: .Differs, reason: "the same, and its classification is not checked", said: "it was saved" },
     ]
 }
 
@@ -298,6 +303,7 @@ priv fn check_save(mut k: Check, c: std.json.Value) fails { BadFixture } {
         },
         .Err(problem) => {
             if want.get_view("message").is_none() { return note(mut k, false, "it was refused: ${problem.message()}") }
+            note_fields(mut k, want, 1)
             note_text(mut k, problem.message(), want, "message")?
         },
     }
@@ -309,6 +315,7 @@ priv fn check_bootstrap(mut k: Check, c: std.json.Value) fails { BadFixture } {
     note(mut k, got.len() == added.len(), "${got.len()} defaults are missing")
     for i in 0..std.num.min(got.len(), added.len()) {
         let want = item(added, i)?
+        note_fields(mut k, want, 4)
         note_text(mut k, got[i].name, want, "name")?
         note_text(mut k, got[i].color, want, "color")?
         note_text(mut k, got[i].icon, want, "icon")?
@@ -320,6 +327,7 @@ priv fn check_replace(mut k: Check, c: std.json.Value) fails { BadFixture, Unkno
     let s = Statement { currency: money.DEFAULT_CURRENCY, categories: read_categories(c)?, transactions: read_transactions(c)? }
     s.replace_category(text(c, "remove")?, optional_text(c, "replacement"))?
     let want = member(c, "expected")?
+    note_fields(mut k, want, if want.get_view("categories").is_some() { 2 } else { 1 })
     if want.get_view("categories") is .Some(categories) {
         note(mut k, s.categories.len() == categories.len(), "${s.categories.len()} categories are left")
         for i in 0..std.num.min(s.categories.len(), categories.len()) {
@@ -342,17 +350,22 @@ priv fn note_list(mut k: Check, got: [str], want: std.json.Value, key: str) fail
 
 priv fn check_constants(mut k: Check, c: std.json.Value) fails { BadFixture } {
     let want = member(c, "expected")?
+    note_fields(mut k, want, 7)
     note_list(mut k, Category.COLORS, want, "colors")?
     note_list(mut k, Category.ICONS, want, "icons")?
+    let blank = Category { id: "", name: "" }
     let bucket = member(want, "uncategorized")?
+    note_fields(mut k, bucket, 4)
+    // It is a new category in all but these three.
+    note_text(mut k, blank.classification.to_str(), bucket, "classification")?
     note_text(mut k, UNCATEGORIZED_NAME, bucket, "name")?
     note_text(mut k, UNCATEGORIZED_COLOR, bucket, "color")?
     note_text(mut k, UNCATEGORIZED_ICON, bucket, "icon")?
     note_text(mut k, TRANSFER_COLOR, want, "transfer_color")?
     note_text(mut k, PAYMENT_COLOR, want, "payment_color")?
     note_text(mut k, TRADE_COLOR, want, "trade_color")?
-    let blank = Category { id: "", name: "" }
     let new = member(want, "blank")?
+    note_fields(mut k, new, 3)
     note_text(mut k, blank.color, new, "color")?
     note_text(mut k, blank.icon, new, "icon")?
     note_text(mut k, blank.classification.to_str(), new, "classification")?
@@ -420,6 +433,7 @@ priv fn run_fixture(name: str, layer_name: str) -> Tally needs { std.sys.Fs, std
                 }
                 std.test.assert_msg(instead == skips[at].instead, "$id does not do what the skip list says")
                 std.test.assert_msg(!(instead is .Differs) || !k.mismatches.is_empty(), "$id agrees with Rails: take it off the skip list")
+                std.test.assert_eq_str("$id difference", std.text.join(k.mismatches, "; "), skips[at].said)
                 tally.skipped += 1
                 continue
             }
@@ -436,12 +450,12 @@ priv fn run_fixture(name: str, layer_name: str) -> Tally needs { std.sys.Fs, std
 
 test "fixture: the 22 cases from the Ruby tests pass" {
     provide { std.sys.SystemFs } {
-        assert run_fixture("income.json", "test")? == Tally { statements: 19, saves: 1, replacements: 2, asks: 23, values: 66 }
+        assert run_fixture("income.json", "test")? == Tally { statements: 19, saves: 1, replacements: 2, asks: 23, values: 69 }
     }
 }
 
-test "fixture: the 400 cases from running the Rails code pass, but for the six on the skip list" {
+test "fixture: the 741 cases from running the Rails code pass, but for the ten on the skip list" {
     provide { std.sys.SystemFs } {
-        assert run_fixture("income_oracle.json", "oracle")? == Tally { statements: 348, saves: 38, bootstraps: 5, replacements: 8, constants: 1, skipped: 6, asks: 2077, values: 39302 }
+        assert run_fixture("income_oracle.json", "oracle")? == Tally { statements: 618, saves: 98, bootstraps: 7, replacements: 17, constants: 1, skipped: 10, asks: 3589, values: 74871 }
     }
 }

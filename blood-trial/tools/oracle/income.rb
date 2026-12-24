@@ -16,6 +16,8 @@ class IncomeOracle
   TODAY = Date.new(2026, 6, 15)
   FIXTURES = Rails.root.join("blood-trial/fixtures")
   SCRIPT = "tools/oracle/income.rb"
+  # The id a parent has that is not (or no longer) in the table.
+  GONE = "ffffffff-0000-4000-8000-000000000000"
 
   def initialize
     ExchangeRate.define_singleton_method(:provider) { nil }
@@ -48,18 +50,19 @@ class IncomeOracle
     @family.update_columns(currency: c["currency"]) if c["currency"]
     others = nil
     @ids = {}
+    @names = {}
     (c["categories"] || []).each_with_index { |k, i| @ids[k["id"]] = format("00000000-0000-4000-8000-%012x", i + 1) }
     # Rows no check has seen, as they may be in the database: some cases want ones that the model refuses.
     (c["categories"] || []).each_with_index do |k, i|
       family = k["foreign"] ? (others ||= Family.create!(name: "Others")) : @family
-      parent = k["parent"] && (@ids[k["parent"]] || "ffffffff-0000-4000-8000-000000000000")
+      parent = k["parent"] && parent_id(k["parent"])
       sql(<<~SQL)
         INSERT INTO categories (id, name, color, family_id, parent_id, classification, lucide_icon, created_at, updated_at)
         VALUES (#{[ @ids[k["id"]], k["name"] || k["id"], k["color"] || "#6172F3", family.id, parent, k["classification"] || "expense", k["icon"] || "shapes" ].map { |v| quote(v) }.join(", ")},
                 now() + interval '#{i} seconds', now())
       SQL
     end
-    @names = @ids.invert
+    @names.merge!(@ids.invert)
     # The rate's own text, so that PostgreSQL keeps as many places as the case writes.
     (c["exchange_rates"] || []).each do |r|
       sql("INSERT INTO exchange_rates (from_currency, to_currency, date, rate, created_at, updated_at) VALUES (#{[ r["from"], r["to"], r["date"] ].map { |v| quote(v) }.join(", ")}, #{r["rate"]}, now(), now())")
@@ -76,6 +79,10 @@ class IncomeOracle
       entry.save!(validate: false) # a missing currency is refused by the model, not by the table
       transaction
     end
+  end
+
+  def parent_id(name)
+    @ids[name] || GONE.tap { |id| @names[id] = name }
   end
 
   # --- what is asked of a statement --------------------------------------------
@@ -126,7 +133,7 @@ class IncomeOracle
   def answer_save(c)
     s = c["save"]
     category = @ids[s["id"]] ? @family.categories.find(@ids[s["id"]]) : @family.categories.new
-    category.assign_attributes(name: s["name"], color: s["color"], lucide_icon: s["icon"], classification: s["classification"], parent_id: s["parent"] && @ids[s["parent"]])
+    category.assign_attributes(name: s["name"], color: s["color"], lucide_icon: s["icon"], classification: s["classification"], parent_id: s["parent"] && parent_id(s["parent"]))
     category.save!
     { "saved" => attributes(category.reload) }
   rescue ActiveRecord::RecordInvalid => e
@@ -373,10 +380,180 @@ class IncomeOracle
     end
   end
 
+  # --- cases added when the port was audited ----------------------------------------
+
+  STATISTICS = [ { ask: "statistics", interval: "month" } ].freeze
+
+  # One transaction a month, from January 2024 on.
+  def months(amounts, category = "food", currency = "USD") = amounts.each_with_index.map { |a, i| t((Date.new(2024, 1, 31) >> i).to_s, a, category, currency) }
+
+  # The same amounts spent and received.
+  def both_sides(id, name, amounts, **rest)
+    st "audit-#{id}", name, months(amounts), categories: TREE, asks: STATISTICS, **rest
+    st "audit-#{id}-income", "#{name}, received", months(amounts.map { |a| "-#{a}" }, "salary"), categories: TREE, asks: STATISTICS, **rest
+  end
+
+  def audit_statements
+    # An average that ends exactly halfway is rounded away from zero.
+    big = "100000000000000"
+    { 2 => "0001", 4 => "0002", 8 => "0004", 16 => "0008", 20 => "0010" }.each do |count, last|
+      both_sides "tie-#{count}", "#{count} months whose average ends halfway", [ "#{big}.#{last}" ] + [ big ] * (count - 1)
+    end
+    both_sides "tie-below", "an average just below halfway", [ "#{big}.0003" ] + [ big ] * 7
+    st "audit-tie-rate", "an average that ends halfway after the twelfth place", months([ "900000000000.0001" ], "food", "EUR") + [ t("2024-02-01", "900000000000", "food") ],
+      categories: TREE, asks: STATISTICS, exchange_rates: [ x("EUR", "USD", "2024-01-31", "1.00000001") ]
+    # Around the places PostgreSQL gives an average: first digit groups that are equal, one less, one more.
+    { "equal" => %w[10000 10000 10001], "below" => %w[10000 9999 9999], "above" => %w[10000 10000 20001], "equal-twelve" => %w[10000] * 11 + %w[10005], "thirteen" => %w[1] * 12 + %w[2],
+      "tiny-equal" => %w[0.0001 0.0001 0.0001], "tiny-seven" => %w[0.0001] * 6 + %w[0.0002], "wide" => %w[999999999999999.9999 0.0001 0.0001], "full" => %w[999999999999999.9999] * 3, "zeros" => %w[0 0 0], "zero-and-more" => %w[0 0 0.0001] }.each do |id, amounts|
+      both_sides "group-#{id}", "months of #{amounts.tally.map { |a, n| "#{n} x #{a}" }.join(", ")}", amounts
+    end
+    # Halfway between two doubles.
+    { "tenths" => %w[0.1 0.7], "thirds" => %w[33.3333 66.6667], "cents" => %w[1.13 1.19], "descending" => %w[9.9 7.7 5.5 3.3], "far" => %w[0.0001 999999999999999.9999], "last-digit" => %w[999999999999999.9998 999999999999999.9999], "six" => %w[6.06 1.01 5.05 2.02 4.04 3.03], "same" => %w[8.88 8.88 8.88 8.88] }.each do |id, amounts|
+      both_sides "median-#{id}", "months of #{amounts.join(", ")}", amounts
+    end
+    st "audit-median-across-zero", "sums on both sides of zero, from a negative rate", months(%w[10 20], "food") + [ t("2024-03-31", "50", "food", "EUR"), t("2024-04-30", "7", "food", "EUR") ],
+      categories: TREE, exchange_rates: [ x("EUR", "USD", "2024-03-31", "-1.1"), x("EUR", "USD", "2024-04-30", "-0.3") ]
+    st "audit-median-negative", "sums that are mostly below zero on the expense side", months(%w[1 2 3], "food", "EUR") + [ t("2024-05-01", "1", "food") ],
+      categories: TREE, exchange_rates: %w[2024-01-31 2024-02-29 2024-03-31].map { |d| x("EUR", "USD", d, "-2.5") }
+
+    # Days.
+    every = %w[day week month quarter year]
+    days = ->(id, name, dates) { st "audit-days-#{id}", name, dates.each_with_index.map { |d, i| t(d, (3**i).to_s, i.odd? ? "food" : nil) }, categories: TREE, asks: everything(intervals: every) }
+    days.("week-53", "a week that has days of two years, and a 53rd week", %w[2020-12-27 2020-12-28 2020-12-31 2021-01-01 2021-01-03 2021-01-04])
+    days.("centuries", "February in years that divide by 100", %w[1900-02-28 1900-03-01 2000-02-28 2000-02-29 2000-03-01 2100-02-28 2100-03-01])
+    days.("month-ends", "the last day of every month of 2025 and the first of the next", (1..12).flat_map { |m| [ Date.new(2025, m, -1), Date.new(2025, m, -1) + 1 ] }.map(&:to_s))
+    days.("weekdays", "every day of two weeks", (0..13).map { |n| (Date.new(2024, 2, 26) + n).to_s })
+    [ [ "first-years", %w[0001-01-01 0001-01-07 0001-01-08 0001-12-31 0002-01-01] ], [ "last-year", %w[9999-01-01 9999-09-30 9999-10-01 9999-12-31] ], [ "long-ago", %w[1600-02-28 1600-03-01 1752-09-02 1752-09-14 1899-12-31] ] ].each do |id, dates|
+      st "audit-days-#{id}", "dates from #{dates.first} to #{dates.last}", dates.each_with_index.map { |d, i| t(d, (3**i).to_s) }, asks: everything(intervals: every, periods: [ { start: dates[1], end: dates[-2] }, { start: dates[0], end: dates[0] } ])
+    end
+    leap = %w[2024-02-28 2024-02-29 2024-03-01 2023-12-31 2024-01-01].each_with_index.map { |d, i| t(d, (10**i).to_s, "groceries") }
+    st "audit-period-leap", "periods that start or end on a leap day or at new year", leap, categories: TREE,
+      asks: everything(periods: [ %w[2024-02-29 2024-02-29], %w[2024-02-28 2024-02-29], %w[2024-02-29 2024-03-01], %w[2023-12-31 2023-12-31], %w[2024-01-01 2024-02-28], %w[2022-01-01 2023-12-30] ].map { |s, e| { start: s, end: e } })
+
+    # Every kind, account status and value of `excluded` together; no two amounts add up to a third.
+    mixed = Transaction.kinds.keys.product(%w[active draft disabled pending_deletion], [ false, true, nil ]).each_with_index.map do |(kind, status, excluded), i|
+      t((Date.new(2025, 1, 1) + i * 9).to_s, "#{i.odd? ? "-" : ""}#{1000 + i * i}.#{format("%02d", i)}", %w[food groceries salary bonus][i % 4], kind: kind, status: status, excluded: excluded)
+    end
+    st "audit-every-flag", "every kind, status and exclusion", mixed, categories: TREE, asks: everything(intervals: %w[month year], periods: [ ALL, { start: "2025-03-01", end: "2026-02-28" } ])
+    st "audit-all-excluded", "nothing left to count", [ t("2026-06-01", "10", "food", excluded: true), t("2026-06-01", "-10", "salary", kind: "one_time"), t("2026-06-01", "5", nil, excluded: nil) ], categories: TREE
+    st "audit-hidden-only", "nothing in a visible account", [ t("2026-06-01", "10", "food", status: "disabled"), t("2026-06-01", "-10", "salary", status: "pending_deletion") ], categories: TREE
+
+    # Currencies and rates.
+    day = "2026-06-01"
+    codes = [ "EUR", "eur", "Eur", "EUR ", " EUR", "", "%", "_UR", "E%", "EURO", nil ]
+    st "audit-codes", "only the code that is the same letter for letter has a rate", codes.each_with_index.map { |c, i| t(day, (7**i).to_s, "food", c) }, categories: TREE, exchange_rates: [ x("EUR", "USD", day, "2"), x("EUR", "usd", day, "100"), x("EUR", "US", day, "1000") ]
+    st "audit-code-empty", "an empty code can have a rate", [ t(day, "5", "food", "") ], categories: TREE, exchange_rates: [ x("", "USD", day, "3") ]
+    st "audit-code-null-and-empty-rate", "a missing code finds no rate, not even that of the empty code", [ t(day, "5", "food", nil) ], categories: TREE, exchange_rates: [ x("", "USD", day, "3") ], asks: [ { ask: "totals" } ]
+    st "audit-code-quote", "codes with a quote and a backslash", [ t(day, "5", "food", "A'B"), t(day, "7", "food", "A\\B") ], categories: TREE, exchange_rates: [ x("A'B", "USD", day, "3"), x("A\\B", "USD", day, "11") ]
+    st "audit-neighbours", "the rates of the days before and after are not used", [ t("2026-06-02", "10", "food", "EUR"), t("2026-06-03", "100", "food", "EUR"), t("2026-06-04", "1000", "food", "EUR") ], categories: TREE, exchange_rates: [ x("EUR", "USD", "2026-06-01", "2"), x("EUR", "USD", "2026-06-03", "3"), x("EUR", "USD", "2026-06-05", "5") ]
+    st "audit-many-currencies", "four currencies on one day", %w[EUR GBP JPY CHF USD].each_with_index.map { |c, i| t(day, (10.0**i / 8).to_s, %w[food rent][i % 2], c) }, categories: TREE, exchange_rates: [ x("EUR", "USD", day, "1.0823"), x("GBP", "USD", day, "1.27125"), x("JPY", "USD", day, "0.006372"), x("GBP", "EUR", day, "9"), x("USD", "EUR", day, "9"), x("USD", "GBP", day, "9") ]
+    st "audit-rate-all-zero", "a rate of zero leaves counted transactions and no money", [ t(day, "10", "food", "EUR"), t(day, "-10", "salary", "EUR") ], categories: TREE, exchange_rates: [ x("EUR", "USD", day, "0") ]
+    st "audit-rate-zero-places", "a rate of zero with many places", months(%w[0 0], "food", "EUR") + [ t("2024-03-01", "1", "food") ], categories: TREE, exchange_rates: [ x("EUR", "USD", "2024-01-31", "0.00000000") ]
+    st "audit-rate-negative-income", "a negative rate does not move an amount to the other side", [ t(day, "-10", "salary", "EUR"), t(day, "10", "food", "EUR"), t(day, "-3", "bonus"), t(day, "4", "groceries") ], categories: TREE, exchange_rates: [ x("EUR", "USD", day, "-2") ]
+    st "audit-rate-small", "the smallest amount at a small rate", [ t(day, "0.0001", "food", "EUR"), t(day, "0.0002", "rent", "EUR") ], categories: TREE, exchange_rates: [ x("EUR", "USD", day, "0.0000000001") ]
+    st "audit-rate-large", "a small amount at a large rate", [ t(day, "0.0001", "food", "BTC"), t(day, "-1.2345", "salary", "BTC") ], categories: TREE, exchange_rates: [ x("BTC", "USD", day, "104231.98765432") ]
+    st "audit-rate-28-digits", "a product of 28 digits", [ t(day, "9999999999.9999", "food", "EUR") ], categories: TREE, exchange_rates: [ x("EUR", "USD", day, "1.0123456789") ]
+    st "audit-smallest-weight", "the smallest amount next to the largest", [ t(day, "0.0001", "food"), t(day, "999999999999999.9999", "rent"), t(day, "0.0001") ], categories: TREE
+    st "audit-largest-weight", "a total of 19 digits as a double", [ t(day, "999999999999999.9999", "groceries"), t(day, "123456789012345.6789", "dining") ], categories: TREE
+    st "audit-weight-sevenths", "seven equal parts", %w[food groceries dining rent salary bonus].push(nil).map { |c| t(day, "0.01", c) }, categories: TREE
+    # Ruby keeps sixteen of the seventeen digits a double may need.
+    { "below-one" => [ "0.0123", "1.0823456789012345" ], "tiny" => [ "0.0001", "0.00123456789012345678" ], "huge" => [ "123456789012345.6789", "157.345" ] }.each do |id, (amount, rate)|
+      st "audit-weight-digits-#{id}", "a weight whose double has seventeen digits: #{amount} at #{rate}", [ t(day, amount, "food", "EUR"), t(day, amount, "rent", "GBP"), t(day, "-#{amount}", "salary", "EUR") ],
+        categories: TREE, exchange_rates: [ x("EUR", "USD", day, rate), x("GBP", "USD", day, "0.5") ]
+    end
+    st "audit-pennies", "three hundred amounts of 0.1", Array.new(300) { |i| t((Date.new(2026, 6, 1) + i % 30).to_s, "0.1", "food") }, categories: TREE
+
+    # Trees.
+    st "audit-tree-circle", "two categories that are each other's parent", [ t(day, "1", "a"), t(day, "2", "b"), t(day, "4", "c") ], categories: [ k("a", "b"), k("b", "a"), k("c") ]
+    st "audit-tree-child-first", "a subcategory listed before its parent", [ t(day, "1", "a"), t(day, "2", "b"), t(day, "4", "c") ], categories: [ k("b", "a"), k("c", "a"), k("a") ]
+    st "audit-tree-under-own-parent", "a subcategory of a category that is its own parent", [ t(day, "1", "a"), t(day, "2", "b") ], categories: [ k("a", "a"), k("b", "a") ]
+    st "audit-tree-two-dangling", "two categories whose parent is gone", [ t(day, "1", "a"), t(day, "2", "b"), t(day, "4", "c") ], categories: [ k("a", "gone"), k("b", "gone"), k("c") ]
+    st "audit-tree-foreign-both", "money without a category next to money in another family's", [ t(day, "1"), t(day, "2", "b"), t(day, "4", "a") ], categories: [ k("a"), k("b", foreign: true) ],
+      asks: everything + [ nil, "b", "a" ].flat_map { |c| %w[median average].map { |ask| { ask: ask, classification: "expense", interval: "month", category: c } } }
+    st "audit-tree-foreign-child", "a subcategory in another family adds to its parent in this one", [ t(day, "1", "a"), t(day, "2", "b") ], categories: [ k("a"), k("b", "a", foreign: true) ], asks: [ { ask: "period", classification: "expense", **ALL } ]
+    wide = (1..40).map { |n| k("k#{n}", n > 8 ? "k#{n % 8 + 1}" : nil, n.even? ? "income" : "expense", name: "Category #{n}%_") }
+    st "audit-tree-wide", "forty categories", (1..40).flat_map { |n| [ t(day, "#{n}.25", "k#{n}"), t(day, "-#{n}.5", "k#{41 - n}") ] }, categories: wide
+  end
+
+  def audit_random
+    180.times do |i|
+      r = Random.new(77_000 + i)
+      categories = %w[a b c d e f g].first(r.rand(1..7)).map { |id| k(id, nil, %w[income expense].sample(random: r)) }
+      # Any parent at all, itself and a missing one included: the tables allow it.
+      categories.each { |c| c[:parent] = (categories.map { |o| o[:id] } + [ "gone" ]).sample(random: r) if r.rand(3).zero? }
+      # Another family's category, with no ties to this family's: those have cases of their own.
+      categories.last.merge!(foreign: true, parent: nil) if r.rand(4).zero? && categories.none? { |c| c[:parent] == categories.last[:id] }
+      ends = [ Date.new(2024, 2, 27), Date.new(2024, 12, 29), Date.new(2025, 3, 30), Date.new(2025, 6, 29), Date.new(2025, 9, 29), Date.new(2026, 1, 30) ]
+      amounts = [ "0", "0.0001", "0.0005", "0.05", "1", "2.5", "10", "33.3333", "66.6667", "99.99", "1234.5678", "9999", "10000", "10000.0001", "87654321.1234" ]
+      transactions = Array.new(r.rand(2..24)) do
+        amount = amounts.sample(random: r)
+        row = t((ends.sample(random: r) + r.rand(0..4)).to_s, r.rand(2).zero? ? "-#{amount}" : amount, (categories.map { |c| c[:id] } + [ nil ]).sample(random: r), [ "USD", "EUR", "eur", "GBP", nil ].sample(random: r))
+        row[:kind] = Transaction.kinds.keys.sample(random: r) if r.rand(5).zero?
+        row[:excluded] = [ true, nil ].sample(random: r) if r.rand(8).zero?
+        row[:status] = %w[draft disabled pending_deletion].sample(random: r) if r.rand(5).zero?
+        row
+      end
+      currency = %w[USD EUR JPY].sample(random: r)
+      rates = transactions.map { |z| [ z[:currency], z[:date] ] }.uniq.reject { |from, _| from.nil? }.select { r.rand < 0.7 }
+        .map { |from, date| x(from, currency, date, [ "-1", "-0.75", "0", "0.5", "1", "1.10", "1.08235", "0.0063721", "3", "157.345000" ].sample(random: r)) }
+      from = ends.sample(random: r) + r.rand(0..4)
+      st format("audit-random-%03d", i), "generated statement #{i} of the audit", transactions, currency: currency, categories: categories, exchange_rates: rates,
+        asks: everything(intervals: %w[day week month quarter year].sample(2, random: r), periods: [ ALL, { start: from.to_s, end: (from + r.rand(0..200)).to_s } ])
+    end
+  end
+
+  def audit_categories
+    good = { name: "New", color: "#4da568", icon: "pill", classification: "expense", parent: nil }
+    tree = [ k("food", color: "#eb5429"), k("groceries", "food", color: "#eb5429"), k("rent", color: "#db5a54"), k("pay", nil, "income", color: "#e99537") ]
+    save = ->(id, name, change, existing = tree) { add "audit-save-#{id}", name, "save", categories: existing, save: { id: "new", **good, **change } }
+    # What is a space and what only looks like one.
+    [ 0x09, 0x0b, 0x0c, 0x0d, 0x1c, 0x1f, 0x20, 0x7f, 0x85, 0xa0, 0xad, 0x1680, 0x180e, 0x2000, 0x2007, 0x200a, 0x200b, 0x200d, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x2800, 0x3000, 0x3164, 0xfeff ].each do |code|
+      save.(format("space-%04x", code), format("a name of the character U+%04X alone", code), { name: [ code ].pack("U") })
+    end
+    save.("space-around", "a name with spaces around it is kept as it is", { name: " New\t" })
+    save.("space-color", "a colour of a no-break space", { color: "\u00a0" })
+    save.("space-icon", "an icon of a zero-width space", { icon: "\u200b" })
+    # Names are compared letter for letter.
+    names = [ k("percent", name: "100%"), k("under", name: "a_c"), k("quote", name: "O'Brien"), k("back", name: "a\\b"), k("accent", name: "Caf\u00e9"), k("sharp", name: "Stra\u00dfe"), k("smile", name: "\u{1f600}") ]
+    { "percent" => "100%", "percent-other" => "100", "percent-pattern" => "1%", "underscore" => "a_c", "underscore-pattern" => "abc", "quote" => "O'Brien", "backslash" => "a\\b", "backslash-two" => "a\\\\b", "accent" => "Caf\u00e9", "accent-apart" => "Cafe\u0301", "accent-none" => "Cafe",
+      "accent-capital" => "CAF\u00c9", "sharp-s" => "Strasse", "emoji" => "\u{1f600}", "emoji-other" => "\u{1f601}", "newline" => "100%\n", "long" => "x" * 300 }.each do |id, name|
+      save.("name-#{id}", "the name #{name[0, 20].inspect} next to names with odd characters", { name: name }, names)
+    end
+    save.("parent-gone", "a parent that is not there", { parent: "gone" })
+    save.("parent-foreign", "a parent in another family gives its colour", { parent: "theirs" }, [ k("theirs", foreign: true, color: "#61c9ea") ])
+    save.("parent-foreign-side", "a parent in another family, of the other classification", { parent: "theirs" }, [ k("theirs", nil, "income", foreign: true) ])
+    save.("parent-own-parent", "a parent that is its own parent", { parent: "a" }, [ k("a", "a") ])
+    change = ->(id, name, target, changes, existing) do
+      now = existing.find { |c| c[:id] == target }
+      add "audit-change-#{id}", name, "save", categories: existing, save: { id: target, name: now[:name] || target, color: now[:color] || "#6172F3", icon: "shapes", classification: now[:classification], parent: now[:parent], **changes }
+    end
+    change.("dangling", "saving a category whose parent is gone keeps its colour", "b", { color: "#61c9ea" }, [ k("a"), k("b", "gone") ])
+    change.("dangling-parent", "a category whose parent is gone may get subcategories", "b", { parent: "a", classification: "income" }, [ k("a", "gone", "income", color: "#61c9ea"), k("b") ])
+    change.("same-name-stored", "saving one of two that have the same name", "a", {}, [ k("a", name: "Twin"), k("b", name: "Twin") ])
+    change.("to-own-name", "the name it has is not taken", "a", { color: "#61c9ea" }, [ k("a", name: "Only"), k("b") ])
+    change.("circle", "saving a category that is its own parent's parent", "a", {}, [ k("a", "b"), k("b", "a") ])
+    change.("own-parent-move", "a category that is its own parent, and so has a subcategory, under another", "a", { parent: "b" }, [ k("a", "a"), k("b") ])
+    change.("own-parent-detach", "a category that is its own parent to the top level", "a", { parent: nil }, [ k("a", "a"), k("b") ])
+    change.("move-with-children-side", "a category with subcategories under one of the other classification, name taken", "a", { parent: "p", name: "p" }, [ k("a"), k("b", "a"), k("p", nil, "income") ])
+    change.("both-sides", "a subcategory and its classification move together", "groceries", { parent: "pay", classification: "income" }, tree)
+
+    add "audit-bootstrap-near", "names that are nearly those of defaults", "bootstrap", categories: [ k("a", name: "Income "), k("b", name: "FEES"), k("c", name: "Food and Drink"), k("d", name: "Rent & Utilities"), k("e", name: "Home%") ]
+    add "audit-bootstrap-twice", "a default that is there twice, and one as a subcategory of the other side", "bootstrap", categories: [ k("a", name: "Fees"), k("b", name: "Fees"), k("c", nil, "income", name: "Shopping") ]
+
+    odd = [ k("a"), k("b", "a"), k("c", "a"), k("d", "b"), k("own", "own"), k("lost", "gone") ]
+    held = [ "a", "b", "c", "d", "own", "lost", nil, "a" ].each_with_index.map { |c, i| t("2026-06-01", (i + 1).to_s, c, status: i.odd? ? "disabled" : "active", kind: i == 7 ? "one_time" : "standard", excluded: i == 2) }
+    [ [ "a", "b" ], [ "a", nil ], [ "b", "a" ], [ "b", "d" ], [ "own", nil ], [ "own", "a" ], [ "own", "own" ], [ "lost", "a" ], [ "d", "lost" ] ].each do |from, to|
+      add "audit-replace-#{from}-#{to || "nothing"}", "#{from} replaced by #{to || "nothing"} in a tree with every oddity", "replace", categories: odd, transactions: held, remove: from, replacement: to
+    end
+  end
+
   def write
     chosen
     random_statements
     categories
+    audit_statements
+    audit_random
+    audit_categories
     header = {
       "schema_version" => 1,
       "layer" => "oracle",
