@@ -84,7 +84,7 @@ test "login through the desk, a session check on every call, and logout" {
 }
 
 test "the generated client gets the server's own typed errors" {
-    provide { sql.sqlite.Memory, Ledger.Sql, LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql, LedgerApi.Serve, LedgerApi.App, http.Call.Loopback } {
         prepare()?
         seed("owner", "")?
         provide { Ledger.Remote(LedgerApi.Client { base: "http://local" }) } {

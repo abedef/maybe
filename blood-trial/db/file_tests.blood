@@ -26,7 +26,7 @@ test "everything is still there after the file is closed and opened again" {
 }
 
 test "columns hold whole ten-thousandths and day numbers, positive for money in" {
-    provide { sql.sqlite.Memory, Sqlite } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Sqlite } {
         prepare()?
         ledger.Ledger.create_account(opening("Card", .CreditCard, "12.34", "1970-01-02"))?
         ledger.Ledger.add_transaction(moving(1, "1970-01-11", "Refund", .Inflow, "0.5"))?
@@ -39,7 +39,7 @@ test "columns hold whole ten-thousandths and day numbers, positive for money in"
 }
 
 test "the tables refuse what the ledger would never write" {
-    provide { sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         prepare()?
         for bad in [
             "INSERT INTO accounts VALUES (1, 'A', 'cash', 'USD', 0, 0)",
@@ -55,7 +55,7 @@ test "the tables refuse what the ledger would never write" {
 }
 
 test "an unreadable ledger is refused as unavailable, not shown as empty" {
-    provide { sql.sqlite.Memory, Sqlite } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Sqlite } {
         let missing = try ledger.Ledger.overview()
         assert missing.err() is .Some(ledger.Refusal.Unavailable { .. })
         prepare()?

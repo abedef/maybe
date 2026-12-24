@@ -71,7 +71,7 @@ test "contract: the ledger in memory" {
 }
 
 test "contract: the ledger in SQLite" {
-    provide { sql.sqlite.Memory, Sqlite } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Sqlite } {
         prepare()?
         check_ledger()?
     }
@@ -99,7 +99,7 @@ priv fn replies(seed: u64) -> (Vec<ledger.Reply>, i64) needs { ledger.Ledger } {
 test "contract: both ledgers answer generated work alike, and the balance is the plain sum" {
     for seed in 0u64..40 {
         let memory = provide { ledger.Ledger.Memory(ledger.Book {}) } { replies(seed) }
-        let file = provide { sql.sqlite.Memory, Sqlite } {
+        let file = provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Sqlite } {
             prepare()?
             replies(seed)
         }

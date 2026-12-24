@@ -6,7 +6,7 @@ pub fn shop(date: str, amount: str, category: str = "Food") -> NewEntry fails { 
 }
 
 test "entries page newest first inside a date range, and the report adds exactly" {
-    provide { sql.sqlite.Memory, Ledger.Sql } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql } {
         assert prepare()? == 3
         seed("owner", "")?
         for (d, a) in [("2026-03-01", "-12.5000"), ("2026-03-09", "0.1"), ("2026-03-09", "0.2"), ("2026-04-02", "7")] {
@@ -26,7 +26,7 @@ test "entries page newest first inside a date range, and the report adds exactly
 }
 
 test "dates are inclusive, months end where the next begins, and accounts stay apart" {
-    provide { sql.sqlite.Memory, Ledger.Sql } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql } {
         prepare()?
         seed("owner", "")?
         for d in ["2026-02-28", "2026-03-01", "2026-03-31", "2026-04-01"] { Ledger.add_entry(1, shop(d, "1")?)? }
@@ -40,7 +40,7 @@ test "dates are inclusive, months end where the next begins, and accounts stay a
 }
 
 test "refusals are typed and leave nothing behind" {
-    provide { sql.sqlite.Memory, Ledger.Sql } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql } {
         prepare()?
         seed("owner", "")?
         assert (try Ledger.add_entry(9, shop("2026-03-01", "1")?)) == .Err(Error.UnknownAccount { account: 9 })
@@ -55,7 +55,7 @@ test "refusals are typed and leave nothing behind" {
 }
 
 test "totals past what an amount can hold are refused, not a crash" {
-    provide { sql.sqlite.Memory, Ledger.Sql } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql } {
         prepare()?
         seed("owner", "")?
         for c in ["A", "B"] { Ledger.add_entry(1, shop("2026-03-01", "922337203685477.5807", c)?)? }
@@ -66,7 +66,7 @@ test "totals past what an amount can hold are refused, not a crash" {
 }
 
 test "FULL sync comes back after the connection that had it is replaced" {
-    provide { sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         prepare()?
         // What `sql.sqlite` does when it opens a new writer after an I/O error.
         sql.sqlite.Sqlite.pragma_exec("synchronous = NORMAL")?
@@ -77,7 +77,7 @@ test "FULL sync comes back after the connection that had it is replaced" {
 }
 
 test "the database itself refuses to change or delete an entry" {
-    provide { sql.sqlite.Memory, Ledger.Sql } {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, Ledger.Sql } {
         prepare()?
         seed("owner", "")?
         Ledger.add_entry(1, shop("2026-03-01", "1")?)?
@@ -88,7 +88,7 @@ test "the database itself refuses to change or delete an entry" {
 }
 
 test "a file keeps its entries, its migrations and FULL sync across a reopen" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
         let dir = std.test.TempDir.with_prefix("serverproof")?
         defer std.test.TempDir.close_quiet(move dir)
         let path = std.path.join(dir.path(), "ledger.db")

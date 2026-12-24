@@ -55,7 +55,7 @@ test "generated sessions show what a count of cents says" {
     let today = day().to_number()
     for seed in 0u64..6 {
         let t = std.tape.fresh(seed)
-        provide { sql.sqlite.Memory, db.Sqlite } {
+        provide { std.sys.Clock.Fixed, sql.sqlite.Memory, db.Sqlite } {
             db.prepare()?
             let d = open_desk()
             let models: Vec<Model> = []

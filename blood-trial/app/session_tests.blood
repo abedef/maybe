@@ -81,7 +81,7 @@ test "a session survives closing the program" {
             seen
         }
         // The one file is the whole ledger: nothing is left beside it.
-        assert std.sys.Fs.read("$path-wal")?.is_empty()
+        assert std.sys.Fs.list(dir.path())?.len() == 1 && std.sys.Fs.exists(path)?
 
         let after = provide { sql.sqlite.Open(path, .{}), db.Sqlite } {
             assert db.prepare()? == 0

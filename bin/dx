@@ -230,7 +230,7 @@ cmd_skill() {
   local bin src dest="$ROOT/.claude/skills/blood"
   bin="$(command -v blood)" || die "blood is not installed"
   bin="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$bin")"
-  for src in "$(dirname "$bin")/../libexec/share/skill" "$(dirname "$bin")/../share/skill" "$HOME/.blood/share/skill"; do
+  for src in "$(dirname "$bin")/../libexec/share/skill" "$(dirname "$bin")/../share/skill" "$(dirname "$bin")/share/skill" "$HOME/.blood/share/skill"; do
     [ -f "$src/SKILL.md" ] && break
     src=""
   done

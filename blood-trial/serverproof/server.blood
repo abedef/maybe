@@ -66,14 +66,14 @@ priv fn make_private(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoEr
     std.sys.Fs.stat(dir)?.mode & 0o077 == 0
 }
 
-priv fn create(path: str, hash: str) needs { std.sys.Fs } fails { sql.Error } {
+priv fn create(path: str, hash: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
     provide { sql.sqlite.Open(path, .{}) } {
         serverproof.prepare()?
         serverproof.seed("owner", hash)?
     }
 }
 
-priv fn check(dir: str, names: bool) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs } {
+priv fn check(dir: str, names: bool) -> u8 needs { std.Log, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let path = serverproof.database_path(dir)
     try {
         // Only looks: opening would create a missing file and call it healthy.
