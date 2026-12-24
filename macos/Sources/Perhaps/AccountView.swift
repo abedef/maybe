@@ -235,11 +235,13 @@ private struct HoldingsList: View {
         Table(lines) {
             TableColumn("Holding") { line in
                 VStack(alignment: .leading) {
-                    Button(line.name) { showing = snapshot.book.securities[line.id] }.buttonStyle(.link).help("Show its trades")
+                    Button(line.name) { showing = snapshot.book.securities[line.id] }
+                        .buttonStyle(.link).multilineTextAlignment(.leading).help("Show its trades")
                     Text(line.detail).font(.caption).foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 3)
             }
+            .width(min: 140, ideal: 200)
             TableColumn("Weight") { Text(String(format: "%.1f%%", $0.weight)).monospacedDigit() }.width(60)
             TableColumn("Shares") { Text(AmountField.display($0.quantity)).monospacedDigit() }.width(min: 60, ideal: 80)
             TableColumn("Price") { Text(unitPrice($0.price, account.currency)).monospacedDigit() }.width(min: 80, ideal: 100)
