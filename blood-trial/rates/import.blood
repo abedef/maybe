@@ -85,6 +85,9 @@ pub const BUSY_RETRIES: u64 = 3
 /// `Rates` carries the day before it forward when asked. Doing it again changes nothing, unless the
 /// source has changed its mind. Manual rates are left alone.
 ///
+/// The days of every answered request are remembered (`Quotes.note_asked`), so a day the source had
+/// nothing for is not asked about again once it is older than `SETTLING_DAYS`, unless `refresh`.
+///
 /// A source that answers `Busy` is waited for and asked again, at most `BUSY_RETRIES` times for
 /// one request; then the import fails with that answer, keeping what it has stored. The wait is
 /// `std.sys.Clock.sleep`, so a test's clock does not really wait.
@@ -118,6 +121,7 @@ pub fn import(order: Order) -> Report needs { Source, Quotes, balance.Calendar, 
             let told = between_patiently(order.base, asked, from, end, mut report)?
             let fresh = [Quote { origin: .Fetched, ..q } for q in told if q.from == order.base && asked.contains(q.to) && q.day >= from && q.day <= end]
             report.saved = report.saved.plus(Quotes.put(fresh)?)
+            for code in asked { Quotes.note_asked(Pair.of(order.base, code), from, end)? }
             from = end + 1
         }
     }
@@ -151,12 +155,14 @@ priv struct Open { code: money.Code, days: Option<(i64, i64)> }
 
 priv fn unsettled(order: Order, code: money.Code, start: i64, last: i64, today: i64) -> Option<(i64, i64)> needs { Quotes } fails { Refusal } {
     let known: Set<i64> = Set.new()
+    let answered: Vec<Span> = []
     if !order.refresh {
         for q in Quotes.history(Pair.of(order.base, code), start, last)? { let _ = known.insert(q.day) }
+        answered = Quotes.asked(Pair.of(order.base, code))?
     }
     let days: Option<(i64, i64)> = .None
     for day in start..=last {
-        if known.contains(day) && day <= today - SETTLING_DAYS { continue }
+        if day <= today - SETTLING_DAYS && (known.contains(day) || answered.any({ s => s.first <= day && day <= s.last })) { continue }
         days = .Some(((days ?? (day, day)).0, day))
     }
     days

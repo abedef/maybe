@@ -88,11 +88,58 @@ priv fn check_history() needs { Quotes, money.Currencies, std.test.Asserts } fai
     }
 }
 
+/// `10..20 30..40`: the days a source was asked about.
+priv fn spans_told(pair: Pair) -> str needs { Quotes } fails { Refusal } {
+    std.text.join(["${s.first}..${s.last}" for s in Quotes.asked(pair)?], " ")
+}
+
+/// The store remembers which days a source was asked about, as the fewest spans that say it.
+priv fn check_asked() needs { Rates, Quotes, money.Currencies, std.test.Asserts } fails { Refusal } {
+    let (eur, usd, gbp, jpy) = (code("EUR"), code("USD"), code("GBP"), code("JPY"))
+    let pair = Pair.of(eur, usd)
+    assert spans_told(pair)? == ""
+    Quotes.note_asked(pair, 30, 40)?
+    Quotes.note_asked(Pair.of(usd, eur), 10, 20)?
+    Quotes.note_asked(pair, 22, 28)?
+    assert spans_told(pair)? == "10..20 22..28 30..40"
+    // Spans that touch become one. One inside another, or one that ends before it starts, adds nothing.
+    Quotes.note_asked(pair, 21, 21)?
+    assert spans_told(pair)? == "10..28 30..40"
+    Quotes.note_asked(pair, 12, 13)?
+    Quotes.note_asked(pair, 50, 49)?
+    Quotes.note_asked(pair, 30, 40)?
+    assert spans_told(pair)? == "10..28 30..40"
+    Quotes.note_asked(pair, 5, 35)?
+    assert spans_told(pair)? == "5..40"
+    Quotes.note_asked(pair, 41, 41)?
+    Quotes.note_asked(pair, 4, 4)?
+    Quotes.note_asked(pair, 60, 61)?
+    assert spans_told(pair)? == "4..41 60..61" && spans_told(Pair.of(eur, gbp))? == ""
+    // Only days a quote may have, and a refusal changes nothing.
+    for (first, last, bad) in [(FIRST_DAY - 1, 5i64, FIRST_DAY - 1), (5, LAST_DAY + 1, LAST_DAY + 1)] {
+        assert (try Quotes.note_asked(pair, first, last)).err() == .Some(Refusal.BadDay { day: bad })
+    }
+    assert spans_told(pair)? == "4..41 60..61"
+    Quotes.note_asked(Pair.of(eur, gbp), FIRST_DAY, LAST_DAY)?
+    assert spans_told(Pair.of(gbp, eur))? == "$FIRST_DAY..$LAST_DAY"
+
+    // Taking a typed rate back makes its day one that was never asked about. Nothing else does.
+    let _ = Quotes.put(quotes(["EUR/USD 20 1.5 !", "EUR/USD 4 1.5 !", "EUR/USD 41 1.5 !", "EUR/USD 30 1.5", "EUR/USD 50 1.5 !", "EUR/JPY 7 150 !"]))?
+    assert !Rates.forget(eur, usd, 30)? && !Rates.forget(eur, usd, 25)? && spans_told(pair)? == "4..41 60..61"
+    assert Rates.forget(usd, eur, 20)? && spans_told(pair)? == "4..19 21..41 60..61"
+    assert Rates.forget(eur, usd, 4)? && Rates.forget(eur, usd, 41)? && Rates.forget(eur, usd, 50)? && spans_told(pair)? == "5..19 21..40 60..61"
+    Quotes.note_asked(Pair.of(eur, jpy), 7, 7)?
+    assert Rates.forget(eur, jpy, 7)? && spans_told(Pair.of(eur, jpy))? == "" && spans_told(Pair.of(gbp, eur))? == "$FIRST_DAY..$LAST_DAY"
+}
+
 test "contract: quotes in memory" {
     provide { AllCurrencies, Quotes.Memory } {
         provide { Rates.Over(code(PIVOT)) } { check_rates()? }
     }
     provide { AllCurrencies, Quotes.Memory } { check_history()? }
+    provide { AllCurrencies, Quotes.Memory } {
+        provide { Rates.Over(code(PIVOT)) } { check_asked()? }
+    }
 }
 
 test "contract: quotes in SQLite" {
@@ -103,6 +150,56 @@ test "contract: quotes in SQLite" {
     provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
         sql.migrate(migrations())?
         check_history()?
+    }
+    provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+        sql.migrate(migrations())?
+        provide { Rates.Over(code(PIVOT)) } { check_asked()? }
+    }
+}
+
+/// Generated asking and taking back, and the spans it leaves.
+priv fn asking_session(steps: [(u64, i64, i64)]) -> str needs { Quotes, Rates, money.Currencies } fails { Refusal } {
+    let (eur, usd) = (code("EUR"), code("USD"))
+    for (kind, day, length) in steps {
+        if kind < 3 {
+            Quotes.note_asked(Pair.of(eur, usd), day, day + length)?
+        } else {
+            Rates.enter(eur, usd, day, Rate.ONE)?
+            let _ = Rates.forget(usd, eur, day)?
+        }
+    }
+    spans_told(Pair.of(eur, usd))?
+}
+
+test "contract: both stores remember the days asked about as a set of days would" {
+    for seed in 0u64..40 {
+        let t = std.tape.fresh(seed)
+        let steps: Vec<(u64, i64, i64)> = [(t.pick(4), t.int_span(0, 60), t.int_span(-1, 9)) for _ in 0..25]
+        let days: Set<i64> = Set.new()
+        for (kind, day, length) in steps {
+            if kind < 3 { for d in day..=day + length { let _ = days.insert(d) } } else { let _ = days.remove(day) }
+        }
+        let runs: Vec<str> = []
+        let d: i64 = 0
+        while d <= 70 {
+            if !days.contains(d) {
+                d += 1
+                continue
+            }
+            let first = d
+            while days.contains(d + 1) { d += 1 }
+            runs.push("$first..$d")
+            d += 1
+        }
+        let expected = std.text.join(runs, " ")
+        let memory = provide { AllCurrencies, Quotes.Memory } {
+            provide { Rates.Over(code(PIVOT)) } { asking_session(steps)? }
+        }
+        let file = provide { AllCurrencies, sql.sqlite.Memory, Quotes.Sqlite } {
+            sql.migrate(migrations())?
+            provide { Rates.Over(code(PIVOT)) } { asking_session(steps)? }
+        }
+        assert (seed, memory) == (seed, expected.clone()) && (seed, file) == (seed, expected)
     }
 }
 

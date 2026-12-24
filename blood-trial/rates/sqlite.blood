@@ -15,6 +15,16 @@ pub fn migrations() -> Vec<sql.Migration> {
             PRIMARY KEY (low, high, day),
             CHECK (low < high)
         ) STRICT
+        """ }, sql.Migration { version: 701, name: "days asked for exchange rates", up: """
+        CREATE TABLE rate_asked (
+            low TEXT NOT NULL,
+            high TEXT NOT NULL,
+            first INTEGER NOT NULL,
+            last INTEGER NOT NULL,
+            PRIMARY KEY (low, high, first),
+            CHECK (low < high),
+            CHECK (first <= last)
+        ) STRICT
         """ }]
 }
 
@@ -46,6 +56,20 @@ priv fn write(tx: sql.Tx, pair: Pair, q: Quote) needs { sql.Db } fails { sql.Err
         """)?
 }
 
+@derive(Copy, sql.Row)
+priv struct SpanRow { first: i64, last: i64 }
+
+priv fn spans_of(tx: sql.Tx, pair: Pair) -> Vec<Span> needs { sql.Db } fails { sql.Error } {
+    let (low, high) = (pair.low.to_str(), pair.high.to_str())
+    [Span { first: r.first, last: r.last } for r in tx.query_as<SpanRow>(sql"SELECT first, last FROM rate_asked WHERE low = $low AND high = $high ORDER BY first")?]
+}
+
+priv fn set_spans(tx: sql.Tx, pair: Pair, spans: [Span]) needs { sql.Db } fails { sql.Error } {
+    let (low, high) = (pair.low.to_str(), pair.high.to_str())
+    let _ = tx.exec(sql"DELETE FROM rate_asked WHERE low = $low AND high = $high")?
+    for s in spans { let _ = tx.exec(sql"INSERT INTO rate_asked (low, high, first, last) VALUES ($low, $high, ${s.first}, ${s.last})")? }
+}
+
 /// Quotes in whatever database is provided, which `migrations` must have been run on.
 pub layer Quotes.Sqlite: Quotes needs { sql.Db } {
     fn history(pair: Pair, first: i64, last: i64) -> Vec<Quote> fails { Refusal } {
@@ -70,7 +94,17 @@ pub layer Quotes.Sqlite: Quotes needs { sql.Db } {
     }
     fn forget(pair: Pair, day: i64) -> bool fails { Refusal } {
         let (low, high) = (pair.low.to_str(), pair.high.to_str())
-        let gone = sql"DELETE FROM rate_quotes WHERE low = $low AND high = $high AND day = $day AND origin = 'manual'".exec() catch { e => fail failed("written", e) }
-        gone > 0
+        sql.tx_write({ mut tx =>
+            let gone = tx.exec(sql"DELETE FROM rate_quotes WHERE low = $low AND high = $high AND day = $day AND origin = 'manual'")?
+            if gone > 0 { set_spans(tx, pair, parted(spans_of(tx, pair)?, day))? }
+            gone > 0
+        }) catch { e => fail failed("written", e) }
+    }
+    fn asked(pair: Pair) -> Vec<Span> fails { Refusal } {
+        sql.tx_write({ mut tx => spans_of(tx, pair)? }) catch { e => fail failed("read", e) }
+    }
+    fn note_asked(pair: Pair, first: i64, last: i64) fails { Refusal } {
+        let .Some(new) = span(first, last)? else { return }
+        sql.tx_write({ mut tx => set_spans(tx, pair, joined(spans_of(tx, pair)?, new))? }) catch { e => fail failed("written", e) }
     }
 }

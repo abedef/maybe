@@ -8,12 +8,14 @@ test "rates are still there after the file is closed, and the table keeps its ve
         let path = dir.join("rates.db")?
         for m in migrations() { assert m.version >= 700 && m.version <= 799 }
         provide { sql.sqlite.Open(path, .{}), Quotes.Sqlite } {
-            assert sql.migrate(migrations())? == 1
+            assert sql.migrate(migrations())? == 2
             Quotes.put(quotes(["EUR/USD 10 1.25", "USD/EUR 11 0.8 !"]))?
+            Quotes.note_asked(Pair.of(code("EUR"), code("USD")), 3, 11)?
         }
         provide { sql.sqlite.Open(path, .{}), Quotes.Sqlite } {
             assert sql.migrate(migrations())? == 0
             assert Quotes.history(Pair.of(code("EUR"), code("USD")), 0, 20)? == quotes(["EUR/USD 10 1.25", "USD/EUR 11 0.8 !"])
+            assert Quotes.asked(Pair.of(code("USD"), code("EUR")))? == [Span { first: 3, last: 11 }]
         }
     }
 }
@@ -33,6 +35,11 @@ test "the table refuses what is never written" {
         }
         assert sql.exec("INSERT INTO rate_quotes VALUES ('EUR', 'USD', 1, 0, '1', 'manual')", [])? == 1
         assert (try sql.exec("INSERT INTO rate_quotes VALUES ('EUR', 'USD', 1, 1, '2', 'fetched')", [])).is_err()
+        for bad in ["('USD', 'EUR', 1, 2)", "('EUR', 'USD', 2, 1)", "('EUR', 'USD', 1, NULL)", "('EUR', 'USD', 1.5, 2)"] {
+            assert (try sql.exec("INSERT INTO rate_asked VALUES $bad", [])).is_err()
+        }
+        assert sql.exec("INSERT INTO rate_asked VALUES ('EUR', 'USD', 1, 1)", [])? == 1
+        assert (try sql.exec("INSERT INTO rate_asked VALUES ('EUR', 'USD', 1, 5)", [])).is_err()
     }
 }
 
@@ -44,6 +51,8 @@ test "a table that is missing or damaged is unavailable, not empty" {
             assert (try Rates.rate(eur, usd, 5)).err() is .Some(Refusal.Unavailable { .. })
             assert (try Rates.enter(eur, usd, 5, at("2"))).err() is .Some(Refusal.Unavailable { .. })
             assert (try Rates.forget(eur, usd, 5)).err() is .Some(Refusal.Unavailable { .. })
+            assert (try Quotes.asked(Pair.of(eur, usd))).err() is .Some(Refusal.Unavailable { .. })
+            assert (try Quotes.note_asked(Pair.of(eur, usd), 1, 2)).err() is .Some(Refusal.Unavailable { .. })
             sql.migrate(migrations())?
             for rate in ["", "0", "-2", "x", "1.23456789012345"] {
                 sql.exec("INSERT OR REPLACE INTO rate_quotes VALUES ('EUR', 'USD', 5, 0, '$rate', 'manual')", [])?

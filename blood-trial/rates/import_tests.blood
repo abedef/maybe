@@ -158,7 +158,7 @@ test "a source that is asked too often is waited for, a minute at a time, and th
 test "the wait is what the source says, and patience has an end" {
     provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Test } {
         // Two requests, one a minute: the second is made again after the five seconds asked for,
-        // twelve times in vain, which is more often than the import will.
+        // three times in vain, and then the import gives up.
         provide { Source.Crowded(every_day(900), 1, .Some(5)) } {
             assert busy(order(["USD"], 8, 500))? == .Some(SourceError.Busy { wait: .Some(5), reason: "rate limited" })
             assert std.sys.Clock.Test.reading() == BUSY_RETRIES * 5_000_000_000
@@ -247,6 +247,42 @@ test "a busy source is waited for 300 seconds at the most" {
         std.sys.Clock.Test.reset()
         provide { Source.Crowded(every_day(900), 0, .Some(301)) } {
             assert busy(order(["USD"], 501, 600))?.is_some() && std.sys.Clock.Test.reading() == 0
+        }
+    }
+}
+
+test "days the source has nothing for are not asked about again" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        // The dollar has no rate on two days of every seven, and the pound none before day 300.
+        let lines = ["EUR/USD $d 1.5" for d in 1..=900 if d % 7 < 5]
+        for d in 300..=900 { lines.push("EUR/GBP $d 0.8") }
+        provide { Source.Watched(quotes(lines), std.i64.MAX), Rates.Over(code(PIVOT)) } {
+            assert import(order(["USD", "GBP"], 100, 600))? == Report { saved: Saved { written: 664 }, requests: 2 }
+            assert import(order(["USD", "GBP"], 100, 600))? == Report {}
+            // Later days and earlier days are asked for, and only they.
+            assert import(order(["USD", "GBP"], 100, 650))? == Report { saved: Saved { written: 85 }, requests: 1 }
+            assert import(order(["GBP"], 50, 650))? == Report { requests: 1 }
+            assert import(order(["USD", "GBP"], 50, 650))?.requests == 1 && import(order(["USD", "GBP"], 50, 650))? == Report {}
+            // Day 104 has no rate. One is typed and taken back: that day is asked for again, once.
+            Rates.enter(code("EUR"), code("USD"), 104, at("2"))?
+            assert import(order(["USD"], 100, 600))? == Report {}
+            assert Rates.forget(code("EUR"), code("USD"), 104)?
+            assert import(order(["USD"], 100, 600))? == Report { requests: 1 } && import(order(["USD"], 100, 600))? == Report {}
+            // Asking again for everything is still possible.
+            assert import(Order { refresh: true, ..order(["USD"], 107, 110) })?.saved == Saved { unchanged: 8 }
+            assert Asked.all() == [
+                "USD+GBP 93..458", "USD+GBP 459..600", "USD+GBP 601..650", "GBP 43..92", "USD 43..92", "USD 104..104", "USD 100..110",
+            ]
+        }
+    }
+}
+
+test "an import that breaks off remembers only the years that were answered" {
+    provide { AllCurrencies, Quotes.Memory, balance.Calendar.Fixed(TODAY), std.sys.Clock.Fixed } {
+        provide { Source.Watched(quotes(["EUR/USD 5 1.5"]), 500) } {
+            let kept: Option<Report> = try import(order(["USD"], 8, 800))
+            assert kept.is_none()
+            assert Quotes.asked(Pair.of(code("EUR"), code("USD")))? == [Span { first: 1, last: 366 }]
         }
     }
 }
