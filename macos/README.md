@@ -39,6 +39,12 @@ exports CSV and JSON in Maybe's format, and brings in the `all.ndjson` file of a
 The only network requests are for exchange rates, to frankfurter.dev, and only when you use more than
 one currency. They hold currency codes and dates.
 
+## Shortcuts
+
+Perhaps has actions for the Shortcuts app, Spotlight and Siri, in place of the Rails app's web API: Get
+Accounts, Get Net Worth, and Find, Add, Edit and Delete Transaction. From a script, make a shortcut with one
+of them and use `shortcuts run "Its Name"`. They need the built app, not `swift run`.
+
 ## How it is organized
 
 - `Sources/LedgerCore` has no interface code. `Book` is everything the user entered. `Store` saves it.
@@ -51,7 +57,8 @@ As in the Rails app, a negative amount is money coming into an account.
 
 ## What is not here
 
-Bank connections through Plaid, the AI chat, sign-in and family sharing, billing, and the web API.
+Bank connections through Plaid, the AI chat, family sharing, and billing. There is no sign-in, because the
+ledger belongs to whoever uses the Mac.
 Maybe's price and rate provider, Synth, has closed. Security prices come from your trades and from
 prices you enter.
 

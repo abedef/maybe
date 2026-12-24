@@ -5,7 +5,7 @@ import SwiftUI
 @main
 struct PerhapsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = AppModel.launch()
+    @State private var model = AppModel.shared
 
     var body: some Scene {
         Window("Perhaps", id: "main") {
@@ -25,9 +25,12 @@ struct PerhapsApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Needed when started with `swift run`, which has no app bundle.
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
+        // Needed when started with `swift run`, which has no app bundle. The real app must not come
+        // forward by itself, because a shortcut can start it in the background.
+        if Bundle.main.bundleIdentifier == nil || Screenshots.requestedFolder != nil {
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate()
+        }
         if let folder = Screenshots.requestedFolder { Screenshots.run(into: folder) }
     }
 

@@ -186,6 +186,24 @@ public struct Book: Equatable, Sendable {
         entries.put(entry)
     }
 
+    /// Adds a transaction the way the app does: active rules fill in what the user left open, and a matching
+    /// transaction in another account becomes a transfer. `amount` is negative for money in.
+    @discardableResult
+    public mutating func addTransaction(accountID: String, name: String, amount: Decimal, currency: String? = nil, date: Day, categoryID: String? = nil,
+                                        merchantID: String? = nil, tagIDs: [String] = [], notes: String = "", rates: RateTable, today: Day = .today) throws -> Entry {
+        guard let account = accounts[accountID] else { throw LedgerError("Choose an account.") }
+        var locked: Set<LockableField> = [.name]
+        if categoryID != nil { locked.insert(.category) }
+        if merchantID != nil { locked.insert(.merchant) }
+        if !tagIDs.isEmpty { locked.insert(.tags) }
+        let entry = Entry(accountID: accountID, date: date, name: name, amount: amount, currency: currency ?? account.currency, notes: notes, locked: locked,
+                          payload: .transaction(TransactionInfo(categoryID: categoryID, merchantID: merchantID, tagIDs: tagIDs)))
+        try saveEntry(entry, today: today)
+        applyActiveRules(only: [entry.id])
+        autoMatchTransfers(rates: rates)
+        return entries[entry.id] ?? entry
+    }
+
     /// Saves a user's edit and locks what changed, so rules leave it alone from now on.
     public mutating func saveUserEdit(_ edited: Entry, today: Day = .today) throws {
         var entry = edited
