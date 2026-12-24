@@ -67,7 +67,7 @@ the ECB's reference rate (1.0692 against 1.0678 dollars on 2026-12-23).
     /tmp/fetch-rates /tmp/rates.db 2025-12-01 2026-12-24 USD GBP JPY BTC
 
 Run on macOS on 2026-12-24 over Blood's own TLS: 1,979 rates in 2 requests; again, 34 unchanged and none
-written. TLS here is unaudited; a wrong rate from a tampered connection would not be noticed.
+written. In the Linux container: 1,094 rates in 1 request. TLS here is unaudited; a wrong rate from a tampered connection would not be noticed.
 
 ## The ported calculators
 

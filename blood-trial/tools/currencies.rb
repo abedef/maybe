@@ -24,7 +24,7 @@ text = <<~BLOOD
 BLOOD
 
 if ARGV.include?("--check")
-  abort "#{OUT} is out of date: run ruby blood-trial/tools/currencies.rb" unless File.exist?(OUT) && File.read(OUT) == text
+  abort "#{OUT} is out of date: run ruby blood-trial/tools/currencies.rb" unless File.exist?(OUT) && File.read(OUT, encoding: "UTF-8") == text
   puts "ok: #{table.size} currencies"
 else
   File.write(OUT, text)
