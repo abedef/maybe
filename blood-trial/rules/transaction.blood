@@ -1,0 +1,32 @@
+namespace rules
+
+/// The attributes of a transaction that were set by hand (or by a finished AI run) and that no
+/// rule may change.
+@derive(Copy, Eq, Show, std.Draw)
+pub struct Locks {
+    pub category: bool = false,
+    pub tags: bool = false,
+    pub merchant: bool = false,
+    /// `name` in the locks of the transaction's entry, where editing the name puts it.
+    pub name: bool = false,
+    /// `name` in the locks of the transaction itself. The app never sets it, but an action
+    /// that sets the name looks here first.
+    pub transaction_name: bool = false,
+}
+
+/// A transaction with what rules read of its entry and account.
+@derive(Eq, Show)
+pub struct Transaction {
+    pub id: std.Uuid,
+    pub family: std.Uuid,
+    pub account_status: transfer.AccountStatus = .Active,
+    /// Days from 1970-01-01.
+    pub date: i64,
+    /// In its own currency, which no condition looks at. At most 4 decimal places.
+    pub amount: decimal.Decimal,
+    pub name: str,
+    pub category: Option<std.Uuid> = .None,
+    pub merchant: Option<std.Uuid> = .None,
+    pub tags: Vec<std.Uuid> = [],
+    pub locks: Locks = Locks {},
+}

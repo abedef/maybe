@@ -1,0 +1,35 @@
+namespace rules
+
+/// The name of the record a stored value refers to, or `.None` when there is none. The value has
+/// to be the id as the database writes it.
+priv fn name_of(options: Vec<Named>, value: str) -> Option<str> {
+    for n in options {
+        if n.id.text() == value { return .Some(n.name.clone()) }
+    }
+    .None
+}
+
+/// One line about the rule's first condition, such as `If transaction amount > 60`. A group is
+/// shown by its first part. Fails `UnsupportedCondition` when the condition shown is of an
+/// unknown type, an empty group or a group in a group.
+pub fn Rule.title(r: Rule, catalog: Catalog) -> str fails { Fault } {
+    let .Some(first) = r.conditions.get_view(0) else { return "No conditions" }
+    if first.is_group() && first.parts.get_view(0) is .Some(part) { return describe_condition(part, catalog)? }
+    describe_condition(first, catalog)?
+}
+
+priv fn describe_condition(c: Condition, catalog: Catalog) -> str fails { Fault } {
+    let kind = kind_of(c)?
+    let value = if is_blank(c.value) { "" } else if kind.options(catalog) is .Some(options) { name_of(options, c.value) ?? "" } else { c.value.clone() }
+    "If ${std.text.lower(kind.label())} ${c.operator} $value"
+}
+
+/// The name of the record the action sets, as the app shows it: `""` when the action has no
+/// value or takes one that is no record, the new name of a transaction included, and `.None`
+/// when the record doesn't exist.
+pub fn Action.value_name(a: Action, catalog: Catalog) -> Option<str> fails { Fault } {
+    let .Some(kind) = ActionKind.from_key(a.kind, catalog.has_ai) else { fail Fault.UnsupportedAction { name: a.kind.clone() } }
+    if is_blank(a.value) { return .Some("") }
+    let .Some(options) = kind.options(catalog) else { return .Some("") }
+    name_of(options, a.value)
+}

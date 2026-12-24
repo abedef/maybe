@@ -1,0 +1,87 @@
+namespace rules
+
+/// Space, tab, line feed, vertical tab, form feed and carriage return.
+priv fn is_ascii_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Whether `text` is empty or only spaces, Unicode ones included (`blank?` in Rails).
+priv fn is_blank(text: str) -> bool {
+    for c in text.chars() {
+        let .Some(known) = std.text.Char.check(c) else { return false }
+        if !std.text.is_whitespace(known) { return false }
+    }
+    true
+}
+
+/// Reads an id the way PostgreSQL reads a `uuid`: either letter case, in braces or not, with or
+/// without a hyphen after each four digits. `.None` is what the database refuses.
+priv fn read_id(text: str) -> Option<std.Uuid> {
+    let bytes: [u8] = text
+    let from: u64 = 0
+    let to = bytes.len()
+    if to > 0 && bytes[0] == '{' {
+        if bytes[to - 1] != '}' { return .None }
+        from = 1
+        to -= 1
+    }
+    let digits: u64 = 0
+    let plain = ""
+    for at in from..std.num.max(from, to) {
+        let c = bytes[at]
+        if c == '-' {
+            let is_after_four = digits > 0 && digits < 32 && digits % 4 == 0
+            if !is_after_four || bytes[at - 1] == '-' { return .None }
+            continue
+        }
+        if !std.text.is_ascii_hexdigit(c) { return .None }
+        if digits == 8 || digits == 12 || digits == 16 || digits == 20 { plain.push("-") }
+        std.text.push_ascii(mut plain, std.text.Ascii(c))
+        digits += 1
+    }
+    // Refuses too few digits and too many.
+    try { Option.Some(std.Uuid.parse(plain)?) } catch { Malformed { .. } => .None }
+}
+
+/// Reads the id in an action's value. Rails reads these itself, not the database, and also takes
+/// a hyphen after the last digit.
+priv fn read_target(text: str) -> Option<std.Uuid> {
+    if text.ends_with("-") { return read_id(text[0..text.len() - 1]) }
+    if text.ends_with("-}") { return read_id("${text[0..text.len() - 2]}}") }
+    read_id(text)
+}
+
+/// `text` in double quotes with Ruby's escapes (`String#inspect`). Of the characters Ruby calls
+/// unprintable only control characters and the two Unicode line ends are escaped.
+priv fn push_inspected(mut out: str, text: str) {
+    out.push("\"")
+    let bytes: [u8] = text
+    let at: u64 = 0
+    for c in text.chars() {
+        let .Some(char) = std.text.Char.check(c) else { continue }
+        at += std.text.char_width(char)
+        let next: u8 = if at < bytes.len() { bytes[at] } else { 0 }
+        match c {
+            '"' => out.push("\\\""),
+            '\\' => out.push("\\\\"),
+            7 => out.push("\\a"),
+            8 => out.push("\\b"),
+            9 => out.push("\\t"),
+            10 => out.push("\\n"),
+            11 => out.push("\\v"),
+            12 => out.push("\\f"),
+            13 => out.push("\\r"),
+            27 => out.push("\\e"),
+            '#' if next == '{' || next == '$' || next == '@' => out.push("\\#"),
+            _ if c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 => push_code_point(mut out, c),
+            _ => std.text.push_char(mut out, char),
+        }
+    }
+    out.push("\"")
+}
+
+priv const HEX: [u8; 16] = b"0123456789ABCDEF"
+
+/// `\u` and four digits.
+priv fn push_code_point(mut out: str, c: u32) {
+    out.push("\\u")
+    for shift in [12u32, 8, 4, 0] { std.text.push_ascii(mut out, std.text.Ascii(HEX[((c >> shift) & 15).to_u64()])) }
+}

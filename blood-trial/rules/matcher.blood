@@ -1,0 +1,125 @@
+namespace rules
+
+/// A condition that has been read.
+@derive(Eq, Show)
+priv enum Filter {
+    NameIs { text: str }
+    /// The name in lower case has this in it.
+    NameContains { lowered: str }
+    Amount { comparison: Comparison, bound: Bound }
+    MerchantIs { id: std.Uuid }
+    All { parts: Vec<Filter> }
+    Any { parts: Vec<Filter> }
+}
+
+/// Which transactions a rule is for, read once so that it can be asked about many.
+@derive(Eq, Show)
+pub struct Matcher {
+    priv family: std.Uuid,
+    priv effective_date: Option<i64>,
+    priv filter: Filter,
+}
+
+/// Reads the rule's conditions. Reports the fault the Ruby app runs into first: a condition of
+/// an unknown type anywhere, then an operator that doesn't go with its condition, then a value
+/// the database refuses. An amount that is no number is not one of those: it counts as 0.
+pub fn Rule.matcher(r: Rule) -> Matcher fails { Fault } {
+    check_supported(r)?
+    read_matcher(r)?
+}
+
+/// The part of `Rule.matcher` that doesn't look at values.
+priv fn check_supported(r: Rule) fails { Fault } {
+    if r.resource_type != "transaction" { fail Fault.UnsupportedResource { name: r.resource_type.clone() } }
+    for c in r.conditions { check_kind(c)? }
+    for c in r.conditions { check_operator(c)? }
+}
+
+priv fn read_matcher(r: Rule) -> Matcher fails { Fault } {
+    let parts: Vec<Filter> = []
+    for c in r.conditions { parts.push(read_filter(c)?) }
+    Matcher { family: r.family, effective_date: r.effective_date, filter: .All(parts) }
+}
+
+priv fn kind_of(c: Condition) -> ConditionKind fails { Fault } {
+    let .Some(kind) = ConditionKind.from_key(c.kind) else { fail Fault.UnsupportedCondition { name: c.kind.clone() } }
+    kind
+}
+
+priv fn check_kind(c: Condition) fails { Fault } {
+    if !c.is_group() {
+        let _ = kind_of(c)?
+        return
+    }
+    for p in c.parts { check_kind(p)? }
+}
+
+priv fn unsupported_operator(c: Condition, kind: ConditionKind) -> Fault { .UnsupportedOperator { operator: c.operator.clone(), kind } }
+
+priv fn check_operator(c: Condition) fails { Fault } {
+    if c.is_group() {
+        for p in c.parts { check_operator(p)? }
+        return
+    }
+    let kind = kind_of(c)?
+    if !(kind.operators().any { o => o.text == c.operator }) { fail unsupported_operator(c, kind) }
+}
+
+priv fn read_filter(c: Condition) -> Filter fails { Fault } {
+    if c.is_group() {
+        let parts: Vec<Filter> = []
+        for p in c.parts { parts.push(read_filter(p)?) }
+        // A group of nothing holds, with "or" too.
+        return if c.operator == "or" && !parts.is_empty() { .Any(parts) } else { .All(parts) }
+    }
+    let kind = kind_of(c)?
+    match kind {
+        .Name => if c.operator == "like" { .NameContains(std.text.lower(c.value)) } else { .NameIs(c.value.clone()) },
+        .Amount => {
+            let .Some(comparison) = read_comparison(c.operator) else { fail unsupported_operator(c, kind) }
+            .Amount { comparison, bound: read_bound(c.value)? }
+        },
+        .Merchant => {
+            let .Some(id) = read_id(c.value) else { fail Fault.NotAnId { text: c.value.clone() } }
+            .MerchantIs(id)
+        },
+    }
+}
+
+priv fn holds(f: Filter, t: Transaction) -> bool {
+    match f {
+        .NameIs { text } => t.name == text,
+        .NameContains { lowered } => std.text.lower(t.name).contains(lowered),
+        .Amount { comparison, bound } => compares(comparison, bound, t.amount),
+        .MerchantIs { id } => t.merchant is .Some(merchant) && merchant == id,
+        .All { parts } => {
+            for p in parts {
+                if !holds(p, t) { return false }
+            }
+            true
+        },
+        .Any { parts } => {
+            for p in parts {
+                if holds(p, t) { return true }
+            }
+            false
+        },
+    }
+}
+
+/// Whether the rule is for this transaction: it belongs to the family, its account is active or
+/// a draft, it is not from before the effective date and every condition holds.
+pub fn Matcher.matches(m: Matcher, t: Transaction) -> bool {
+    if t.family != m.family || !t.account_status.is_visible() { return false }
+    if m.effective_date is .Some(first) && t.date < first { return false }
+    holds(m.filter, t)
+}
+
+/// The ids of the transactions the rule is for, in their order. Their number is the app's
+/// `affected_resource_count`.
+pub fn Rule.matching(r: Rule, transactions: [Transaction]) -> Vec<std.Uuid> fails { Fault }
+    ensures { ids => ids.len() <= transactions.len() }
+{
+    let matcher = r.matcher()?
+    [t.id for t in transactions if matcher.matches(t)]
+}

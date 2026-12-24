@@ -1,0 +1,274 @@
+namespace rules
+
+// Laws of matching and applying, checked with `verify.property`: it draws rules and
+// transactions, shrinks a case that breaks a law and prints a replay token.
+
+priv const TRIALS: u64 = 500
+
+priv fn matched(r: Rule, rows: [Transaction]) -> Vec<std.Uuid> { r.matching(rows) ?? [] }
+
+/// SQL's LIKE on characters: `%` is any text, `_` any one character, and `\` takes the next
+/// character as it is.
+priv fn is_like(text: [u32], pattern: [u32]) -> bool {
+    if pattern.len() == 0 { return text.len() == 0 }
+    if pattern[0] == '%' {
+        for from in 0..=text.len() {
+            if is_like(text[from..], pattern[1..]) { return true }
+        }
+        return false
+    }
+    if text.len() == 0 { return false }
+    if pattern[0] == '\\' { return pattern.len() > 1 && text[0] == pattern[1] && is_like(text[1..], pattern[2..]) }
+    (pattern[0] == '_' || text[0] == pattern[0]) && is_like(text[1..], pattern[1..])
+}
+
+priv fn code_points(text: str) -> Vec<u32> {
+    let points: Vec<u32> = []
+    for c in text.chars() {
+        let point: u32 = c
+        points.push(point)
+    }
+    points
+}
+
+/// The pattern the Ruby app makes of a value.
+priv fn like_pattern(value: str) -> str { "%${value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%" }
+
+priv const LETTERS: [str; 9] = ["a", "A", "b", "%", "_", "\\", "é", "É", " "]
+
+priv fn draw_text(mut t: std.Tape, max: u64) -> str {
+    let text = ""
+    for _ in 0..t.pick(max + 1) { text.push(LETTERS[t.pick(9)]) }
+    text
+}
+
+test "law: a name contains a value exactly when it is LIKE the pattern the Ruby app builds" {
+    verify.property(.{ name: "like", seed: 1, trials: 4000 }) { mut t =>
+        let row = txn(1, draw_text(mut t, 7))
+        let value = draw_text(mut t, 3)
+        let want = is_like(code_points(std.text.lower(row.name)), code_points(std.text.lower(like_pattern(value))))
+        let got = !matched(rule([condition("transaction_name", "like", value)], []), [row]).is_empty()
+        got == want
+    }
+}
+
+test "law: amounts compare as decimals do, without their sign" {
+    verify.property(.{ name: "amount", seed: 2, trials: 4000 }) { mut t =>
+        let amount = decimal.Decimal.from_i64_scale(t.int_span(-30_000, 30_000), 4) ?? decimal.Decimal.ONE
+        // Six places, so that values fall between amounts too.
+        let value = decimal.Decimal.from_i64_scale(t.int_span(-10_000, 3_000_000), 6) ?? decimal.Decimal.ONE
+        if t.bool() { value = amount }
+        let order = amount.abs().cmp(value)
+        let row = Transaction { amount, ..txn(1, "a") }
+        let opposite = Transaction { amount: amount.neg(), ..txn(1, "a") }
+        let is_right = true
+        for (operator, want) in [(">", order is .Greater), (">=", !(order is .Less)), ("<", order is .Less), ("<=", !(order is .Greater)), ("=", order is .Equal)] {
+            let r = rule([condition("transaction_amount", operator, value.to_str())], [])
+            is_right = is_right && matched(r, [row.clone()]).is_empty() != want && matched(r, [opposite.clone()]).is_empty() != want
+        }
+        is_right
+    }
+}
+
+priv fn holds_for(operator: str, value: str, row: Transaction) -> bool {
+    !matched(rule([condition("transaction_amount", operator, value)], []), [row.clone()]).is_empty()
+}
+
+test "law: a value cut to 28 digits still falls on the right side of every amount" {
+    verify.property(.{ name: "long", seed: 3, trials: 2000 }) { mut t =>
+        let units = t.int_span(1, 9_000_000_000_000_000_000)
+        let amount = decimal.Decimal.from_i64_scale(units, 4) ?? decimal.Decimal.ONE
+        let row = Transaction { amount, ..txn(1, "a") }
+        // Just above the amount, by a digit far beyond what a Decimal holds.
+        let zeros = ""
+        for _ in 0..20 + t.pick(200) { zeros.push("0") }
+        let tail = if amount.to_str().contains(".") { "${zeros}1" } else { ".${zeros}1" }
+        let above = "${amount.to_str()}$tail"
+        holds_for("<", above, row) && holds_for("<=", above, row) && !holds_for("=", above, row) && !holds_for(">", above, row) && !holds_for(">=", above, row)
+    }
+}
+
+test "law: and is what all parts match, or is what any part matches, in any order" {
+    verify.property(.{ name: "groups", seed: 4, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let parts: Vec<Condition> = []
+        for _ in 0..1 + t.pick(3) { parts.push(draw_test(mut t)) }
+        let alone: Vec<Vec<std.Uuid>> = []
+        for p in parts { alone.push(matched(rule([p.clone()], []), rows)) }
+        let everyone = matched(rule([], []), rows)
+        let all = [id for id in everyone if (alone.all { ids => ids.contains(id) })]
+        let any = [id for id in everyone if (alone.any { ids => ids.contains(id) })]
+        let backwards = parts.clone()
+        backwards.reverse()
+        matched(rule([group("and", parts.clone())], []), rows) == all
+            && matched(rule([group("or", parts.clone())], []), rows) == any
+            && matched(rule(parts.clone(), []), rows) == all
+            && matched(rule([group("or", backwards.clone())], []), rows) == any
+            && matched(rule(move backwards, []), rows) == all
+    }
+}
+
+test "law: only visible transactions of the family from the effective date on match" {
+    verify.property(.{ name: "scope", seed: 5, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let r = draw_rule(mut t, 0)
+        let ids = matched(r, rows)
+        rows.all { row =>
+            let is_in_scope = row.family == home() && row.account_status.is_visible() && (r.effective_date.is_none() || row.date >= (r.effective_date ?? 0))
+            is_in_scope || !ids.contains(row.id)
+        }
+    }
+}
+
+test "law: moving every date by the same number of days changes nothing" {
+    verify.property(.{ name: "shift", seed: 6, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let r = draw_rule(mut t, 0)
+        let before = matched(r, rows)
+        let by = t.int_span(-30_000, 30_000)
+        for row in mut rows { row.date += by }
+        if r.effective_date is .Some(first) { r.effective_date = .Some(first + by) }
+        matched(r, rows) == before
+    }
+}
+
+/// The transactions after a rule ran, and what it came to.
+priv struct Run { rows: Vec<Transaction>, done: Outcome }
+
+priv fn run(r: Rule, rows: Vec<Transaction>, ignore_locks: bool) -> Run {
+    let done = match apply_now(r, rows, ignore_locks) {
+        .Ok(outcome) => outcome.clone(),
+        .Err(stopped) => stopped.done.clone(),
+    }
+    let after = rows.clone()
+    record(mut after, done.changes)
+    Run { rows: after, done }
+}
+
+test "law: a locked attribute is never changed, whether locks are ignored or not" {
+    verify.property(.{ name: "locks", seed: 7, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let after = run(draw_rule(mut t, 4), rows, t.bool()).rows
+        let is_kept = rows.len() == after.len()
+        for i in 0..rows.len() {
+            let (a, b) = (rows[i].clone(), after[i].clone())
+            let l = a.locks
+            is_kept = is_kept && (!l.category || a.category == b.category) && (!l.tags || a.tags == b.tags)
+                && (!l.merchant || a.merchant == b.merchant) && (!l.name || a.name == b.name)
+        }
+        is_kept
+    }
+}
+
+test "law: ignoring locks makes no difference but for a name locked at the transaction" {
+    verify.property(.{ name: "ignore", seed: 8, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        for row in mut rows { row.locks.transaction_name = false }
+        let r = draw_rule(mut t, 4)
+        run(r, rows, true).done == run(r, rows, false).done
+    }
+}
+
+test "law: a transaction that does not match at first is never touched" {
+    verify.property(.{ name: "untouched", seed: 9, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let r = draw_rule(mut t, 4)
+        let ids = matched(r, rows)
+        let done = run(r, rows, t.bool()).done
+        (done.changes.all { c => ids.contains(c.transaction) }) && (done.batches.all { b => b.transactions.all { id => ids.contains(id) } })
+    }
+}
+
+test "law: running a rule again leaves every transaction as it is" {
+    verify.property(.{ name: "settled", seed: 10, trials: TRIALS }) { mut t =>
+        let r = draw_rule(mut t, 4)
+        let ignore_locks = t.bool()
+        // One action of a kind, as the app requires. Two names would take turns.
+        let seen: Set<str> = Set.new()
+        r.actions.retain { a => seen.insert(a.kind.clone()) }
+        let once = run(r, draw_rows(mut t, 12), ignore_locks)
+        let twice = run(r, once.rows, ignore_locks)
+        // Only tags are set again.
+        twice.rows == once.rows && (twice.done.changes.all { c => c.edit is .Tags { .. } })
+    }
+}
+
+test "law: a rule with several actions is each of them in turn" {
+    verify.property(.{ name: "in turn", seed: 11, trials: TRIALS }) { mut t =>
+        let rows = draw_rows(mut t, 12)
+        let r = draw_rule(mut t, 4)
+        let ignore_locks = t.bool()
+        let whole = run(r, rows, ignore_locks)
+        let current = rows.clone()
+        let changes: Vec<Change> = []
+        let batches: Vec<AiBatch> = []
+        for a in r.actions {
+            let part = run(Rule { actions: [a.clone()], ..r.clone() }, current, ignore_locks)
+            current = part.rows.clone()
+            changes.append_cloned(part.done.changes)
+            batches.append_cloned(part.done.batches)
+        }
+        whole.rows == current && whole.done == Outcome { changes, batches }
+    }
+}
+
+test "law: AI batches hold every unlocked match once, in id order, and only the last is short" {
+    verify.property(.{ name: "batches", seed: 12, trials: 200 }) { mut t =>
+        let rows = draw_rows(mut t, 90)
+        let r = rule([], [act(.AutoCategorize, "")])
+        let batches = run(r, rows, t.bool()).done.batches
+        let want = [row.id for row in rows if row.family == home() && row.account_status.is_visible() && !row.locks.category]
+        want.sort()
+        let got: Vec<std.Uuid> = []
+        for i in 0..batches.len() {
+            got.append_cloned(batches[i].transactions)
+            let size = batches[i].transactions.len()
+            if size == 0 || size > BATCH_SIZE || (size < BATCH_SIZE && i + 1 < batches.len()) { return false }
+        }
+        got == want
+    }
+}
+
+test "law: an id reads back in capitals, in braces and with any of its hyphens" {
+    verify.property(.{ name: "ids", seed: 13, trials: TRIALS }) { mut t =>
+        let id = std.Uuid.v7_from(t.uint_span(0, 0xffff_ffff_ffff), t.pick(0x1000), t.uint_span(0, std.uuid.LOW_BITS))
+        let digits = id.text().replace("-", "")
+        let text = ""
+        for i in 0u64..32 {
+            if i > 0 && i % 4 == 0 && t.bool() { text.push("-") }
+            text.push(digits[i..i + 1])
+        }
+        if t.bool() { text = std.text.upper(text) }
+        if t.bool() { text = "{$text}" }
+        read_id(text) == Option.Some(id) && read_target(text) == Option.Some(id)
+    }
+}
+
+test "the generated rules exercise the laws" {
+    // Counts over the cases of the laws above, so that a generator that stopped producing
+    // matches, locks, edits or batches would be noticed.
+    let matches: u64 = 0
+    let rows_seen: u64 = 0
+    let edits: u64 = 0
+    let batches: u64 = 0
+    let held: u64 = 0
+    for seed in 0u64..400 {
+        let t = std.tape.fresh(seed)
+        let rows = draw_rows(mut t, 12)
+        let r = draw_rule(mut t, 4)
+        let ids = matched(r, rows)
+        rows_seen += rows.len()
+        matches += ids.len()
+        for row in rows {
+            if ids.contains(row.id) && (row.locks.category || row.locks.name) { held += 1 }
+        }
+        let done = run(r, rows, false).done
+        edits += done.changes.len()
+        batches += done.batches.len()
+    }
+    assert rows_seen > 2000
+    assert matches > 500 && matches < rows_seen
+    assert held > 100
+    assert edits > 400
+    assert batches > 100
+}

@@ -1,0 +1,39 @@
+namespace rules
+
+/// A reason a stored rule can't run.
+@derive(Eq, Show)
+pub enum Fault {
+    UnsupportedResource { name: str }
+    UnsupportedCondition { name: str }
+    /// The kind of condition does not have this operator.
+    UnsupportedOperator { operator: str, kind: ConditionKind }
+    UnsupportedAction { name: str }
+    /// A merchant condition's value is no id.
+    NotAnId { text: str }
+    /// An amount condition's value has more digits than the database takes: over 131,072 before
+    /// the decimal point or 16,383 after it.
+    NumberOutOfRange { text: str }
+    /// The family has no such category or tag, and there was a transaction to give it to.
+    TargetMissing { action: ActionKind, value: str }
+}
+
+/// What went wrong. The first four are the app's own words.
+pub fn Fault.message(f: Fault) -> str {
+    match f {
+        .UnsupportedResource { name } => "Unsupported resource type: $name",
+        .UnsupportedCondition { name } => "Unsupported condition type: $name",
+        .UnsupportedOperator { operator, kind } => {
+            let expected = match kind.value_type() {
+                .Text => "text",
+                .Number => "number",
+                .Select => "select",
+                .Nothing => "function",
+            }
+            "Unsupported operator: $operator for type: $expected"
+        },
+        .UnsupportedAction { name } => "Unsupported action type: $name",
+        .NotAnId { text } => "Not an id: $text",
+        .NumberOutOfRange { text } => "Number out of range: $text",
+        .TargetMissing { action, value } => "${action.key()} refers to a record that does not exist: $value",
+    }
+}

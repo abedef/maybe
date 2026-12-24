@@ -1,0 +1,123 @@
+namespace rules
+
+// What the fixtures cannot express: the clock, the contents of failures, reading a rule once for
+// many transactions, and values Rails cannot be given.
+
+/// A clock that stops the test when it is asked.
+priv layer NoCalendar: balance.Calendar {
+    fn today() -> i64 {
+        assert false
+        0
+    }
+}
+
+test "the clock is asked only when there is a name to set" {
+    let rows = [txn(1, "Shell")]
+    provide { NoCalendar } {
+        let r = rule([], [act(.SetCategory, test_id('c', 1).text()), act(.SetTags, test_id('a', 1).text()), act(.SetMerchant, test_id('d', 1).text()), act(.AutoCategorize, ""), act(.SetName, " ")])
+        assert r.apply(rows, catalog(), false)?.changes.len() == 3
+        let nothing_matches = rule([condition("transaction_name", "=", "x")], [act(.SetName, "New")])
+        assert nothing_matches.apply(rows, catalog(), false)? == Outcome {}
+    }
+}
+
+test "the Utc calendar decides which entries can be renamed" {
+    provide { std.sys.Clock.Fixed, balance.Calendar.Utc } {
+        let today = balance.Calendar.today()
+        let old = Transaction { date: oldest_day(today), ..txn(1, "old") }
+        let new = Transaction { date: oldest_day(today) + 1, ..txn(2, "new") }
+        let done = rule([], [act(.SetName, "N")]).apply([old.clone(), new.clone()], catalog(), false)?
+        assert done.changes == [
+            Change { transaction: old.id, edit: .Name("N"), is_saved: false },
+            Change { transaction: new.id, edit: .Name("N") },
+        ]
+        let rows: Vec<Transaction> = [old, new]
+        record(mut rows, done.changes)
+        assert rows[0].name == "old" && rows[1].name == "N"
+    }
+}
+
+test "a stopped rule says why and what was done before" {
+    let first = test_id('1', 1)
+    let r = rule([], [act(.SetName, "Kept"), act(.AutoCategorize, ""), act(.SetCategory, "gone"), act(.SetTags, test_id('a', 1).text())])
+    let .Err(stopped) = apply_now(r, [txn(1, "a")], false) else {
+        assert false
+        return
+    }
+    assert stopped.fault == Fault.TargetMissing { action: .SetCategory, value: "gone" }
+    assert stopped.fault.message() == "set_transaction_category refers to a record that does not exist: gone"
+    assert stopped.done == Outcome { changes: [Change { transaction: first, edit: .Name("Kept") }], batches: [AiBatch { task: .Categorize, transactions: [first] }] }
+}
+
+priv fn refused(kind: str, operator: str, value: str) -> str {
+    let result = try rule([condition(kind, operator, value)], []).matcher()
+    if result is .Err(fault) { fault.message() } else { "" }
+}
+
+test "values the database refuses are quoted in the fault" {
+    assert refused("transaction_merchant", "=", "Shell") == "Not an id: Shell"
+    assert refused("transaction_amount", "=", "1e131072 USD") == "Number out of range: 1e131072 USD"
+    // Rails runs out of memory writing this one out.
+    assert refused("transaction_amount", "=", "1e9999999999") == "Number out of range: 1e9999999999"
+    assert refused("transaction_amount", "like", "5") == "Unsupported operator: like for type: number"
+}
+
+test "a matcher is read once and asked many times" {
+    let m = rule([condition("transaction_name", "like", "É")], []).matcher()?
+    assert m.matches(txn(1, "Café"))
+    assert m.matches(txn(2, "CAFÉ"))
+    assert !m.matches(txn(3, "Cafe"))
+}
+
+test "changes to transactions that are not there are left out, and the last of two wins" {
+    let rows: Vec<Transaction> = [txn(1, "a")]
+    record(mut rows, [
+        Change { transaction: test_id('1', 9), edit: .Name("x") },
+        Change { transaction: test_id('1', 1), edit: .Name("first") },
+        Change { transaction: test_id('1', 1), edit: .Name("second") },
+        Change { transaction: test_id('1', 1), edit: .Name("not saved"), is_saved: false },
+        Change { transaction: test_id('1', 1), edit: .Tags(test_id('a', 2)) },
+    ])
+    assert rows == [Transaction { tags: [test_id('a', 2)], ..txn(1, "second") }]
+}
+
+test "the caller's transactions are not changed" {
+    let rows = [txn(1, "a")]
+    assert apply_now(rule([], [act(.SetName, "b")]), rows, false).is_ok()
+    assert rows[0].name == "a"
+}
+
+priv fn shown(text: str) -> str {
+    let result = try read_bound(text)
+    let .Ok(bound) = result else { return "refused" }
+    match bound {
+        .At { floor, is_exact } => "${floor.to_str()} $is_exact",
+        .Below => "below",
+        .Above => "above",
+    }
+}
+
+test "bounds keep 28 digits and remember what they dropped" {
+    assert shown("1234567890123456789012345678") == "1234567890123456789012345678 true"
+    assert shown("12345678901234567890123456.789") == "12345678901234567890123456.78 false"
+    assert shown("12345678901234567890123456789") == "above"
+    assert shown("0.0000000000000000000000000001") == "0.0000000000000000000000000001 true"
+    assert shown("0.00000000000000000000000000019") == "0.0000000000000000000000000001 false"
+    assert shown("0.00000000000000000000000000001") == "0 false"
+    assert shown("-0.00000000000000000000000000001") == "below"
+    assert shown("00120.500") == "120.5 true"
+    assert shown("12e3") == "12000 true"
+    assert shown("0.0012e2") == "0.12 true"
+    assert shown(" NaN ") == "above"
+    assert shown("-Infinity") == "below"
+    assert shown("NaN USD") == "0 true"
+    assert shown(".e5") == "0 true"
+}
+
+test "eligibility looks at every rule and only at category actions" {
+    let (food, travel) = (test_id('c', 1), test_id('c', 2))
+    let rules = [rule([], [act(.SetName, travel.text())]), rule([], [act(.SetTags, travel.text()), act(.SetCategory, food.text())])]
+    assert !is_eligible_for_category_rule(rules, food)
+    assert is_eligible_for_category_rule(rules, travel)
+    assert is_eligible_for_category_rule([], food)
+}

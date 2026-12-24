@@ -1,0 +1,51 @@
+namespace rules
+
+/// `n` transactions with 20 names, a third of them of one merchant.
+priv fn bench_rows(n: u64) -> Vec<Transaction> {
+    let family = std.Uuid.nil()
+    let merchant = std.Uuid.v7_from(1, 0, 0)
+    [Transaction {
+        id: std.Uuid.v7_from(1_700_000_000_000 + i, 0, 0),
+        family,
+        date: 20_000 - (i % 700).to_i64(),
+        amount: decimal.Decimal.from_u64(i % 500),
+        name: "Card purchase at store number ${i % 20}",
+        merchant: if i % 3 == 0 { .Some(merchant) } else { .None },
+    } for i in 0..n]
+}
+
+/// Names with a text and an amount over 60, or one merchant.
+priv fn bench_rule() -> Rule {
+    let named = Condition { kind: ConditionKind.Name.key(), operator: "like", value: "NUMBER 1" }
+    let large = Condition { kind: ConditionKind.Amount.key(), operator: ">", value: "60" }
+    let theirs = Condition { kind: ConditionKind.Merchant.key(), operator: "=", value: std.Uuid.v7_from(1, 0, 0).text() }
+    Rule {
+        family: std.Uuid.nil(),
+        conditions: [large, Condition { kind: COMPOUND, operator: "or", parts: [named, theirs] }],
+        actions: [Action { kind: ActionKind.SetTags.key(), value: std.Uuid.nil().text() }, Action { kind: ActionKind.AutoCategorize.key() }],
+    }
+}
+
+/// Matching 10,000 transactions with three conditions.
+pub fn bench_matching(mut b: std.perf.Bencher) -> u64 {
+    let rows = bench_rows(10_000)
+    let r = bench_rule()
+    let found: u64 = 0
+    while b.step() { found += (r.matching(rows) ?? []).len() }
+    found
+}
+
+/// Two actions on 10,000 transactions, half of which match.
+pub fn bench_apply(mut b: std.perf.Bencher) -> u64 {
+    let rows = bench_rows(10_000)
+    let r = bench_rule()
+    let catalog = Catalog { tags: [Named { id: std.Uuid.nil(), name: "Work" }], has_ai: true }
+    let made: u64 = 0
+    provide { balance.Calendar.Fixed(20_254) } {
+        while b.step() {
+            let result = try r.apply(rows, catalog, false)
+            if result is .Ok(done) { made += done.changes.len() }
+        }
+    }
+    made
+}
