@@ -1,8 +1,10 @@
 #!/bin/bash
-# Builds Perhaps.app into macos/dist, signed for this Mac only.
+# Builds Perhaps.app into macos/dist. With the profile from ./setup-signing.sh it is signed by the team in identity.sh,
+# for the Macs in that profile, and can call Claude through App Attest. Without one it is signed for this Mac only.
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./identity.sh
+source ./signing.sh
 swift build -c release --product Perhaps
 app=dist/Perhaps.app
 rm -rf "$app"
@@ -28,5 +30,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$app"
+identity=$(signing_identity)
+if profile_matches && [ -n "$identity" ]; then
+    cp "$PROFILE" "$app/Contents/embedded.provisionprofile"
+    entitlements > dist/Perhaps.entitlements
+    codesign --force --sign "$identity" --entitlements dist/Perhaps.entitlements "$app"
+    echo "Signed by team $TEAM_ID as $BUNDLE_ID, with App Attest."
+else
+    codesign --force --sign - "$app"
+    echo "Signed for this Mac only: there is no valid profile and certificate for $TEAM_ID.$BUNDLE_ID."
+    echo "The chat then needs the user's own API key. Run ./setup-signing.sh to use App Attest."
+fi
 echo "Built $PWD/$app"
