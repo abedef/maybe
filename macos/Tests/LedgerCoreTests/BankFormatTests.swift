@@ -157,6 +157,19 @@ final class BankFormatTests: XCTestCase {
         XCTAssertEqual(draft.skipped, [0])
     }
 
+    func testTransferSideAddedByHandMatchesTheOtherAccountsFile() throws {
+        var f = Fixture()
+        let bank = f.account(currency: "CAD"), card = f.account(.creditCard, currency: "CAD")
+        let paid = f.transaction(bank, Day(2025, 1, 6), 50)
+        try f.book.addOtherSide(of: paid.id, in: card.id, rates: RateTable([]), today: today)
+        f.transaction(card, Day(2025, 1, 6), 7, name: "By hand")
+        var draft = try draft("date,name,amount\n01/10/2025,PAYMENT - THANK YOU,50\n01/07/2025,GROCER,-7", f.book)
+        draft.accountID = card.id
+        draft.findDuplicates(in: f.book)
+        XCTAssertEqual(draft.duplicates.mapValues(\.isCertain), [0: true, 1: false])
+        XCTAssertEqual(draft.skipped, [0])
+    }
+
     func testColumnSetupIsRemembered() throws {
         var f = Fixture()
         let account = f.account()

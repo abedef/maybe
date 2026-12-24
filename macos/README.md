@@ -66,7 +66,7 @@ a real file. The others come from published descriptions, so check the first imp
 - For any other file you match the columns once. The next file with the same columns uses the same setup.
 - Rows that are in the account already are left out, and you can turn them back on. A row matches a transaction of the
   same amount on the same day, or up to three days apart if the names are alike or one came from a PDF and the other
-  from a CSV. Other rows of the same amount within three days are pointed out but still imported.
+  from a CSV. The side of a transfer you added by hand matches up to four days apart. Other rows of the same amount within three days are pointed out but still imported.
 
 ## Claude
 
@@ -135,6 +135,8 @@ also trade in an investment account, because some funds share a coin's ticker.
 - An import skips transactions that are in the account already, and remembers its column setup for the next file.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
   type column.
-- Search covers names, notes and merchants.
+- Search covers names, notes and merchants, and tickers on an account's page.
+- Trades have no "exclude" switch. In the Rails app it has no effect, because reports leave trades out anyway.
+- Editing a trade also updates its name, unless you renamed it.
 - The chat uses Claude instead of OpenAI. It can also look up holdings and budgets.
 - Rules run on new and imported transactions, or when you ask.

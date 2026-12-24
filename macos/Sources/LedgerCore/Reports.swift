@@ -334,10 +334,7 @@ public struct TransactionFilter: Equatable, Sendable {
     }
 
     func matches(_ entry: Entry, _ info: TransactionInfo, book: Book) -> Bool {
-        if !text.isEmpty {
-            let merchant = book.merchants[info.merchantID]?.name ?? ""
-            guard [entry.name, entry.notes, merchant].contains(where: { $0.localizedCaseInsensitiveContains(text) }) else { return false }
-        }
+        if !text.isEmpty && !entry.mentions(text, book: book) { return false }
         if !types.isEmpty {
             let type: FlowType = info.kind.isTransfer ? .transfer : (entry.isInflow ? .income : .expense)
             guard types.contains(type) else { return false }
@@ -375,7 +372,27 @@ public struct TransactionSearchResult: Sendable {
     public let expenses: Decimal
 }
 
+extension Entry {
+    /// Looks in the name and notes, and in the names of the merchant and security.
+    func mentions(_ text: String, book: Book) -> Bool {
+        let security = book.securities[trade?.securityID]
+        return [name, notes, book.merchants[transaction?.merchantID]?.name, security?.ticker, security?.name]
+            .contains { $0?.localizedCaseInsensitiveContains(text) ?? false }
+    }
+}
+
 extension Snapshot {
+    /// Everything in one account that mentions the text, newest first. Empty text finds all of it.
+    public func entries(accountID: String, matching text: String) -> [Entry] {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        return (entries[accountID] ?? []).reversed().filter { text.isEmpty || $0.mentions(text, book: book) }
+    }
+
+    /// An account's trades of one security, newest first.
+    public func trades(accountID: String, securityID: String) -> [Entry] {
+        (entries[accountID] ?? []).reversed().filter { $0.trade?.securityID == securityID }
+    }
+
     public func search(_ filter: TransactionFilter) -> TransactionSearchResult {
         var found: [Entry] = []
         for account in book.accounts.all where account.isActive {

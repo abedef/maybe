@@ -30,6 +30,34 @@ public struct DailyBalance: Equatable, Sendable {
     public var end: Decimal { endCash + endNonCash }
 }
 
+/// One line of the sum that explains a day's balance.
+public struct BalanceStep: Identifiable, Equatable, Sendable {
+    public let label: String
+    public let amount: Decimal
+    public var id: String { label }
+}
+
+extension DailyBalance {
+    /// What took the balance from `start` to `end`, leaving out what did not change it. The amounts add up to `end - start`.
+    public func steps(_ kind: AccountKind) -> [BalanceStep] {
+        let steps: [(String, Decimal)]
+        switch kind {
+        case .depository:
+            steps = [("Money in", cashInflows), ("Money out", -cashOutflows), ("Balance update", cashAdjustment)]
+        case .creditCard:
+            steps = [("Charges", cashOutflows), ("Payments", -cashInflows), ("Balance update", cashAdjustment)]
+        case .investment, .crypto:
+            steps = [("Cash", cashInflows - cashOutflows), ("Bought and sold", nonCashInflows - nonCashOutflows),
+                     ("Market change", marketChange), ("Balance update", cashAdjustment)]
+        case .loan:
+            steps = [("Borrowed", nonCashOutflows), ("Payments", -nonCashInflows), ("Balance update", nonCashAdjustment)]
+        case .property, .vehicle, .otherAsset, .otherLiability:
+            steps = [("Value update", nonCashAdjustment)]
+        }
+        return steps.filter { $0.1 != 0 }.map { BalanceStep(label: $0.0, amount: $0.1) }
+    }
+}
+
 public enum LedgerEngine {
     /// Orders entries the way balances apply them: by day, valuations last, then by creation.
     public static func chronological(_ entries: some Sequence<Entry>) -> [Entry] {

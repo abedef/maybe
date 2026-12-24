@@ -380,6 +380,9 @@ public struct ImportDraft: Equatable, Sendable {
                 // A PDF and a CSV word the same transaction differently.
                 return book.imports[entry.importID].map { ImportDraft.isPDF($0.fileName) != isPDF } ?? false
             }
+            // A transfer side added by hand has the date of the other account and a name of the app's own.
+            let linked = Set(book.transfers.all.flatMap { [$0.inflowID, $0.outflowID] })
+            pair(within: 1...Book.transferWindow, isCertain: true) { _, entry in entry.importID == nil && linked.contains(entry.id) }
             pair(within: 1...ImportDraft.duplicateWindow, isCertain: false) { _, _ in true }
         }
         let certain = Set(duplicates.filter { $0.value.isCertain }.keys)

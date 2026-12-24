@@ -95,6 +95,48 @@ final class TransferTests: XCTestCase {
         XCTAssertThrowsError(try f.book.addTransfer(from: checking.id, to: checking.id, amount: 1, date: today, rates: rates, today: today))
     }
 
+    /// From test/controllers/transfer_matches_controller_test.rb.
+    func testAddingTheOtherSide() throws {
+        let rates = RateTable([ExchangeRate(from: "USD", to: "EUR", date: today, rate: d("0.9"))])
+        let euro = f.account(name: "Euro", currency: "EUR"), yen = f.account(name: "Yen", currency: "JPY")
+        let paid = f.transaction(checking, today, 100), received = f.transaction(checking, today, -50), unknown = f.transaction(checking, today, 70)
+
+        try f.book.addOtherSide(of: paid.id, in: card.id, rates: rates, today: today)
+        let payment = try XCTUnwrap(f.book.transfer(for: paid.id))
+        XCTAssertEqual(payment.status, .confirmed)
+        XCTAssertEqual(payment.outflowID, paid.id)
+        XCTAssertEqual(f.book.entries[payment.inflowID]?.name, "Payment from Checking")
+        XCTAssertEqual(f.book.entries[payment.inflowID]?.amount, -100)
+        XCTAssertEqual(kind(paid), .cardPayment)
+
+        try f.book.addOtherSide(of: received.id, in: euro.id, rates: rates, today: today)
+        let source = try XCTUnwrap(f.book.entries[f.book.transfer(for: received.id)?.outflowID])
+        XCTAssertEqual(source.name, "Transfer to Checking")
+        XCTAssertEqual(source.amount, 45)
+        XCTAssertEqual(source.currency, "EUR")
+        XCTAssertEqual(kind(received), .fundsMovement)
+
+        try f.book.addOtherSide(of: unknown.id, in: yen.id, rates: rates, today: today)
+        let kept = try XCTUnwrap(f.book.entries[f.book.transfer(for: unknown.id)?.inflowID])
+        XCTAssertEqual(kept.amount, -70)
+        XCTAssertEqual(kept.currency, "USD", "without a rate the amount keeps its currency")
+
+        XCTAssertThrowsError(try f.book.addOtherSide(of: paid.id, in: euro.id, rates: rates, today: today), "already a transfer")
+        let lone = f.transaction(checking, today, 5)
+        XCTAssertThrowsError(try f.book.addOtherSide(of: lone.id, in: checking.id, rates: rates, today: today))
+    }
+
+    func testMovingBothSidesKeepsTheTransfer() throws {
+        let outflow = f.transaction(checking, today, 500), inflow = f.transaction(card, today, -500)
+        XCTAssertEqual(match(), 1)
+        try f.book.setDate(today - 30, of: [outflow.id, inflow.id], today: today)
+        XCTAssertEqual(f.book.entries[inflow.id]?.date, today - 30)
+        XCTAssertEqual(f.book.transfers.count, 1)
+        try f.book.setDate(today, of: [outflow.id], today: today)
+        XCTAssertTrue(f.book.transfers.isEmpty)
+        XCTAssertEqual(kind(inflow), .standard)
+    }
+
     func testDeletingOrChangingOneSideUnlinksTheOther() throws {
         let outflow = f.transaction(checking, today, 500), inflow = f.transaction(card, today, -500)
         XCTAssertEqual(match(), 1)
@@ -154,6 +196,47 @@ final class BookTests: XCTestCase {
         XCTAssertEqual(snapshot.currentBalance(a.id), 1100)
         let cash = try book.addAccount(Account(name: "B", kind: .depository, currency: "USD"), openingBalance: 0, today: today)
         XCTAssertThrowsError(try book.addTrade(accountID: cash.id, ticker: "VOO", isSale: false, quantity: 1, price: 1, date: today, today: today))
+    }
+
+    func testEditingATrade() throws {
+        let a = try book.addAccount(Account(name: "A", kind: .investment, currency: "USD"), openingBalance: 1000, today: today)
+        let trade = try book.addTrade(accountID: a.id, ticker: "VOO", isSale: false, quantity: 2, price: 100, date: today - 2, today: today)
+        try book.editTrade(trade.id, isSale: false, quantity: 3, price: d("90.5"), today: today)
+        XCTAssertEqual(book.entries[trade.id]?.amount, d("271.5"))
+        XCTAssertEqual(book.entries[trade.id]?.name, "Buy 3 shares of VOO")
+        XCTAssertEqual(Snapshot(book: book, today: today).currentCash(a.id), d("728.5"))
+
+        book.entries.update(trade.id) { $0.name = "First shares" }
+        try book.editTrade(trade.id, isSale: true, quantity: 3, price: 90, today: today)
+        XCTAssertEqual(book.entries[trade.id]?.trade?.quantity, -3)
+        XCTAssertEqual(book.entries[trade.id]?.amount, -270)
+        XCTAssertEqual(book.entries[trade.id]?.name, "First shares")
+        XCTAssertThrowsError(try book.editTrade(trade.id, isSale: false, quantity: 0, price: 1, today: today))
+        XCTAssertThrowsError(try book.editTrade(trade.id, isSale: false, quantity: 1, price: -1, today: today))
+    }
+
+    func testSettingTheDateOfSeveralEntries() throws {
+        let a = try book.addAccount(Account(name: "A", kind: .depository, currency: "USD"), openingBalance: 100, openingDate: today - 10, today: today)
+        for id in ["x", "y"] { try book.saveEntry(Entry(id: id, accountID: a.id, date: today, name: id, amount: 10, currency: "USD"), today: today) }
+        try book.reconcile(accountID: a.id, balance: 50, date: today - 1)
+        try book.setDate(today - 20, of: book.entries.all.map(\.id), today: today)
+        XCTAssertEqual(book.entries["x"]?.date, today - 20)
+        XCTAssertEqual(book.entries["y"]?.date, today - 20)
+        XCTAssertEqual(book.openingEntry(accountID: a.id)?.date, today - 21)
+        XCTAssertEqual(book.entries.all.first { $0.valuation == .reconciliation }?.date, today - 1, "recorded balances stay")
+        XCTAssertThrowsError(try book.setDate(today.adding(years: -31), of: ["x"], today: today))
+    }
+
+    func testAccountEntriesAndTrades() throws {
+        let a = try book.addAccount(Account(name: "A", kind: .investment, currency: "USD"), openingBalance: 1000, today: today)
+        let old = try book.addTrade(accountID: a.id, ticker: "VOO", isSale: false, quantity: 1, price: 100, date: today - 3, today: today)
+        let new = try book.addTrade(accountID: a.id, ticker: "VOO", isSale: true, quantity: 1, price: 110, date: today - 1, today: today)
+        try book.addTrade(accountID: a.id, ticker: "BND", isSale: false, quantity: 1, price: 70, date: today - 2, today: today)
+        book.securities.update(try book.security(ticker: "VOO").id) { $0.name = "Big Fund" }
+        let snapshot = Snapshot(book: book, today: today)
+        XCTAssertEqual(snapshot.entries(accountID: a.id, matching: "big fund").map(\.id), [new.id, old.id])
+        XCTAssertEqual(snapshot.entries(accountID: a.id, matching: " ").count, 4)
+        XCTAssertEqual(snapshot.trades(accountID: a.id, securityID: old.trade!.securityID).map(\.id), [new.id, old.id])
     }
 
     func testCategoryRules() throws {
