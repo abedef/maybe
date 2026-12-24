@@ -15,7 +15,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>Perhaps</string>
-    <key>CFBundleIdentifier</key><string>io.github.abedef.perhaps</string>
+    <key>CFBundleIdentifier</key><string>studio.995.perhaps</string>
     <key>CFBundleName</key><string>Perhaps</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
