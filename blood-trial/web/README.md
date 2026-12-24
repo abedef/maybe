@@ -5,7 +5,8 @@ Blood's `ui.web`. The ledger is in the page too. There is no server behind it, o
 out the files.
 
 ```sh
-bin/dx web      # build, serve on 127.0.0.1:$DX_WEB_PORT (bin/dx status shows it), print the address
+bin/dx web        # build, serve on 127.0.0.1:$DX_WEB_PORT (bin/dx status shows it), print the address
+bin/dx web-test   # build, then try the page in a headless browser (also the last step of ./ci.sh)
 ```
 
 | Address | Shows |
@@ -14,7 +15,9 @@ bin/dx web      # build, serve on 127.0.0.1:$DX_WEB_PORT (bin/dx status shows it
 | `/?start=empty` | the same, but a first visit starts with nothing |
 | `/?rows=5000` | the demo ledger with 5,000 more transactions (at most 200,000); never stored |
 
-To start over, run `localStorage.removeItem('maybe.ledger')` in the browser's console and reload.
+Under the window are two buttons: **Download ledger** saves the ledger on screen as a JSON file, and **Load a
+ledger file** replaces the stored ledger with one from such a file, after asking. To start over, run
+`localStorage.removeItem('maybe.ledger')` in the browser's console and reload.
 
 | File | Holds |
 |---|---|
@@ -23,8 +26,10 @@ To start over, run `localStorage.removeItem('maybe.ledger')` in the browser's co
 | `file.blood` | the ledger as JSON, and the checks on reading it back |
 | `demo.blood` | the demo ledger |
 | `exports.blood` | the C exports that JavaScript calls; each only unwraps the page |
-| `page/` | the HTML page; `app.js` (date, storage, Enter, Ctrl+F); `strokes.js` (the chart) |
+| `page/` | the HTML page; `app.js` (date, storage, files, Enter, Ctrl+F); `strokes.js` (the chart) |
 | `build.sh`, `tools/` | the build, a file server for this computer only, a stand-in linker |
+| `smoke.sh`, `tools/smoke.js` | the page tried in a real browser with Playwright (`bin/dx web-test`) |
+| `tools/measure.js` | times reading a large ledger in a browser; prints, tests nothing |
 
 ## How it works
 
@@ -36,22 +41,37 @@ input -> step_surface -> screen.update -> react -> ledger.answer (Kept) -> scree
 date  -> set_today                                    |
 localStorage <- pack_ledger, read_ledger <------------+   after every frame that follows a change
 localStorage -> begin_ledger                              at the start, and when another tab stored something
+a file <- export_ledger, read_ledger                      Download ledger
+a file -> load_ledger                                     Load a ledger file: the same check, then stored as a change
 ```
 
 **Storage.** Blood cannot reach the browser's storage, but the page can: after a change the module writes
 the whole ledger as text and `app.js` puts it in `localStorage`, in the same task that paints the change.
 A reload brings it back. When storing fails, or what is stored cannot be read, a red line above the window
 says that changes will be lost, and what was stored is left alone. The ledger stays in one browser profile
-on one computer. Clearing site data deletes it, and there is no export.
+on one computer, and clearing site data deletes it: the file from **Download ledger** is the only copy that
+survives that.
 
 - Reading checks everything a `Book` would have refused, because anyone can edit what a browser stores:
   ids, names, kinds, days, amounts, and that the balance fits on every day, not only the last.
-- A change in one tab appears in the others. Two changes in two tabs within the moment that takes would
-  leave only the later one.
+- A file is read by the same `read_book` as a stored ledger, so a file that is no ledger changes nothing and
+  says so. A loaded ledger replaces a stored one that could not be read, and the page stores again.
+- A change in one tab appears in the others. A tab stores a change only if what is stored is still the text
+  it last read or wrote. If another tab stored something in between, the later change is not stored: that
+  tab shows the stored ledger and a line saying its last change was not kept. What remains is two tabs that
+  both look and then both write inside the same instant (`localStorage` has no lock): the earlier write is
+  then lost without a message, though both tabs end up showing the ledger that stayed.
 
-**Building** needs a `wasm-ld` as new as Blood's LLVM (23). `build.sh` uses `BLOOD_WASM_LD`, or `wasm-ld`
-from the path (`brew install lld`), or else `tools/wasm-ld-old.sh`, which gets by with an Android NDK's
-older linker and Homebrew's `llvm`. All measurements here used that stand-in.
+**Building** needs a `wasm-ld` as new as Blood's LLVM (23). `build.sh` uses `BLOOD_WASM_LD`, or the first of
+`wasm-ld`, `wasm-ld-25`, `-24`, `-23` that is version 23 or newer, or on a Mac `wasm-ld` from the path
+(`brew install lld`) or else `tools/wasm-ld-old.sh`, which gets by with an Android NDK's older linker and
+Homebrew's `llvm`. The measurements made on the Mac used that stand-in.
+
+On Linux the C compiler must be as new as well: Ubuntu 24.04's clang 18 cannot read what Blood writes for
+WebAssembly (`getelementptr nuw`), so `build.sh` looks for `clang` 23 or newer the same way and sets
+`BLOOD_CC`. Built and run on Ubuntu 24.04 with `clang-23` and `lld-23` from apt.llvm.org
+(`deb http://apt.llvm.org/noble/ llvm-toolchain-noble-23 main`). Without them `build.sh` says what is
+missing and exits with status 3.
 
 `build.sh` copies `ui.web`'s JavaScript from the package cache and adds three lines to it: a hook after
 painting, and access to `send` and to the exports. It stops if they no longer apply. This, and
@@ -64,6 +84,11 @@ painting, and access to `send` and to the exports. It stops if they no longer ap
   browser's own search is not available (it could not see text on a canvas anyway).
 - `ui.web` does not draw a chart's strokes, an empty field's hint, or dark text in a light window's
   fields, and does not pass on Enter. `page/` supplies all four.
+- Enter submits a form from one of its fields, here as on the desktop. With the focus on "Money in" it adds
+  nothing in either: `screen` binds Enter to the fields only (`screen_tests.blood`, "Enter submits from a
+  field only"). So this is not a difference, and nothing was changed.
+- The two file buttons are HTML under the window, not part of `screen`: the desktop app keeps its ledger in
+  a file already.
 - A screen reader gets the buttons and fields only. Balances, transactions and the chart are not
   exposed, and the account rows have a description but no name.
 
@@ -93,8 +118,8 @@ A second session by a reviewer the same day, same browser, on a rebuilt page:
 - Found and fixed: `?rows=-1` asked for four billion transactions and the page died blank; a stored ledger
   whose balance did not fit on an earlier day was accepted and showed an empty window with no banner.
   Both were tried again after the fix: the first shows the demo ledger, the second the red line.
-- Enter submits only from a field. With the focus on "Money in" it presses that button again, as a
-  browser does.
+- Enter submits only from a field. With the focus on "Money in" it presses that button again. The desktop
+  window does the same (see "Differences from the desktop app").
 - Memory after loading was 7.8, 8.6 and 10.6 MB for 100, 5,000 and 20,000. First paint could not be
   measured again: this browser recorded no paint entry in that session.
 
@@ -107,37 +132,90 @@ A second session by a reviewer the same day, same browser, on a rebuilt page:
 One run each, from this computer, while other builds were running; times include painting commands but not
 the GPU. Storing 20,000 transactions took 5 ms to write out and 1 ms to store 1.8 MB.
 
+A third session, on 2026-12-24 on Linux (Ubuntu 24.04, x86-64, 4 cores) in Playwright's headless Chromium,
+which has no WebGPU adapter, so this was `ui.web`'s Canvas 2D path: the nine checks of `tools/smoke.js`
+(below), and `tools/measure.js` for reading a large ledger. The demo ledger with `?rows=N` was written out
+and read on a fresh page by `begin_ledger`, which is JSON decoding, every check in `read_book` and the first
+statement. One run each; the first column was repeated three times.
+
+| Stored ledger | Text | `begin_ledger` | WebAssembly memory before, after | Reload from `localStorage` | One change, Enter to stored |
+|---|---|---|---|---|---|
+| 4 accounts, 20,052 transactions | 1.8 MB | 36 to 45 ms | 5.3, 13.5 MB | ready 96 ms after navigation, 12.0 MB | 55 ms, 16.5 MB |
+| 4 accounts, 200,052 transactions | 18.6 MB | 188 to 217 ms | 5.3, 91.0 MB | refused: `QuotaExceededError` | not measured |
+| 50 accounts, 200,000 transactions over ten years | 16.2 MB | 357 ms | 20.7, 72.7 MB | not measured | not measured |
+| 500 accounts, 200,000 transactions over ten years | 16.5 MB | 2,294 ms | 20.9, 73.1 MB | not measured | not measured |
+
+- The pass in `read_book` that checks every earlier day of every account is not what the time goes on with
+  few accounts: the same page built without it read the first two ledgers in 30 to 42 ms and 153 to 228 ms,
+  inside the spread of the runs with it, and ended on the same memory. It reads every transaction once for
+  each account, so it shows with many: 500 accounts took 2.3 s against 0.36 s for 50 (the last two rows
+  include the text's own copy in "before").
+- Headless Chromium refused to store the 18.6 MB text, so a ledger of 200,000 transactions can be loaded
+  from a file and shown, but the page then says it could not store the change. The limit met here was
+  between 1.8 and 16 million characters; it was not looked for more closely.
+- Writing the ledger out for a download took 11 ms for 20,052 transactions and 74 ms for 200,052.
+
 **Long lists.** Memory stays low because the window lists 100 transactions at a time. Every "Show more"
 costs (measured in the ledger of 20,000): 500 or 1,000 rows took 50 MB, 2,000 took 95 MB, 5,000 took 363 MB with 13 ms a redraw. WebAssembly never gives
 memory back until the page is reloaded. A virtual list in `screen` would end this.
 
-**Size.** `surface.wasm` is 1,075,900 bytes (394,231 with gzip, 295,259 with brotli). The scripts, styles and
+**Size.** `surface.wasm` was 1,075,900 bytes (394,231 with gzip, 295,259 with brotli) before the file exports;
+built on Linux with them it is 1,095,635 bytes (391,881 with gzip). The scripts, styles and
 shader are 164 KB, 45 KB with gzip. `tools/serve.py` compresses nothing.
 
 ## Tests
 
-15 tests, run natively on both systems by `bin/dx test` and `bin/dx linux`. `page_tests.blood` drives a `Page` with
-the same events and edits the JavaScript sends, and calls the exports themselves. `file_tests.blood` compares
-`Kept` with `Ledger.Memory` on 120 generated sessions, reads every resulting ledger back, breaks a stored
-ledger in 21 ways, and holds the demo ledger to figures recounted outside Blood.
+19 tests in Blood, run natively by `bin/dx test`. `page_tests.blood` drives a `Page` with the same events and
+edits the JavaScript sends, and calls the exports themselves, the two for a file among them.
+`file_tests.blood` compares `Kept` with `Ledger.Memory` on 120 generated sessions, reads every resulting
+ledger back, breaks a stored ledger in 24 ways, and holds the demo ledger to figures recounted outside Blood.
 
-Fault injection (`bin/dx mutate`, web tests only): 76 one-line faults over two rounds. The first tests caught 42 of 57; with the
-tests added since, 75 are caught. The one left widens a check in `read_book` to more days than it needs, which changes nothing
-but the time taken. Faults in `page/*.js` were not tried: no test would catch any.
+**In a browser.** `smoke.sh` builds the page into a temporary folder and `tools/smoke.js` serves it on a free
+port and drives it in headless Chromium with Playwright: nine checks, each in a browser context of its own.
+The window is a canvas, so balances are read from what `ui.web` gives a screen reader (each account row is a
+button described as "Name $balance"), and the pointer clicks where those buttons are.
 
-The WebAssembly build is not part of `ci.sh`: the Linux image and CI have no `wasm-ld`, and a Mac needs
-one installed. So no gate notices when the module stops linking, or when `page/*.js` breaks: the
-JavaScript has no automated test at all, and was only used by hand.
+1. the demo ledger loads, nothing is stored, no banner
+2. money in changes the balance; a reload keeps it and goes on storing
+3. Enter in a field submits; Enter on "Money in" does not
+4. `?rows=-1` shows the demo ledger
+5. `?rows=150` adds transactions and stores nothing
+6. a corrupt stored ledger (cut short, with a balance that does not fit, or empty) shows the banner and stays as it is, even after a change
+7. `?start=empty` starts with nothing, and an account made there is kept
+8. a second tab shows a change and can make the next; a change made on a ledger another tab replaced is refused with a message
+9. the ledger downloads as the stored text; four files that are no ledger change nothing; a file loads only after asking, is stored, and replaces a corrupt stored ledger
+
+`./ci.sh` runs it last, and `bin/dx web-test` alone. It needs LLVM 23, node, Playwright and a browser. Where
+one is missing it prints `web smoke test: SKIPPED:` with the reason and passes, so a machine without a
+browser is never failed by it; `WEB_SMOKE=require` makes a skip a failure. Neither the Linux image nor the
+CI workflow has those tools today, so there it is skipped, and it has run only on the Linux machine above.
+
+**Fault injection** (`bin/dx mutate`). In Blood, web tests only: 127 one-line faults over three rounds. The first
+two (76 faults) left one, "other accounts' days count" in `read_book`, which changes which days are checked
+but never the answer; that loop is now `last_day`, which has a test, and the fault is caught. In the third
+round the tests caught 41 of 51; with the tests changed or added since, all 51.
+
+In the page (`bin/dx mutate FAULTS.json --run 'WEB_SMOKE=require web/smoke.sh'`, which builds and tries each
+fault in its own copy): 24 faults in `page/app.js`, `page/index.html`, `build.sh` and one export. The first
+checks caught 19; after three checks were extended, 22. The two left: an empty file is refused by the module
+as well as by `app.js`, so dropping either guard changes nothing; and leaving `ui.wgsl` out of the site
+is invisible here, because headless Chromium has no WebGPU adapter and never asks for it.
+
+The smoke test does not look at the canvas: the chart (`page/strokes.js`), the hints, colours and the dark
+theme's look are unchecked, as is everything drawn through WebGPU.
 
 ## Unproven
 
 - Any browser but the one above; phones; another computer (WebGPU usually needs HTTPS or localhost, and
   the Canvas 2D path was not tried here).
-- `wasm-ld` from Homebrew, and building on Linux.
+- `wasm-ld` from Homebrew. WebGPU on Linux (only Canvas 2D ran there), and Canvas 2D in a browser with a window.
+- Firefox and Safari, in particular whether they deliver the `storage` event and refuse a stale write alike.
+- A download or a file chooser in a browser with a window; only Playwright's were used.
 - Input methods, paste, undo and a real screen reader. Midnight passing with the page open (only `set_today` is
   tested).
-- The usual limit on `localStorage` is about 5 million characters, some 55,000 transactions. The browser above
-  allowed ten times that, so the usual limit was not met.
+- The usual limit on `localStorage` is about 5 million characters, some 55,000 transactions. The Mac's browser
+  allowed ten times that; headless Chromium refused 18.6 million and took 1.8 million. Where exactly a
+  browser stops was not measured.
 
 ## Integration notes
 
@@ -160,5 +238,5 @@ JavaScript has no automated test at all, and was only used by hand.
    says "YYYY-MM-DD" and not "Date". Pass `f.caption`; then the hint needs drawing by `screen` itself, and
    the lines in `app.js` that copy names to placeholders must go.
 6. **Shared files changed:** `workspace.blood` (member), `package.lock` (`ui.web`), `ci.sh` (lint name, comment),
-   `bin/dx` (`web`, `DX_WEB_PORT`), one row in `../README.md`. `CLAUDE.md` was left alone; its command list could gain:
-   `bin/dx web` - build the app for the browser and serve it on this checkout's port.
+   `bin/dx` (`web`, `web-test`, `mutate --run`, `DX_WEB_PORT`), `tools/mutate.py` (`--run`), one row in
+   `../README.md`, two commands in `CLAUDE.md`, and one test in `screen/screen_tests.blood`.

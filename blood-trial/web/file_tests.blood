@@ -54,6 +54,11 @@ test "the demo ledger keeps the rules a stored ledger has to keep" {
     for extra in [0u64, 500] {
         let b = demo(some_day(0), extra)
         assert b.transactions.len() == 52 + extra
+        // Opened a hundred days ago; the long list fills the 99 days after the opening and today.
+        assert [a.opened for a in b.accounts] == [some_day(-100), some_day(-100), some_day(-100), some_day(-100)]
+        let first = some_day(0)
+        for t in b.transactions { if t.name.starts_with("Small change") && t.day < first { first = t.day } }
+        assert first == if extra == 0 { some_day(0) } else { some_day(-99) }
         assert read_book(write_book(b))?.transactions == b.transactions
     }
 }
@@ -69,6 +74,8 @@ test "a stored ledger that breaks a rule is refused, and says where" {
         (r#""version":1"#, r#""version":2"#, "version 2 of the format"),
         (r#"{"id":1,"name""#, r#"{"id":2,"name""#, "account 2 is out of order"),
         (r#"{"id":1,"account""#, r#"{"id":7,"account""#, "transaction 7 is out of order"),
+        (r#"{"id":1,"name""#, r#"{"id":0,"name""#, "account 0 is out of order"),
+        (r#"{"id":1,"account""#, r#"{"id":0,"account""#, "transaction 0 is out of order"),
         (r#""account":1"#, r#""account":2"#, "transaction 1"),
         (r#""account":1"#, r#""account":0"#, "transaction 1"),
         ("credit_card", "piggy_bank", "account 1"),
@@ -112,6 +119,18 @@ test "a stored ledger whose balance did not fit on some earlier day is refused" 
     }
 }
 
+test "a stored ledger whose accounts each fit but whose total does not is refused" {
+    let b = ledger.Book {}
+    let _ = b.create_account(ledger.NewAccount { name: "One", kind: .Checking, opening: ledger.Amount.parse("500000000000000")?, opened: some_day(-10) })?
+    let second = ledger.NewAccount { name: "Two", kind: .Savings, opening: ledger.Amount.parse("500000000000000")?, opened: some_day(-10) }
+    assert (try b.create_account(second)).err() == .Some(ledger.Refusal.TooLarge)
+    let good = write_book(b)
+    let forged = good.replace("}],\"transactions\"", "},{\"id\":2,\"name\":\"Two\",\"kind\":\"savings\",\"currency\":\"USD\",\"opening\":\"500000000000000.0000\",\"opened\":\"2026-12-14\"}],\"transactions\"")
+    assert forged != good && (try read_book(forged)).err() == .Some(Unreadable { why: "its balances do not fit" })
+    // The same second account owing that much is a ledger a `Book` allows: the total is what is refused.
+    assert read_book(forged.replace("savings", "loan"))?.accounts.len() == 2
+}
+
 test "the names of kinds in a stored ledger stay as they are" {
     let b = ledger.Book {}
     for k in ledger.KINDS {
@@ -147,5 +166,10 @@ test "the check on earlier days ends on the account's own last day, whatever oth
     // An account nothing was recorded in is checked on its opening day alone.
     let _ = b.create_account(ledger.NewAccount { name: "New", kind: .Loan, opening: ledger.Amount.ZERO, opened: some_day(5) })?
     assert last_day(b, b.accounts[2]) == some_day(5)
+    // The day after the opening counts, and a second transaction on the last day changes nothing.
+    for _ in 0u64..2 {
+        let _ = b.add_transaction(ledger.NewTransaction { account: ledger.AccountId { n: 3 }, day: some_day(6), name: "x", flow: .Outflow, amount: ledger.Amount.parse("1")? })?
+        assert last_day(b, b.accounts[2]) == some_day(6)
+    }
     assert read_book(write_book(b))?.transactions == b.transactions
 }

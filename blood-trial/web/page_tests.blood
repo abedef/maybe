@@ -157,6 +157,10 @@ test "the date alone starts nothing, and a ledger from another tab counts as sto
     t.page.set_today(TODAY)
     t.frame()
     assert t.page.today is .None && t.seen().is_empty()
+    // Nor is a request answered before there is a ledger and a date to answer it from.
+    t.page.send(.Refresh)
+    t.frame()
+    assert t.seen().is_empty() && t.page.state.overview is .None
     assert t.page.begin_empty(TODAY)
     t.fill(screen.account_field("name"), "Mine")
     let _ = t.event(ui.engine.EV_KEY, 13, 0)
@@ -195,7 +199,7 @@ test "rows asked for are added to the demo ledger, up to a limit" {
     // `?rows=-1` arrives as the largest number there is.
     let most = Tab.open()
     assert most.page.begin_text(TODAY, std.u32.MAX.to_u64(), [])
-    assert most.page.shelf.book.transactions.len() == 52 + MOST_EXTRA
+    assert most.page.shelf.book.transactions.len() == 200_052
     assert most.stored() == ""
 }
 
@@ -210,6 +214,7 @@ test "the exports JavaScript calls reach the same page" {
     assert on_page(page) { mut p => p.shelf.book.accounts.len() } == 1
     assert begin_empty(page, TODAY.to_i32()) == 1
     assert on_page(page) { mut p => p.shelf.book.accounts.len() } == 0
+    assert on_page(page) { mut p => p.today == .Some(day()) }
     assert begin_ledger(page, TODAY.to_i32(), 7, []) == 1
     assert on_page(page) { mut p => p.shelf.book.transactions.len() } == 59
     set_today(page, TODAY.to_i32() + 1)
@@ -265,6 +270,15 @@ test "the ledger is written out for a file whenever asked, and a file read back 
     assert other.page.load_text(demo_text)
     assert other.seen() == t.seen() && other.page.state.selected == .Some(ledger.AccountId { n: 1 })
     assert other.stored() == std.text.from_utf8_lossy(demo_text) && other.stored() == ""
+
+    // Writing a file out while a change waits to be stored does not count that change as stored.
+    other.fill(screen.entry_field("name"), "Bookshop")
+    other.fill(screen.entry_field("amount"), "5")
+    other.click(screen.add_id())
+    let whole = other.page.pack_all()
+    let file: Vec<u8> = [0u8 for _ in 0..whole]
+    assert other.page.copy_packed(mut file) == whole && std.text.from_utf8_lossy(file).contains("Bookshop")
+    assert other.stored() == std.text.from_utf8_lossy(file)
 }
 
 /// A ledger whose balance does not fit: every line of it is well formed.
