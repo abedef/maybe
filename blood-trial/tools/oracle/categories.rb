@@ -193,6 +193,13 @@ class CategoriesOracle
       "a_color_can_be_anything" => world {
         make("Food", color: "tomato")
         snapshot["categories"][0]["color"]
+      },
+      # No-break space, ideographic space, zero-width space, byte order mark, left-to-right mark.
+      "blanks_of_other_kinds" => world {
+        [ "\u00a0", "\u3000", "\u200b", "\ufeff", "\u200e", "\u00a0Food\u3000" ].map do |name|
+          made = @family.categories.new(name: name, color: "#4da568", lucide_icon: "bus", classification: "expense")
+          { "name" => name, "accepted" => made.save, "kept" => made.persisted? ? made.reload.name : nil }
+        end
       }
     }
   end

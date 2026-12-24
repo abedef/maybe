@@ -41,7 +41,12 @@ priv struct Divergences {
     category_replaced_by_itself: ReplacedByItself
     replacement_tag_already_there: Vec<str>
     a_color_can_be_anything: str
+    blanks_of_other_kinds: Vec<OtherBlank>
 }
+
+/// A name Rails was given, whether it took it, and the name it then kept.
+@derive(std.Json)
+priv struct OtherBlank { name: str, accepted: bool, kept: Option<str> }
 
 /// `top_level` is what Rails lists categories from, so one that is its own parent is not shown.
 @derive(std.Json)
@@ -191,5 +196,18 @@ test "Rails differs: a parent or replacement for itself, spaces around a name, a
         Categories.delete_tag(t(1), .Some(t(2)))?
         assert Categories.details([1])?[0].tags == [t(2)]
         assert rails.a_color_can_be_anything == "tomato" && (try Color.parse("tomato")).is_err()
+    }
+}
+
+test "Rails differs: a name nobody could see is refused, and blanks of every kind come off the ends" {
+    provide { std.sys.Host, Categories.Memory(stocked()) } {
+        let rails = oracle()?.divergences.blanks_of_other_kinds
+        // Rails agrees that a no-break space and an ideographic space are blank.
+        assert [x.name.clone() for x in rails] == [encode(0xa0), encode(0x3000), encode(0x200b), encode(0xfeff), encode(0x200e), "${encode(0xa0)}Food${encode(0x3000)}"]
+        assert [x.accepted for x in rails] == [false, false, true, true, true, true]
+        // It keeps a zero-width space, a byte order mark and a direction mark as names, and the blanks around one.
+        for x in rails { assert x.kept == if x.accepted { .Some(x.name.clone()) } else { Option<str>.None } }
+        for i in 0u64..5 { assert (i, (try Categories.create_category(expense(rails[i].name, .None))).err()) == (i, .Some(Refusal.BlankName)) }
+        assert Categories.create_category(expense(rails[5].name, .None))?.name == "Food"
     }
 }

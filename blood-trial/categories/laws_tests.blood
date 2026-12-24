@@ -145,18 +145,18 @@ test "what is not a colour is refused" {
     assert Color.parse("#0a9Ff0")?.to_rgb() == 0x0a9ff0 && UNCATEGORIZED.to_text() == "#737373"
 }
 
-priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "?" }
+/// A no-break space, an ideographic space, a zero-width space and a byte order mark.
+priv fn nbsp() -> str { encode(0xa0) }
+priv fn wide() -> str { encode(0x3000) }
+priv fn zero() -> str { encode(0x200b) }
+priv fn bom() -> str { encode(0xfeff) }
 
 test "blanks of every kind are taken off names, icons and notes, and only from the ends" {
-    let nbsp = utf8([0xc2, 0xa0])
-    let wide = utf8([0xe3, 0x80, 0x80])
-    let zero = utf8([0xe2, 0x80, 0x8b])
-    let bom = utf8([0xef, 0xbb, 0xbf])
-    assert nbsp.len() == 2 && wide.len() == 3 && zero.len() == 3 && bom.len() == 3
-    let around = "$nbsp \t$wide$zero${bom}"
-    assert tidy("") == "" && tidy(" \n") == "" && tidy(around) == "" && tidy(nbsp) == ""
+    assert nbsp().len() == 2 && wide().len() == 3 && zero().len() == 3 && bom().len() == 3
+    let around = "${nbsp()} \t${wide()}${zero()}${bom()}"
+    assert tidy("") == "" && tidy(" \n") == "" && tidy(around) == "" && tidy(nbsp()) == ""
     assert tidy("a") == "a" && tidy("${around}a") == "a" && tidy("a$around") == "a"
-    assert tidy("${around}é ${wide}🍕$around") == "é ${wide}🍕" && tidy("🍕") == "🍕" && tidy(" ünï ") == "ünï"
+    assert tidy("${around}é ${wide()}🍕$around") == "é ${wide()}🍕" && tidy("🍕") == "🍕" && tidy(" ünï ") == "ünï"
     // Every blank there is, one at a time, on both ends and in the middle.
     for c in [0x09u32, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2005, 0x200a, 0x200b, 0x200c, 0x200d, 0x2028, 0x2029, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff] {
         let blank = encode(c)
@@ -167,24 +167,39 @@ test "blanks of every kind are taken off names, icons and notes, and only from t
         let other = encode(c)
         assert (c, tidy("${other}a$other")) == (c, "${other}a$other")
     }
-    provide { Categories.Memory(stocked()) } {
-        check_refused(.CreateCategory(expense(around, .None)), .BlankName)?
-        check_refused(.CreateCategory(CategoryDraft { icon: wide.clone(), ..expense("x", .None) }), .BlankIcon)?
-        check_refused(.CreateTag(TagDraft { name: nbsp.clone(), color: PALETTE[0] }), .BlankName)?
-        check_refused(.CreateMerchant { name: zero.clone() }, .BlankName)?
-        assert Categories.create_category(CategoryDraft { icon: "${nbsp}bus$wide", ..expense("${around}Food$around", .None) })? == Category { id: c(1), name: "Food", color: PALETTE[1], icon: "bus", side: .Expense, parent: .None }
-        check_refused(.CreateCategory(expense("${wide}Food", .None)), .NameTaken { name: "Food" })?
-        check_refused(.EditCategory { id: c(1), draft: expense(nbsp, .None) }, .BlankName)?
-        assert Categories.create_tag(TagDraft { name: "${nbsp}Trip", color: PALETTE[0] })?.name == "Trip"
-        check_refused(.CreateTag(TagDraft { name: "Trip$wide", color: PALETTE[0] }), .NameTaken { name: "Trip" })?
-        check_refused(.EditTag { id: t(1), draft: TagDraft { name: wide.clone(), color: PALETTE[0] } }, .BlankName)?
-        assert Categories.create_merchant("Shop$bom")?.name == "Shop"
-        check_refused(.CreateMerchant { name: "${zero}Shop" }, .NameTaken { name: "Shop" })?
-        check_refused(.RenameMerchant { id: m(1), name: bom.clone() }, .BlankName)?
-        assert Categories.assign(1, Details { note: "$wide two  words $nbsp" })?.note == "two  words"
-        assert Categories.assign(1, Details { note: around.clone() })?.note == ""
-    }
 }
+
+/// Names, icons and notes with blanks that `str.trim` does not know.
+priv fn check_blanks() needs { Categories, std.test.Asserts } fails { Refusal } {
+    let around = "${nbsp()} \t${wide()}${zero()}${bom()}"
+    check_refused(.CreateCategory(expense(around, .None)), .BlankName)?
+    check_refused(.CreateCategory(expense(nbsp(), .None)), .BlankName)?
+    check_refused(.CreateCategory(expense(wide(), .None)), .BlankName)?
+    check_refused(.CreateCategory(CategoryDraft { icon: wide(), ..expense("x", .None) }), .BlankIcon)?
+    check_refused(.CreateTag(TagDraft { name: nbsp(), color: PALETTE[0] }), .BlankName)?
+    check_refused(.CreateMerchant { name: zero() }, .BlankName)?
+    assert Categories.create_category(CategoryDraft { icon: "${nbsp()}bus${wide()}", ..expense("${around}Food$around", .None) })? == Category { id: c(1), name: "Food", color: PALETTE[1], icon: "bus", side: .Expense, parent: .None }
+    check_refused(.CreateCategory(expense("${wide()}Food", .None)), .NameTaken { name: "Food" })?
+    check_refused(.EditCategory { id: c(1), draft: expense(nbsp(), .None) }, .BlankName)?
+    check_refused(.EditCategory { id: c(1), draft: CategoryDraft { icon: nbsp(), ..expense("Food", .None) } }, .BlankIcon)?
+    // A blank inside a name stays, and makes it another name.
+    assert Categories.create_category(expense("Fo${wide()}od", .None))?.name == "Fo${wide()}od"
+    assert Categories.create_tag(TagDraft { name: "${nbsp()}Trip", color: PALETTE[0] })?.name == "Trip"
+    check_refused(.CreateTag(TagDraft { name: "Trip${wide()}", color: PALETTE[0] }), .NameTaken { name: "Trip" })?
+    check_refused(.EditTag { id: t(1), draft: TagDraft { name: wide(), color: PALETTE[0] } }, .BlankName)?
+    assert Categories.create_merchant("Shop${bom()}")?.name == "Shop"
+    check_refused(.CreateMerchant { name: "${zero()}Shop" }, .NameTaken { name: "Shop" })?
+    check_refused(.RenameMerchant { id: m(1), name: bom() }, .BlankName)?
+    assert Categories.rename_merchant(m(1), "${wide()}Store${nbsp()}")?.name == "Store"
+    assert Categories.assign(1, Details { note: "${wide()} two  words ${nbsp()}" })?.note == "two  words"
+    assert Categories.details([1])?[0].note == "two  words"
+    assert Categories.assign(1, Details { note: around.clone() })?.note == ""
+    let shown = Categories.catalog()?
+    assert [x.name.clone() for x in shown.categories] == ["Food", "Fo${wide()}od"] && shown.tags[0].name == "Trip" && shown.merchants[0].name == "Store"
+}
+
+test "a name, icon or note made of blanks of any kind is blank, in memory" { provide { Categories.Memory(stocked()) } { check_blanks()? } }
+test "a name, icon or note made of blanks of any kind is blank, in SQLite" { provide { sql.sqlite.Memory, Categories.Sqlite } { check_prepare()?; check_blanks()? } }
 
 test "a name or icon nobody could see is blank, though a note may be anything" {
     // Direction marks, a soft hyphen, fillers and control characters draw nothing, but they are not
@@ -207,6 +222,8 @@ test "a name or icon nobody could see is blank, though a note may be anything" {
         assert Categories.assign(1, Details { note: mark.clone() })?.note == mark
     }
 }
+
+priv fn utf8(bytes: [u8]) -> str { std.text.from_utf8_slice(bytes) ?? "?" }
 
 /// One character as UTF-8.
 priv fn encode(c: u32) -> str {

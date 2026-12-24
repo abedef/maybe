@@ -33,8 +33,12 @@ provide { sql.sqlite.Open(path, .{}), categories.Categories.Sqlite } {
   one. Its subcategories become top-level categories and keep their transactions and colour. `Deletion`
   counts both. The replacement may be one of the subcategories.
 - **Deleting a tag** can give its transactions another one. **Deleting a merchant** only takes it off.
-- **Names** are trimmed, not blank, and unique among categories, among tags and among merchants. Case
-  counts: `food` and `Food` are two names.
+- **Names** are kept without the blanks around them (`tidy`), are not blank, and are unique among
+  categories, among tags and among merchants. Case counts: `food` and `Food` are two names. A blank is
+  any Unicode white space, a zero-width space or joiner, a word joiner or a byte order mark, not only
+  the ASCII ones `str.trim` knows; blanks inside a name stay. A name or icon made only of characters
+  that draw nothing (`unseen`: blanks, control characters, a soft hyphen, direction marks, fillers) is
+  refused as blank. Icons are tidied like names. A note is tidied too, and may be anything.
 - **A colour** is `#rrggbb`; `Color` can hold nothing else. **An icon** is a name and is not checked against
   `ICONS`. Nothing here can draw it.
 - **`add_defaults`** creates those of the 14 default categories whose name is not in use. Nothing calls it
@@ -66,7 +70,8 @@ Each was confirmed by running Rails; its answer is under `divergences` in
 | Recolouring a parent leaves its subcategories with the old colour until each is next saved | they follow |
 | A parent can change side; its subcategories stay on the other side and are invalid from then on | they follow |
 | A category can become its own parent, and is then missing from the lists of top-level categories | `OwnParent` |
-| `" Food "` and `"Food"` are two names | names are trimmed |
+| `" Food "` and `"Food"` are two names; so is `Food` with a no-break or ideographic space around it | blanks of every kind come off the ends |
+| A zero-width space, a byte order mark or a direction mark alone is a name | `BlankName` |
 | Replacing a category by itself deletes it and leaves its transactions uncategorized | `ReplacesItself` |
 | Replacing a tag on a transaction that already has the replacement tags it twice | once |
 | Any text is a colour | `#rrggbb` only |
