@@ -55,6 +55,19 @@ saved in the ledger file.
 
 ![The app asks before sending transactions to Claude, with sample data](docs/screenshots/chat-permission-rows.png)
 
+## Importing bank files
+
+File > Import CSV reads the transaction files of these banks without any setup: RBC, TD, Scotiabank, BMO, CIBC,
+National Bank, Desjardins, Tangerine, Simplii, EQ Bank and PC Financial. RBC's credit card layout was checked against
+a real file. The others come from published descriptions, so check the first import against the bank's website. An RBC file can hold all your accounts at once.
+
+- The account you pick is remembered by the last four digits of its number. Some files, such as TD's, don't say which
+  account they are from, so the app asks unless the rows overlap with one of your accounts.
+- For any other file you match the columns once. The next file with the same columns uses the same setup.
+- Rows that are in the account already are left out, and you can turn them back on. A row matches a transaction of the
+  same amount on the same day, or up to three days apart if the names are alike or one came from a PDF and the other
+  from a CSV. Other rows of the same amount within three days are pointed out but still imported.
+
 ## Claude
 
 The app calls the Claude API through [App Attest](https://platform.claude.com/docs/en/manage-claude/app-attest):
@@ -119,6 +132,7 @@ also trade in an investment account, because some funds share a coin's ticker.
 - A budget category's usual month includes its subcategories.
 - Average cost is weighted by the number of shares.
 - Transactions dated before an account's opening balance move the opening balance back.
+- An import skips transactions that are in the account already, and remembers its column setup for the next file.
 - Importing accounts reads a negative debt as an amount owed. Mint amounts take their direction from the
   type column.
 - Search covers names, notes and merchants.

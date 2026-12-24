@@ -74,11 +74,17 @@ public enum DateFormat: String, CaseIterable, Identifiable, Sendable {
     case dmyDot = "DD.MM.YYYY"
     case ymdSlash = "YYYY/MM/DD"
     case ymdDot = "YYYY.MM.DD"
+    case ymdCompact = "YYYYMMDD"
 
     public var id: String { rawValue }
 
     /// Accepts one-digit days and months. A time after the date is not accepted.
     public func parse(_ text: String) -> Day? {
+        if self == .ymdCompact {
+            let digits = text.trimmingCharacters(in: .whitespaces)
+            guard digits.count == 8, digits.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(digits) else { return nil }
+            return Day(validYear: number / 10_000, month: number / 100 % 100, day: number % 100)
+        }
         let separator = rawValue.first { !$0.isLetter }!
         let names = rawValue.split(separator: separator)
         let parts = text.trimmingCharacters(in: .whitespaces).split(separator: separator, omittingEmptySubsequences: false)
