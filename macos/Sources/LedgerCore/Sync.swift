@@ -342,7 +342,8 @@ public final class SyncFile {
             if key.table != Security.table { syncTable(key.table)?.remove(key.id, &book) }
             merged.append(key)
         }
-        for key in SyncFile.sorted(open.filter { $0.value.server != nil }.keys, in: nil) {
+        let isChild = { (key: SyncKey) in if case .text? = open[key]?.server?["parent_id"] { true } else { false } }
+        for key in SyncFile.sorted(open.filter { $0.value.server != nil }.keys, isChild: isChild) {
             guard let known = open[key], let server = known.server, let table = syncTable(key.table) else { continue }
             let mine = table.fields(key.id, book)
             if mine == nil && known.base != nil {
@@ -371,6 +372,8 @@ public final class SyncFile {
     private static func hasParents(_ key: SyncKey, _ fields: SyncFields, _ book: Book) -> Bool {
         func text(_ column: String) -> String? { if case .text(let text)? = fields[column] { return text } else { return nil } }
         switch key.table {
+        case Category.table:
+            return text("parent_id").map { book.categories[$0] != nil } ?? true
         case Entry.table:
             return book.accounts[text("account_id")] != nil && (text("security_id").map { book.securities[$0] != nil } ?? true)
         case Transfer.table:
@@ -404,20 +407,23 @@ public final class SyncFile {
     }
 
     public func pending(_ keys: some Collection<SyncKey>, in book: Book) -> [(key: SyncKey, change: Change)] {
-        SyncFile.sorted(keys, in: book).compactMap { key in pending(key, in: book).map { (key, $0) } }
+        SyncFile.sorted(keys, isChild: { book.categories[$0.id]?.parentID != nil }).compactMap { key in pending(key, in: book).map { (key, $0) } }
     }
 
-    /// The row as it should be stored in iCloud, with CloudKit's data from last time if there is any.
+    /// The row as it should be stored in iCloud, with CloudKit's data from last time if there is any. nil when
+    /// the row is gone, and while iCloud has a version that is not merged yet, which sending would overwrite.
+    /// Once `merge` has taken that in, the row shows up as pending again if it still has to be sent.
     public func outgoing(_ key: SyncKey, in book: Book) -> (fields: SyncFields, system: Data?)? {
         guard let mine = syncTable(key.table)?.fields(key.id, book) else { return nil }
         let known = rows[key]
+        guard known?.server == known?.base else { return nil }
         return ((known?.server ?? [:]).merging(mine) { _, mine in mine }, known?.system)
     }
 
     /// Parents first, so another Mac can use what it gets as it comes in.
-    private static func sorted(_ keys: some Collection<SyncKey>, in book: Book?) -> [SyncKey] {
+    private static func sorted(_ keys: some Collection<SyncKey>, isChild: (SyncKey) -> Bool) -> [SyncKey] {
         func rank(_ key: SyncKey) -> (Int, Int, String) {
-            (syncTableOrder[key.table] ?? .max, key.table == Category.table && book?.categories[key.id]?.parentID != nil ? 1 : 0, key.id)
+            (syncTableOrder[key.table] ?? .max, key.table == Category.table && isChild(key) ? 1 : 0, key.id)
         }
         return keys.map { ($0, rank($0)) }.sorted { $0.1 < $1.1 }.map(\.0)
     }

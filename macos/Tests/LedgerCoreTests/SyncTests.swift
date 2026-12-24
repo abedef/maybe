@@ -42,7 +42,8 @@ private final class Mac {
                 if cloud.rows.removeValue(forKey: key) != nil { cloud.log.append(key) }
                 try file.sent(deleted: [key])
             case .save:
-                let row = try XCTUnwrap(file.outgoing(key, in: book))
+                // Waits until what iCloud has is merged.
+                guard let row = file.outgoing(key, in: book) else { continue }
                 let current = cloud.rows[key]
                 guard row.system == current.map({ Data("\($0.version)".utf8) }) else {
                     if let current {
@@ -266,5 +267,50 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(b.file.merge(into: once).book, once)
         XCTAssertEqual(once.entries[entry.id]?.name, "Tea")
         XCTAssertEqual(once.entries[entry.id]?.notes, "mine")
+    }
+
+    func testRowsNotYetMergedAreNotOverwritten() throws {
+        let (f, _, entry) = ledger()
+        let (a, b) = try pair(f.book)
+        let key = SyncKey(table: "entries", id: entry.id)
+        // A newer app wrote a kind of transaction this one can't read, and changed the notes.
+        b.cloud.version += 1
+        b.cloud.rows[key]!.fields["transaction_kind"] = .text("from the future")
+        b.cloud.rows[key]!.fields["notes"] = .text("theirs")
+        b.cloud.rows[key]!.version = b.cloud.version
+        b.cloud.log.append(key)
+        a.book.entries.update(entry.id) { $0.name = "Tea" }
+        try a.fetch()
+        try a.send()
+        XCTAssertEqual(a.cloud.rows[key]?.fields["notes"], .text("theirs"))
+        XCTAssertEqual(a.cloud.rows[key]?.fields["transaction_kind"], .text("from the future"))
+        XCTAssertEqual(a.file.pending(key, in: a.book), .save, "the local edit is still to be sent")
+    }
+
+    func testRowsDeletedInCloudAreNotSentBeforeMerging() throws {
+        let (f, _, entry) = ledger()
+        let (a, _) = try pair(f.book)
+        let key = SyncKey(table: "entries", id: entry.id)
+        a.book.entries.update(entry.id) { $0.name = "Tea" }
+        try a.file.received(deleted: [key])
+        XCTAssertNil(a.file.outgoing(key, in: a.book))
+    }
+
+    func testSubcategoriesWaitForTheirParent() throws {
+        var (f, _, _) = ledger()
+        // The child's ID sorts first, so order alone does not help.
+        let parent = LedgerCore.Category(id: "z", name: "Food", colorHex: "#000000", icon: "tag", flow: .expense, parentID: nil)
+        let child = LedgerCore.Category(id: "a", name: "Coffee", colorHex: "#000000", icon: "tag", flow: .expense, parentID: "z")
+        f.book.categories.put(parent)
+        f.book.categories.put(child)
+        let cloud = FakeCloud()
+        let a = try Mac(cloud, f.book, path: path("a")), b = try Mac(cloud, path: path("b"))
+        try a.send()
+        cloud.log.sort { ($0.table == "categories" ? $0.id == "a" ? 1 : 2 : 0, $0.name) < ($1.table == "categories" ? $1.id == "a" ? 1 : 2 : 0, $1.name) }
+        try b.fetch(limit: cloud.log.count - 1)
+        try b.send()
+        try b.fetch()
+        try settle(a, b)
+        XCTAssertEqual(a.book.categories["a"]?.parentID, "z")
     }
 }
